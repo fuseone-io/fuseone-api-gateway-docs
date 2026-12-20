@@ -1,0 +1,52 @@
+---
+title: Kafka and NATS as APIs
+description: The Event Gateway publishes Kafka topics and NATS subjects as REST, SSE, WebSocket and webhook APIs.
+---
+
+The Event Gateway lets any HTTP client produce and consume events, with no Kafka or NATS
+library. Each **Event API** maps a topic or subject to HTTP endpoints, and the API Gateway
+publishes them as routes, so authentication, rate limits and tracing apply as on any
+other API.
+
+## Backends
+
+| Backend | Authentication | Delivery |
+| --- | --- | --- |
+| Apache Kafka | PLAINTEXT, SASL_SSL (SCRAM-SHA-256/512) | Persistent, log-based |
+| NATS Core | Plain, TLS, NKey | Fire-and-forget, at most once |
+| NATS JetStream | Plain, TLS, NKey | Persistent, at least once |
+
+## Protocols
+
+| Protocol | Endpoint | Use |
+| --- | --- | --- |
+| REST produce | `POST /events/{api}/produce` | Publish messages |
+| REST consume | `GET /events/{api}/consume` | Poll messages |
+| SSE | `GET /events/{api}/sse` | Stream messages with Server-Sent Events |
+| WebSocket | `WS /events/{api}/ws` | Send and receive on one connection |
+| Webhook | your URL | Push messages to external URLs, with retries and delivery tracking |
+
+## Try it
+
+Start Kafka and the Event Gateway with the `kafka` profile (or NATS with `nats`):
+
+```bash
+make infra-kafka
+```
+
+The Event Gateway listens on port 8090. Create an Event API in the Admin Console, then
+publish and stream through the gateway:
+
+```bash
+curl -X POST http://localhost:9080/events/orders/produce \
+  -H 'Content-Type: application/json' -d '{"order_id": 42}'
+curl -N http://localhost:9080/events/orders/sse
+```
+
+## Use cases
+
+- **Fintech audit**: fire-and-forget logging with Kafka persistence for compliance.
+- **IoT telemetry**: devices publish over REST, backends consume over SSE.
+- **E-commerce notifications**: order events trigger webhooks to shipping and payment
+  services.
+- **Cache invalidation**: NATS pub/sub purges caches across services in real time.

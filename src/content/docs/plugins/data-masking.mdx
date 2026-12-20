@@ -1,0 +1,50 @@
+---
+title: data-masking
+description: Mask sensitive fields of JSON responses before they reach the client.
+---
+
+`data-masking` rewrites JSON response bodies and hides the fields you name, for LGPD and
+GDPR compliance. It runs late in the body filter (priority 110), after other
+transformations.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `rules` | required | One or more masking rules |
+| `rules[].path` | required | Field path: `$.cpf`, `$.user.email`, `$.data[*].phone` |
+| `rules[].strategy` | `full` | `full`, `partial`, `hash`, `email` or `phone` |
+| `rules[].replacement` | `***` | Replacement for the `full` strategy |
+| `rules[].visible_chars` | `4` | Characters left visible at the end, for `partial` |
+| `content_types` | `["application/json"]` | Response types to mask |
+| `enabled_for_debug` | `false` | When `true`, requests with an `X-FuseOne-Debug` header are not masked |
+
+## Strategies
+
+| Strategy | Input | Output |
+| --- | --- | --- |
+| `full` | `123.456.789-00` | `***` |
+| `partial` (`visible_chars: 4`) | `123.456.789-00` | `***9-00` |
+| `hash` | `john@example.com` | `sha256:a1b2c3d4...` |
+| `email` | `john@example.com` | `j***@example.com` |
+| `phone` | `+55 11 99999-0000` | `+55 11 *****-0000` |
+
+## Example
+
+```json
+{
+  "data-masking": {
+    "rules": [
+      { "path": "$.cpf", "strategy": "partial", "visible_chars": 3 },
+      { "path": "$.data[*].email", "strategy": "email" },
+      { "path": "$.data[*].phone", "strategy": "phone" },
+      { "path": "$.password", "strategy": "full", "replacement": "[REDACTED]" }
+    ]
+  }
+}
+```
+
+:::caution
+`enabled_for_debug` lets anyone who sends the header see unmasked data. Keep it off on
+public routes.
+:::

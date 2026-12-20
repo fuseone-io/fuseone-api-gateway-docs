@@ -1,0 +1,54 @@
+---
+title: Tracing plugins
+description: opentelemetry with FuseOne's timing attributes, and fuseone-timing.
+---
+
+FuseOne's trace view shows where a request spent its time inside the gateway. Two plugins
+produce that data.
+
+## opentelemetry
+
+FuseOne ships APISIX 3.21's `opentelemetry` plugin with a patch: the server span carries
+FuseOne's phase and per-plugin times. Everything else is the upstream plugin: W3C trace
+context, the samplers (`always_on`, `always_off`, `trace_id_ratio`, `parent_base`),
+`additional_attributes`, `additional_header_prefix_attributes` and OTLP/HTTP export to the
+collector set in the plugin's metadata.
+
+Set the collector once, in the plugin metadata:
+
+```json
+{
+  "trace_id_source": "x-request-id",
+  "resource": { "service.name": "api-gateway" },
+  "collector": { "address": "otel-collector:4318", "request_timeout": 3 }
+}
+```
+
+Then enable the plugin on the routes to trace:
+
+```json
+{
+  "opentelemetry": {
+    "sampler": { "name": "trace_id_ratio", "options": { "fraction": 0.1 } }
+  }
+}
+```
+
+## fuseone-timing
+
+`fuseone-timing` (priority 15000) records how long each phase and each plugin takes, and
+`opentelemetry` adds those times to the span:
+
+| Attribute | Value |
+| --- | --- |
+| `fuseone.rewrite_ms` | Time in the rewrite phase |
+| `fuseone.access_plus_upstream_ms` | Access phase plus the upstream |
+| `fuseone.header_filter_ms` | Header filter phase |
+| `fuseone.plugin_timing` | JSON list of plugins with their time in microseconds |
+
+Enable it with an empty configuration, on the same routes as `opentelemetry` or as a
+global rule:
+
+```json
+{ "fuseone-timing": {} }
+```

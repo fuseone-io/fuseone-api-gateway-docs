@@ -1,0 +1,28 @@
+---
+title: Traces and metrics
+description: OpenTelemetry traces with a timing waterfall, and Prometheus metrics.
+---
+
+## Distributed tracing
+
+The gateway sends OpenTelemetry spans with FuseOne's per-phase timing (see
+[Tracing plugins](/plugins/tracing/)). The Admin Console shows each trace as a waterfall:
+
+- **Auth and rewrite**: `jwt-auth`, `key-auth`, `proxy-rewrite`
+- **Rate limiting**: `limit-req`, `limit-count`, the WAF access phase
+- **Upstream**: connect, time to first byte, transfer
+- **Response processing**: `cors`, `response-rewrite` and other header filters
+
+## Metrics
+
+The gateway exposes Prometheus metrics at `:9091/apisix/prometheus/metrics`. Add it to
+your Prometheus scrape configuration, or start the bundled Prometheus with the
+`prometheus` Compose profile.
+
+Keep port 9091 on the private network: only Prometheus needs it.
+
+## Debug capture
+
+With `DEBUG_ENABLED=true`, the backend stores requests and responses for troubleshooting,
+for `DEBUG_RETENTION_HOURS` (48 by default). It holds real request data: turn it off in
+production.

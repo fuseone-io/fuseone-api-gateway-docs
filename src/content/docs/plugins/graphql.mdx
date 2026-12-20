@@ -1,0 +1,69 @@
+---
+title: GraphQL guards
+description: Depth limits, complexity budgets, operation allowlists and introspection control.
+---
+
+Four plugins protect GraphQL APIs. They read the query from the `query` field of the JSON request
+body and run in the access phase.
+
+## graphql-depth-limit
+
+Rejects queries nested deeper than `max_depth`, with 400.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `max_depth` | `10` | Maximum nesting depth (1 to 100) |
+| `action` | `reject` | `reject` or `log` |
+
+## graphql-complexity
+
+Gives each field a cost and rejects queries over the budget, with 400. A list size
+argument in the query (`first: 50`) multiplies the cost.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `max_complexity` | `1000` | Maximum total cost |
+| `default_field_cost` | `1` | Cost of a field not listed in `field_costs` |
+| `field_costs` | `{}` | Cost per field name, such as `{"orders": 10}` |
+| `list_size_argument` | `first` | Argument that gives a list's size (`first`, `limit`, `count`) |
+| `action` | `reject` | `reject` or `log` |
+
+## graphql-allowlist
+
+Allows only known operations, identified by a hash of the query (persisted queries).
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowed_queries` | `[]` | `[{ "name": "GetUser", "hash": "<md5>" }]` |
+| `enforce` | `false` | `true` rejects unknown queries with 403; `false` only logs them |
+
+The hash is the MD5 of the query with its whitespace collapsed. `hash_algorithm` exists in
+the schema but the plugin always uses MD5.
+
+## graphql-introspection-guard
+
+Blocks queries that use `__schema` or `__type`, with 403.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `block_introspection` | `true` | Block introspection |
+| `allowed_operation_names` | `[]` | Operation names allowed to introspect |
+| `action` | `reject` | `reject` or `log` |
+
+## Example
+
+```json
+{
+  "graphql-introspection-guard": {},
+  "graphql-depth-limit": { "max_depth": 8 },
+  "graphql-complexity": {
+    "max_complexity": 500,
+    "field_costs": { "orders": 10, "search": 25 }
+  }
+}
+```
+
+## GraphQL as REST
+
+The built-in `degraphql` plugin exposes GraphQL operations as REST endpoints: clients send
+plain HTTP requests and the gateway sends the GraphQL query upstream.

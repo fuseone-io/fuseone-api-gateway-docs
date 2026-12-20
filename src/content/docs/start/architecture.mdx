@@ -1,0 +1,44 @@
+---
+title: Architecture
+description: The data plane, the control plane and how configuration flows between them.
+---
+
+import { Image } from "astro:assets";
+import architecture from "../../../assets/architecture.svg";
+
+<Image src={architecture} alt="FuseOne API Gateway architecture: clients, data plane, upstreams and control plane" />
+
+FuseOne separates the path that serves requests from the path that changes configuration.
+
+## Data plane
+
+Client requests go to the **API Gateway** and from there to your upstream services. The
+gateway runs the plugins of each route: authentication, rate limits, transformations, the
+FuseOne plugins and tracing. Event APIs are gateway routes too: the gateway forwards them
+to the **Event Gateway**, which talks to Kafka or NATS.
+
+The gateway reads its configuration from **etcd**. Only gateway nodes connect to etcd.
+
+## Control plane
+
+The **Backend** is the only component that changes the gateway's configuration. It does so
+through the gateway's Admin API, never by writing to etcd. It keeps its own data (users,
+roles, audit log, settings) in **PostgreSQL**, and it receives traces and debug logs from
+the gateway.
+
+The **Admin Console** and the **Developer Portal** are browser applications that call the
+Backend. RBAC gives each user the permissions of their role; portal users get the
+`developer` role, which cannot reach admin endpoints.
+
+## Where this is going
+
+[fuseone-gw](/fuseone-gw/) will change the control plane: configuration will live in
+PostgreSQL and the backend will push it to the data planes, with no etcd and no database
+credentials on gateway nodes. Today fuseone-gw still reads its configuration from APISIX's
+Admin API.
+
+## Network zones
+
+The [secure deployment model](/security/deployment-model/) puts these components in three
+zones: public (gateway, portal), restricted (console) and private (Admin API, etcd,
+databases).

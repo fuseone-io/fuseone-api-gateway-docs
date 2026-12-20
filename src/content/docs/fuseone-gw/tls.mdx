@@ -1,0 +1,42 @@
+---
+title: TLS and post-quantum
+description: SNI certificates and the X25519MLKEM768 hybrid key exchange in fuseone-gw.
+---
+
+## Listener and certificates
+
+- HTTPS listener (`--listen-tls`) with TLS 1.2 and 1.3, and HTTP/2 through ALPN.
+- Certificates are chosen per handshake by SNI, with APISIX's rules: exact name, then
+  `*.parent` (one label), then `*`.
+- They come from `--tls-cert-dir` (`<name>.crt` and `<name>.key`, with SNIs taken from the
+  certificate's DNS names; works with cert-manager secrets and certbot) or from `ssls` in
+  a snapshot. Changes apply without a restart.
+- The APISIX Admin API never returns private keys, so it cannot be the certificate source.
+
+## Post-quantum key exchange
+
+Key exchange prefers the hybrid group **X25519MLKEM768** (ML-KEM-768 plus X25519, as
+Chrome, Firefox and Cloudflare use), toward clients and toward HTTPS upstreams.
+
+`--tls-groups` defaults to `X25519MLKEM768/X25519:P-256:P-384`: a client that supports
+ML-KEM gets it even when it leads with a classical key share.
+
+Certificates themselves are still classical (ECDSA or RSA), because browsers do not accept
+ML-DSA certificates yet. The key exchange is what protects today's traffic against
+"harvest now, decrypt later".
+
+APISIX 3.21 negotiates X25519MLKEM768 too: its runtime bundles OpenSSL 3.5.
+
+## Metrics
+
+| Metric | Meaning |
+| --- | --- |
+| `fuseone_gw_tls_handshakes_total{version,group}` | Handshakes by TLS version and key exchange group, to see the post-quantum share |
+| `fuseone_gw_tls_sni_misses_total` | Handshakes refused for an unknown SNI |
+
+## OpenSSL and the image
+
+- OpenSSL 4.1 is compiled in statically. Security fixes ship as a new binary, not as a
+  base image rebuild.
+- The image runs on `gcr.io/distroless/cc-debian13:nonroot`: no shell, no package
+  manager, uid 65532.

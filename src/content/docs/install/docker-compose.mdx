@@ -1,0 +1,59 @@
+---
+title: Docker Compose
+description: Run the platform with Docker Compose and configure it through .env.
+---
+
+The repository's `docker-compose.yml` starts the gateway, etcd and PostgreSQL by default.
+The [quick start](/start/quick-start/) walks through a first run; this page lists the
+ports and settings.
+
+:::caution
+The Compose setup is for local development. Its passwords and the gateway Admin API key
+are public defaults. Change them as the [hardening checklist](/security/hardening/) says
+before you expose anything.
+:::
+
+## Ports
+
+| Port | Service |
+| --- | --- |
+| 9080, 9443 | API Gateway, HTTP and HTTPS |
+| 9180 | Gateway Admin API |
+| 9090 | Gateway Control API |
+| 9091 | Gateway Prometheus metrics |
+| 5432 | PostgreSQL |
+| 8080 | Backend (`make backend`) |
+| 3000 | Admin Console (`make frontend`) |
+| 3001 | Developer Portal (`make portal`) |
+| 8090 | Event Gateway (`kafka` or `nats` profile) |
+| 9081, 9095 | fuseone-gw HTTP and metrics (`fuseone-gw` profile) |
+
+## Backend settings
+
+The backend reads `.env` (copied from `.env.example`). Each setting can also be set as an
+environment variable.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `localhost`, `5432`, `fuseone_gateway`, `gateway`, `gateway` | PostgreSQL connection |
+| `DB_SSLMODE` | `disable` | Use `require` or `verify-full` in production |
+| `APISIX_ADMIN_URL` | `http://localhost:9180` | Gateway Admin API |
+| `APISIX_API_KEY` | | Gateway Admin API key |
+| `APISIX_CONTROL_URL` | `http://localhost:9090` | Gateway Control API, for upstream health |
+| `JWT_SECRET` | | Signing secret, at least 32 characters |
+| `JWT_EXPIRY_MINUTES`, `REFRESH_EXPIRY_DAYS` | `60`, `30` | Token lifetimes |
+| `SERVER_PORT` | `8080` | Backend port |
+| `SERVER_CORS_ORIGINS` | `http://localhost:3000` | Origins of the console and the portal |
+| `DEBUG_ENABLED` | `true` | Debug capture of requests and responses. Set `false` in production |
+| `DEBUG_RETENTION_HOURS`, `DEBUG_MAX_ROWS` | `48`, `50000` | Debug capture retention |
+| `CLICKHOUSE_ENABLED` | `false` | Analytics in ClickHouse (`clickhouse` profile) |
+| `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_ID` and their secrets | | Sign-in with Google or GitHub |
+
+## Reloading FuseOne plugins
+
+In development the gateway loads the FuseOne plugins from `custom-plugins/`. After you
+change one, reload the plugins without a restart:
+
+```bash
+make reload-plugins
+```

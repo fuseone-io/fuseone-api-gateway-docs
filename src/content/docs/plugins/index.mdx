@@ -1,0 +1,38 @@
+---
+title: FuseOne plugins
+description: The plugins FuseOne adds to the gateway, their phases and priorities.
+---
+
+The gateway image `devopsfuseone/apisix` carries every built-in plugin of Apache APISIX
+3.21 and these FuseOne plugins. They need no ConfigMap mounts: enable them on a route,
+service, consumer or global rule like any other plugin.
+
+| Plugin | Phase | Priority | What it does |
+| --- | --- | --- | --- |
+| [`threat-protection`](/plugins/threat-protection/) | access | 510 | Rejects oversized or deeply nested JSON, SQL injection and XSS |
+| [`graphql-allowlist`](/plugins/graphql/) | access | 506 | Allows only known GraphQL operations |
+| [`graphql-depth-limit`](/plugins/graphql/) | access | 505 | Rejects queries nested too deep |
+| [`graphql-complexity`](/plugins/graphql/) | access | 504 | Rejects queries over a cost budget |
+| [`graphql-introspection-guard`](/plugins/graphql/) | access | 503 | Blocks `__schema` and `__type` queries |
+| [`http-callout`](/plugins/http-callout/) | access | 405 | Calls an external service and copies fields of its answer into request headers |
+| [`api-composition`](/plugins/api-composition/) | access | 398 | Answers from calls to several services, in sequence or in parallel |
+| [`data-masking`](/plugins/data-masking/) | body filter | 110 | Masks fields of JSON responses |
+| [`fuseone-timing`](/plugins/tracing/) | all | 15000 | Times each phase and plugin for the trace waterfall |
+| [`opentelemetry`](/plugins/tracing/) | rewrite, log | 12009 | APISIX's plugin with FuseOne's timing attributes |
+
+Plugins run in priority order within a phase, highest first.
+
+## Developing a plugin
+
+The plugins are Lua files in `custom-plugins/apisix/plugins/` of the main repository. In
+development, Compose mounts that folder into the gateway; edit a plugin and reload:
+
+```bash
+make reload-plugins
+```
+
+For production they are baked into the gateway image by `custom-plugins/apisix/Dockerfile`.
+`make sync-plugins` copies them into the Helm chart's files.
+
+Every FuseOne plugin is also implemented in [fuseone-gw](/fuseone-gw/plugins/), and a
+conformance bench checks that both gateways answer alike.

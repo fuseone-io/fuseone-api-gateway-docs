@@ -1,0 +1,77 @@
+---
+title: Quick start
+description: Run FuseOne API Gateway on your machine with Docker Compose.
+---
+
+import { Steps } from "@astrojs/starlight/components";
+
+This guide runs the whole platform on one machine for local development. For anything
+reachable from a network, follow the [hardening checklist](/security/hardening/) first.
+
+## Prerequisites
+
+- Docker 24+ and Docker Compose v2
+- 4 GB of RAM
+- Go 1.24+, Node.js 22 and pnpm, to run the backend and the console from source
+
+## Run it
+
+<Steps>
+
+1. Clone the repository and create your environment file:
+
+   ```bash
+   git clone https://github.com/fuseone-io/fuseone-api-gateway.git
+   cd fuseone-api-gateway
+   cp .env.example .env
+   ```
+
+2. Edit `.env` and set at least `JWT_SECRET` and `DB_PASSWORD`:
+
+   ```bash
+   JWT_SECRET=$(openssl rand -hex 32)
+   ```
+
+3. Start the gateway, etcd and PostgreSQL:
+
+   ```bash
+   make infra
+   ```
+
+4. In two more terminals, start the backend (port 8080) and the Admin Console (port 3000):
+
+   ```bash
+   make backend
+   make frontend
+   ```
+
+5. Open http://localhost:3000 and sign in as `admin` with the password `changeme`. Change
+   the password right away.
+
+</Steps>
+
+The gateway listens on port 9080 for HTTP and 9443 for HTTPS. Create a route in the
+console, then call it:
+
+```bash
+curl http://localhost:9080/your/route
+```
+
+## Optional services
+
+`docker compose` profiles add the rest of the platform:
+
+| Profile | Adds |
+| --- | --- |
+| `kafka` | Kafka, ZooKeeper and the Event Gateway (`make infra-kafka`) |
+| `nats` | NATS and the Event Gateway |
+| `clickhouse` | ClickHouse for analytics |
+| `elasticsearch` | Elasticsearch |
+| `prometheus` | Prometheus |
+| `fuseone-gw` | The experimental [fuseone-gw](/fuseone-gw/) on port 9081 |
+
+```bash
+docker compose --profile kafka --profile prometheus up -d
+```
+
+The Developer Portal runs with `make portal` on port 3001.

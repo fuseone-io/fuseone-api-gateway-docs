@@ -1,0 +1,60 @@
+---
+title: http-callout
+description: Call an external service during the request and pass fields of its answer upstream.
+---
+
+`http-callout` calls another HTTP service in the access phase (priority 405, after the
+authentication plugins) and copies fields of its JSON answer into request headers. Use it
+to enrich requests, ask an external service for a decision or notify one.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `uri` | required | Service URL. `$var` gateway variables are substituted |
+| `method` | `GET` | `GET`, `POST`, `PUT`, `DELETE`, `PATCH` or `HEAD` |
+| `headers` | | Headers to send; values may hold `$var` |
+| `body` | | Request body; may hold `$var` |
+| `connect_timeout`, `send_timeout`, `read_timeout` | `3000` | Timeouts in milliseconds |
+| `timeout` | | Sets all three timeouts at once |
+| `ssl_verify` | `true` | Verify the service's TLS certificate |
+| `keepalive` | `true` | Reuse connections |
+| `extract` | | `[{ "source": "$.path", "target_header": "X-Name" }]`: fields copied into request headers |
+| `exit_on_error` | `false` | Stop the request on any failure: connection, timeout or HTTP status 400+ |
+| `exit_on_status` | | Stop only when the service answers one of these statuses |
+| `error_status` | `503` | Status sent to the client when the request stops |
+| `error_message` | `External service unavailable` | Message sent to the client when the request stops |
+| `fire_and_forget` | `false` | Send the call and do not wait for the answer |
+| `cache_ttl` | `0` | Cache answers for this many seconds |
+
+## Error handling
+
+- **Default**: errors are ignored and the request goes on.
+- **`exit_on_error: true`**: any failure stops the request with `error_status`.
+- **`exit_on_status: [401, 403]`**: only those statuses stop the request; connection
+  errors and timeouts are ignored.
+
+## Example
+
+Look up the customer's tier and pass it upstream:
+
+```json
+{
+  "http-callout": {
+    "uri": "https://crm.example.com/customers/$http_x_customer_id",
+    "headers": { "Authorization": "Bearer $http_x_internal_token" },
+    "extract": [{ "source": "$.tier", "target_header": "X-Customer-Tier" }],
+    "exit_on_status": [404],
+    "error_status": 403,
+    "error_message": "Unknown customer",
+    "cache_ttl": 60
+  }
+}
+```
+
+:::caution
+The plugin refuses URLs whose host is a private IPv4 literal (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, loopback, link-local). It does not resolve host names
+before that check, so it is not a full SSRF defense: do not build `uri` from values a
+client controls.
+:::

@@ -1,0 +1,70 @@
+---
+title: Install with Helm
+description: Deploy FuseOne API Gateway to Kubernetes with the umbrella chart.
+---
+
+The `charts/fuseone` umbrella chart installs the backend, the Admin Console, PostgreSQL,
+the gateway and etcd.
+
+## Install
+
+Generate the secrets, and use the same Admin API key for the backend and the gateway:
+
+```bash
+ADMIN_KEY=$(openssl rand -hex 16)
+helm install fuseone charts/fuseone \
+  --set backend.secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set backend.secrets.dbPassword=changeme \
+  --set backend.secrets.apisixApiKey=$ADMIN_KEY \
+  --set apisix.apisix.admin.credentials.admin=$ADMIN_KEY \
+  --namespace fuseone --create-namespace
+```
+
+## Deployment modes
+
+| Mode | Values |
+| --- | --- |
+| Full platform (default) | none |
+| Gateway only, no console | `--set backend.enabled=false --set frontend.enabled=false --set postgresql.enabled=false` |
+| Console only, remote gateway | `--set apisix.enabled=false --set etcd.enabled=false --set backend.config.apisixAdminURL=http://remote:9180` |
+
+## Production values
+
+```bash
+helm install fuseone charts/fuseone \
+  -f charts/fuseone/values-production.yaml \
+  --set backend.secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set backend.secrets.dbPassword=<DB_PASS> \
+  --namespace fuseone --create-namespace
+```
+
+`values-production.yaml` sets:
+
+- 3 replicas for the backend, the console and the gateway
+- pod anti-affinity for every stateless component
+- hard anti-affinity for etcd (one pod per node)
+- `pullPolicy: Always` for every image
+- a `LoadBalancer` service for the gateway
+
+## Images
+
+| Image | Contents |
+| --- | --- |
+| `devopsfuseone/fuseone-api-gateway-backend` | Backend |
+| `devopsfuseone/fuseone-api-gateway-frontend` | Admin Console |
+| `devopsfuseone/apisix` | Gateway with the FuseOne plugins |
+| `devopsfuseone/fuseone-developer-portal` | Developer Portal |
+| `devopsfuseone/fuseone-event-gateway` | Event Gateway |
+
+## Known gaps
+
+The chart does not cover the whole [secure deployment model](/security/deployment-model/)
+yet:
+
+- `backend.ingress` publishes the whole backend on one host, including `/internal/*` and
+  `/v1/traces`, which have no authentication. Use the two ingresses from the deployment
+  model instead.
+- The Developer Portal has no templates in the chart yet.
+- The published console and portal images are built with
+  `NEXT_PUBLIC_API_URL=http://localhost:8080`. Build your own with the public URLs of
+  your hosts.

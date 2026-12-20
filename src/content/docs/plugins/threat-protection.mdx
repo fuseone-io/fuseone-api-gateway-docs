@@ -1,0 +1,49 @@
+---
+title: threat-protection
+description: Reject oversized or deeply nested JSON bodies, SQL injection and XSS.
+---
+
+`threat-protection` inspects the request before authentication (priority 510) and rejects
+payload attacks: oversized bodies, deeply nested or very large JSON, and SQL injection or
+XSS patterns in query arguments, headers and the body.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `json.max_depth` | `20` | Maximum JSON nesting depth (1 to 1000) |
+| `json.max_array_length` | `1000` | Maximum items in one array |
+| `json.max_object_entries` | `500` | Maximum members in one object |
+| `json.max_string_length` | `100000` | Maximum length of one string |
+| `json.max_body_size` | `1048576` | Maximum body size in bytes |
+| `injection.sql_injection` | `true` | Look for SQL injection patterns |
+| `injection.xss` | `true` | Look for XSS patterns |
+| `injection.scan_query` | `true` | Scan query arguments |
+| `injection.scan_body` | `true` | Scan the body |
+| `injection.scan_headers` | `false` | Scan request headers |
+| `action` | `reject` | `reject` answers 403; `log` only writes a warning |
+
+## Example
+
+```json
+{
+  "threat-protection": {
+    "json": { "max_depth": 10, "max_body_size": 262144 },
+    "injection": { "scan_headers": true },
+    "action": "reject"
+  }
+}
+```
+
+A rejected request gets:
+
+```http
+HTTP/1.1 403 Forbidden
+
+{"message":"Threat detected: <reason>"}
+```
+
+:::note
+Pattern matching catches common attacks; it does not replace a WAF at the edge. Start
+with `action: log` on existing APIs to see what it would reject.
+:::

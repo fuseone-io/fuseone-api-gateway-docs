@@ -1,0 +1,57 @@
+---
+title: Plugin support
+description: Which plugins fuseone-gw implements, and how they are tested against APISIX.
+---
+
+| Plugin | Status | Notes |
+|---|---|---|
+| key-auth | Supported | header/query, hide_credentials, realm, anonymous_consumer |
+| basic-auth | Supported | hide_credentials, realm, anonymous_consumer |
+| jwt-auth | Supported | header/query/cookie; HS*, RS*, PS*, ES256/384, EdDSA; claims_to_verify, grace period |
+| consumer-restriction | Supported | consumer_name, consumer_group_id, route_id, service_id; allowed_by_methods |
+| limit-count | Supported | local policy; keys remote_addr and consumer_name |
+| limit-req | Supported | local policy; leaky bucket, delay or reject, `var` and `var_combination` keys |
+| limit-conn | Supported | local policy; single form and rules, delay or reject, allow_degradation |
+| proxy-rewrite | Supported | uri, regex_uri, host, method, headers |
+| real-ip | Supported | source var or header, trusted_addresses, recursive; feeds every later plugin |
+| request-id | Supported | uuid, uuidv7, nanoid, ksuid, range_id; header to upstream and client |
+| cors | Supported | `*`, lists and regexes, credentials, preflight; not `allow_origins_by_metadata` |
+| ip-restriction, ua-restriction, referer-restriction | Supported | whitelist/blacklist, CIDR, IPv6, rejected_code/msg |
+| uri-blocker | Supported | block_rules (Rust regex), case_insensitive, rejected_code/msg |
+| redirect | Supported | uri with `$var`, regex_uri, http_to_https, ret_code, append_query_string, encode_uri |
+| mocking | Supported | response_example, response_schema (JSON), with_mock_header, headers, delay |
+| fault-injection | Supported | abort and delay, percentage, vars |
+| response-rewrite | Supported | status, headers (`$var`), body or base64 body, filters (gzip bodies decoded), response `vars` |
+| api-breaker | Supported | per host and URI, exponential break, healthy reset, break response body and headers |
+| csrf | Supported | signed double-submit cookie; tokens interchangeable with APISIX's |
+| traffic-split | Supported | rules with `vars` matches, weighted `upstream_id` or inline upstreams, route upstream by default |
+| request-validation | Supported | header and body JSON Schemas (JSON or form bodies), APISIX's validator messages, defaults filled in |
+| client-control | Supported | max_body_size from Content-Length and while streaming |
+| hmac-auth | Supported | hmac-sha1/256/512, clock skew, signed headers, `@request-target`, body digest, anonymous_consumer |
+| proxy-mirror | Supported | host, path (replace or prefix), sample_ratio; copies method, upstream headers and body in the background |
+| gzip | Supported | types or `*`, min_length, comp_level, http_version, vary; compresses as nginx does (200/403/404, Accept-Encoding, no `Via`), streamed, plugin replies too |
+| forward-auth | Supported | GET or POST (with body), extra headers (`$var`), request/upstream/client headers, timeout, keepalive pool, allow_degradation, status_on_error |
+| openid-connect | Supported | `bearer_only`: JWTs checked with `public_key` or the provider's JWKS (cached, refetched for an unknown `kid`), or by token introspection (basic or posted credentials, add-on headers, cached until `exp`); issuer, audience, required_scopes, claim_schema; X-Access-Token or Authorization, X-Userinfo and `upstream_headers` to the upstream. The browser login is on the roadmap |
+| http-logger | Supported | full log or `log_format`/`log_format_extra` (`$var`, nested), request/response bodies with expressions, `match`, json or new_line batches, auth_header; APISIX's batch processor (size, inactive_timeout, buffer_duration, retries, 8192 pending) |
+| tcp-logger, udp-logger | Supported | same entries and batching as http-logger; tcp with TLS (`tls_options` is the server name) |
+| elasticsearch-logger | Supported | bulk API, index with `{%Y.%m.%d}` dates and `$var`s, version probe (`_type` for 5/6), basic auth, headers, several endpoints |
+| clickhouse-logger | Supported | `INSERT ... FORMAT JSONEachRow` over HTTP, credentials in `X-ClickHouse-*` headers, several endpoints |
+| file-logger | Supported | one JSON line per request, written off the request path, reopened after log rotation |
+| graphql-depth-limit, graphql-complexity, graphql-introspection-guard, graphql-allowlist | Supported | FuseOne's own (wave 2), ported from `custom-plugins/` with their heuristics: brace depth, cost scan with a query-wide list size, `__schema`/`__type` with allowed operation names, MD5 of the whitespace-collapsed query; reject or log |
+| threat-protection | Supported | FuseOne's own (wave 2): body size, SQL injection and XSS patterns in query arguments, headers (opt-in) and body, JSON depth, array length, object entries and string length; reject or log |
+| data-masking | Supported | FuseOne's own (wave 2): JSON response fields by `$.a.b` / `$.list[*].c` paths; full, partial, hash, email and phone strategies; content_types, debug bypass header; gzip bodies decoded and masked |
+| http-callout | Supported | FuseOne's own (wave 2): calls a service (`$var` in uri, headers and body), copies JSON fields of the answer into request headers; ignore errors, exit_on_error or exit_on_status; fire_and_forget; cache_ttl; the Lua plugin's private-IPv4 SSRF check |
+| api-composition | Supported | FuseOne's own (wave 2): answers from calls to other services, in sequence (`$ctx.<key>` reads what earlier steps stored) or in parallel; extract, on_error skip/abort/fallback, response_template re-encoded as APISIX's cjson writes JSON; the Lua plugin's private-IPv4 SSRF check |
+| opentelemetry | Supported | FuseOne's patched plugin: server span, W3C trace context in and upstream, the four samplers, `trace_id_source`, `set_ngx_var`, additional and header attributes, OTLP/HTTP export with the collector of the plugin's metadata; `fuseone.*` times |
+| fuseone-timing | Supported | FuseOne's own (wave 2): phase and per-plugin times for opentelemetry's span (the backend's trace view) |
+| prometheus, zipkin | Ignored | ignored: the gateway has its own metrics |
+| everything else | Not supported | route answers 503 |
+
+`bench/conformance.py` sends the same requests to APISIX and fuseone-gw and compares
+status, bodies and the headers that matter (auth, location, CORS, content type,
+request id, cookies) and, for plugins that rewrite them, the bodies of proxied responses:
+364/364 identical (http, tcp, udp, file, Elasticsearch and ClickHouse log entries included; openid-connect against a stand-in provider in `bench/logsink.py`, with the introspection requests it gets compared too; FuseOne's GraphQL plugins, loaded into the bench APISIX from `custom-plugins/`, with 200 random queries scanned alike), plus csrf tokens issued by each gateway accepted by the other.
+
+Plugins that read the request body (request-validation with a `body_schema`, hmac-auth with
+`validate_request_body`, forward-auth with `request_method: POST`) get it before any plugin runs. Upstream failures answer nginx's
+error pages (502, 504) and run the response phases, as in APISIX.

@@ -1,0 +1,25 @@
+---
+title: Upgrading
+description: What changes when you upgrade the gateway from APISIX 3.15 to 3.21.
+---
+
+## APISIX 3.15 to 3.21
+
+The gateway image is built on Apache APISIX 3.21.0. Before you upgrade an existing
+deployment:
+
+- **Back up etcd.** Newly encrypted plugin fields use the `$ENC$v1$` format, which an
+  older APISIX cannot read after a rollback.
+- **`cas-auth`** requires `cookie.secret` (at least 32 characters). Routes without it stop
+  loading.
+- **`wolf-rbac`**: `header_prefix` moved from the consumer to the route or service.
+- **Stricter defaults** can turn requests that pass today into 401 or 403: `jwt-auth`
+  claim and algorithm checks, `hmac-auth` signs `date`, TLS verification on by default
+  for `openid-connect`, `oas-validator`, `sls-logger` and HTTPS upstreams with
+  `tls.verify`, and `authz-keycloak` requires every requested permission.
+- The gateway rejects HTTP header lines without a colon: 400 from clients, 502 from
+  upstreams.
+- Every Admin API key needs an explicit `role`.
+
+See [pull request #1](https://github.com/fuseone-io/fuseone-api-gateway/pull/1) and the
+[APISIX changelog](https://github.com/apache/apisix/blob/master/CHANGELOG.md).

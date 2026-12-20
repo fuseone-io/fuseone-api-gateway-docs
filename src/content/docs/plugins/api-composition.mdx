@@ -1,0 +1,69 @@
+---
+title: api-composition
+description: Answer a request from calls to several services, in sequence or in parallel.
+---
+
+`api-composition` turns one request into several calls to other services and answers with
+a body built from their results. The route's upstream is not called. It runs in the access
+phase, priority 398.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `steps` | required | The calls to make |
+| `steps[].id` | required | Name of the step; its JSON answer is stored under this name |
+| `steps[].uri` | required | URL to call |
+| `steps[].method` | `GET` | HTTP method |
+| `steps[].headers` | `{}` | Headers to send |
+| `steps[].body` | `""` | Body to send |
+| `steps[].timeout` | `3000` | Timeout in milliseconds (100 to 60000) |
+| `steps[].extract` | `[]` | `[{ "source": "$.path", "target": "name" }]`: values stored under extra names |
+| `steps[].on_error` | `skip` | `skip` the step, `abort` with 502, or use `fallback_value` |
+| `steps[].fallback_value` | `""` | JSON or text used when the step fails and `on_error` is `fallback` |
+| `execution` | `sequential` | `sequential` or `parallel` |
+| `response_template` | `""` | Body of the answer. Empty: every stored value, as one JSON object |
+| `response_status` | `200` | Status of the answer |
+| `response_content_type` | `application/json` | Content type of the answer |
+
+## Variables
+
+In `uri`, `headers`, `body` and `response_template`:
+
+- `$ctx.<name>` is a value stored by an earlier step (a step's answer under its `id`, or
+  an `extract` target). Objects and arrays are written as JSON.
+- `$<name>` is a gateway variable, such as `$uri` or `$http_authorization`.
+
+In `parallel` mode every step starts at once, so a step cannot read another's values.
+
+## Example
+
+```json
+{
+  "api-composition": {
+    "execution": "sequential",
+    "steps": [
+      {
+        "id": "user",
+        "uri": "https://users.example.com/users/$arg_id",
+        "extract": [{ "source": "$.account_id", "target": "account" }],
+        "on_error": "abort"
+      },
+      {
+        "id": "orders",
+        "uri": "https://orders.example.com/accounts/$ctx.account/orders",
+        "on_error": "fallback",
+        "fallback_value": "[]"
+      }
+    ],
+    "response_template": "{\"user\": $ctx.user, \"orders\": $ctx.orders}"
+  }
+}
+```
+
+:::caution
+Like [http-callout](/plugins/http-callout/), the plugin refuses private IPv4 literals but
+does not resolve host names first. It does not verify the TLS certificates of the services
+it calls, and a step that aborts reports the network error to the client. Call only
+services you trust, over networks you control.
+:::

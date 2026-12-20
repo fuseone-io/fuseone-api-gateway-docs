@@ -1,0 +1,46 @@
+---
+title: What is FuseOne API Gateway?
+description: An API gateway platform with an admin console, a developer portal and FuseOne plugins.
+---
+
+FuseOne API Gateway is an API management platform you run yourself. It puts a gateway in
+front of your services and gives two groups of people their own tools:
+
+- **The platform team** uses the **Admin Console** to manage routes, upstreams, services,
+  consumers and plugins, and to look at traces, metrics and the audit trail.
+- **API consumers** use the **Developer Portal** to find APIs, subscribe to them and get
+  their API keys.
+
+## Components
+
+| Component | What it does |
+| --- | --- |
+| API Gateway | The data plane: Apache APISIX 3.21 with the FuseOne plugins built in. Serves every API request. |
+| Backend | Go API for the console and the portal. The only component that changes the gateway's configuration, through its Admin API. Handles authentication, RBAC, audit and trace aggregation. |
+| Admin Console | Next.js dashboard for the platform team. |
+| Developer Portal | Next.js portal for API consumers. |
+| Event Gateway | Go service that exposes Kafka topics and NATS subjects as HTTP APIs. |
+| PostgreSQL | Users, roles, audit log and console settings. |
+| etcd | The gateway's configuration store. Only gateway nodes connect to it. |
+
+[Architecture](/start/architecture/) shows how they fit together.
+
+## Capabilities
+
+| Area | Details |
+| --- | --- |
+| API management | Routes, upstreams, services, consumers; promote configuration across dev, staging and prod |
+| Plugin policies | The gateway's built-in plugins plus the [FuseOne plugins](/plugins/) |
+| Authentication | JWT, API key, Basic, OAuth2 / OIDC, HMAC, LDAP |
+| Rate limiting | Per consumer, per route, per IP (`limit-req`, `limit-count`, `limit-conn`) |
+| Observability | OpenTelemetry traces, Prometheus metrics, per-phase timing waterfall |
+| AI Gateway | LLM proxy, prompt injection protection, semantic caching |
+| GraphQL | Depth limit, complexity budget, introspection guard, allowlist |
+| Event Gateway | Kafka and NATS as REST, SSE, WebSocket and webhook APIs |
+| Audit and RBAC | `{resource}:read` and `{resource}:write` permissions, and an audit trail of every change |
+
+## Two gateways
+
+The default gateway is Apache APISIX. FuseOne is also building
+[fuseone-gw](/fuseone-gw/), a memory-safe data plane in Rust. It is experimental and
+opt-in: you can run it beside APISIX, on the same configuration, to evaluate it.

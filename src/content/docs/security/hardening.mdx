@@ -1,0 +1,44 @@
+---
+title: Hardening checklist
+description: What to change before a FuseOne API Gateway deployment faces a network.
+---
+
+Every item applies before you expose a deployment. The
+[secure deployment model](/security/deployment-model/) explains the zones these items
+refer to.
+
+## Gateway (APISIX)
+
+- Replace the Admin API key (`deployment.admin.admin_key`) with a random value of at least 32 characters, and give every key an explicit `role` (required since APISIX 3.21).
+- Restrict `deployment.admin.allow_admin` to the Backend's network (the default `0.0.0.0/0` is for local development).
+- Bind the Admin API, Control API (`apisix.control.ip`) and Prometheus exporter (`plugin_attr.prometheus.export_addr`) to internal interfaces only.
+- Set `enable_admin_cors: false`: browsers never call the Admin API directly; the Backend does.
+- Set your own `apisix.data_encryption.keyring`, so that secrets stored in plugin configuration are not encrypted with the public default key. Back up etcd before changing it.
+- Terminate TLS with modern ciphers only; enable mTLS to upstreams where possible (`upstream.tls.verify` is enforced since 3.19).
+- Enable etcd authentication and TLS, and allow connections from gateway nodes only.
+
+## Backend and consoles
+
+- Generate `JWT_SECRET` with `openssl rand -hex 32`, and store it in a secret manager or Kubernetes `Secret`.
+- Change the seeded `admin` / `changeme` password on first login, and enable TOTP MFA for every admin account.
+- Prefer SSO (OAuth providers) for the console, and keep local accounts for break-glass access only.
+- Rate-limit `/api/auth/login` and `/api/portal/register` at the edge: the Backend does not throttle login attempts itself.
+- Set `DEBUG_ENABLED=false` in production. Debug capture stores request and response data.
+- Reference credentials through secret managers instead of storing them inline in plugin configuration.
+- Review the audit log regularly, and ship it to your SIEM.
+
+## Data stores
+
+- Use a dedicated, least-privilege PostgreSQL user, `DB_SSLMODE=require` (or `verify-full`), and encrypted backups.
+- Replace the default `gateway` and `fuseone` database passwords.
+- Keep Kafka, NATS, ClickHouse and Elasticsearch on private networks with authentication enabled (SASL / NKey / TLS).
+
+## Default credentials
+
+The repository ships these defaults for local development. Change every one:
+
+- the seeded admin user, `admin` / `changeme`
+- the gateway Admin API key `fuseone-gateway-admin-key` (`apisix-config.yaml`, and in the Helm chart `backend.secrets.apisixApiKey` and `apisix.apisix.admin.credentials.admin`)
+- `deployment.admin.allow_admin`, which defaults to `0.0.0.0/0`
+- the database and ClickHouse passwords, `gateway` and `fuseone`
+- `JWT_SECRET`

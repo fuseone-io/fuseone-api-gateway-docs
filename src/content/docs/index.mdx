@@ -1,0 +1,63 @@
+---
+title: FuseOne API Gateway
+description: Open source API gateway platform with an admin console and a developer portal.
+template: splash
+hero:
+  tagline: Routing, authentication, rate limiting, GraphQL guards, event APIs and tracing, managed from one console and a self-service developer portal.
+  image:
+    file: ../../assets/icon.svg
+    alt: FuseOne API Gateway
+  actions:
+    - text: Start here
+      link: /start/what-is-fuseone-api-gateway/
+      icon: right-arrow
+    - text: Quick start
+      link: /start/quick-start/
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/fuseone-io/fuseone-api-gateway
+      icon: github
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+## What you get
+
+<CardGrid>
+  <Card title="API management" icon="list-format">
+    Routes, upstreams, services, consumers and plugins, with environments you promote from
+    dev to staging to production.
+  </Card>
+  <Card title="Authentication and limits" icon="padlock">
+    JWT, API key, Basic, OAuth2 and OpenID Connect, HMAC and LDAP. Rate limits per
+    consumer, route or IP.
+  </Card>
+  <Card title="FuseOne plugins" icon="puzzle">
+    Threat protection, data masking, HTTP callouts, API composition and four GraphQL
+    guards, baked into the gateway image.
+  </Card>
+  <Card title="Event Gateway" icon="rocket">
+    Kafka topics and NATS subjects published as REST, SSE, WebSocket and webhook APIs.
+  </Card>
+  <Card title="Observability" icon="random">
+    OpenTelemetry traces with a per-phase and per-plugin timing waterfall, and Prometheus
+    metrics.
+  </Card>
+  <Card title="Developer Portal" icon="laptop">
+    Self-service subscriptions, API keys and documentation for the people who call your
+    APIs.
+  </Card>
+</CardGrid>
+
+FuseOne API Gateway is built by [FuseOne](https://github.com/fuseone-io) on Apache APISIX.
+Its source code is MIT licensed.
+
+## Documentation
+
+<CardGrid>
+  <LinkCard title="Quick start" description="Run the platform on your machine with Docker Compose." href="/start/quick-start/" />
+  <LinkCard title="Install with Helm" description="Deploy to Kubernetes: full platform, gateway only or console only." href="/install/helm/" />
+  <LinkCard title="Secure deployment model" description="Public, restricted and private zones, and what goes in each." href="/security/deployment-model/" />
+  <LinkCard title="fuseone-gw" description="Our Rust data plane, in development." href="/fuseone-gw/" />
+</CardGrid>

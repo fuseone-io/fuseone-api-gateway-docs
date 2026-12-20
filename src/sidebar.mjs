@@ -1,0 +1,56 @@
+/** Site navigation, shared by Starlight and the Markdown export. */
+export const sidebar = [
+  {
+    label: "Start here",
+    items: [
+      { label: "What is FuseOne API Gateway?", slug: "start/what-is-fuseone-api-gateway" },
+      { label: "Quick start", slug: "start/quick-start" },
+      { label: "Architecture", slug: "start/architecture" },
+    ],
+  },
+  {
+    label: "Install",
+    items: [
+      { label: "Docker Compose", slug: "install/docker-compose" },
+      { label: "Install with Helm", slug: "install/helm" },
+      { label: "Upgrading", slug: "install/upgrading" },
+    ],
+  },
+  {
+    label: "Security",
+    items: [
+      { label: "Secure deployment model", slug: "security/deployment-model" },
+      { label: "Hardening checklist", slug: "security/hardening" },
+    ],
+  },
+  {
+    label: "FuseOne plugins",
+    items: [
+      { label: "Overview", slug: "plugins" },
+      { label: "threat-protection", slug: "plugins/threat-protection" },
+      { label: "data-masking", slug: "plugins/data-masking" },
+      { label: "http-callout", slug: "plugins/http-callout" },
+      { label: "api-composition", slug: "plugins/api-composition" },
+      { label: "GraphQL guards", slug: "plugins/graphql" },
+      { label: "Tracing plugins", slug: "plugins/tracing" },
+    ],
+  },
+  {
+    label: "Event Gateway",
+    items: [{ label: "Kafka and NATS as APIs", slug: "event-gateway" }],
+  },
+  {
+    label: "Observability",
+    items: [{ label: "Traces and metrics", slug: "observability" }],
+  },
+  {
+    label: "fuseone-gw",
+    badge: { text: "Experimental", variant: "caution" },
+    items: [
+      { label: "Overview", slug: "fuseone-gw" },
+      { label: "TLS and post-quantum", slug: "fuseone-gw/tls" },
+      { label: "Plugin support", slug: "fuseone-gw/plugins" },
+      { label: "Differences from APISIX", slug: "fuseone-gw/differences" },
+    ],
+  },
+];

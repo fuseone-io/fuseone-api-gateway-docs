@@ -1,0 +1,72 @@
+---
+title: fuseone-gw
+description: FuseOne's own data plane, in Rust on Pingora. Experimental.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+<Aside type="caution" title="In development">
+fuseone-gw is not ready for production. Apache APISIX remains the default and recommended
+gateway. fuseone-gw is opt-in, for evaluation.
+</Aside>
+
+fuseone-gw is a data plane written in Rust on Cloudflare's
+[Pingora](https://github.com/cloudflare/pingora). It is meant to replace APISIX (nginx and
+OpenResty) with a memory-safe gateway, configured from PostgreSQL through the backend,
+without etcd.
+
+## What works
+
+- APISIX-compatible routing, upstreams, services, consumers, consumer groups, plugin
+  configs, global rules and plugin metadata.
+- The APISIX plugins FuseOne uses, and every [FuseOne plugin](/plugins/). See
+  [Plugin support](/fuseone-gw/plugins/).
+- TLS with SNI certificates and post-quantum key exchange. See
+  [TLS and post-quantum](/fuseone-gw/tls/).
+- The same plugin execution order as APISIX 3.21.
+
+A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
+headers and bodies: **364 of 364 cases behave identically**. Where fuseone-gw differs on
+purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
+
+## What is missing
+
+- Its own control plane. fuseone-gw reads its configuration from APISIX's Admin API (or a
+  JSON file), so APISIX keeps running as the configuration source. Running fuseone-gw
+  alone, fed by the backend, is the next step.
+- The Kafka, RocketMQ, SLS and SkyWalking loggers, and the loggers' plugin metadata.
+- Production hardening, a published image and a Helm chart.
+
+## Try it
+
+Start the platform with the `fuseone-gw` profile. fuseone-gw serves the same routes as
+APISIX on port 9081, and its metrics on 9095:
+
+```bash
+docker compose --profile fuseone-gw up -d
+curl http://localhost:9081/your/route     # fuseone-gw
+curl http://localhost:9080/your/route     # APISIX
+```
+
+To run the binary yourself:
+
+```bash
+fuseone-gw --admin-url http://apisix:9180 --admin-key "$KEY"   # or --config snapshot.json
+fuseone-gw ... --listen-tls 0.0.0.0:9443 --tls-cert-dir /etc/fuseone/certs
+```
+
+`--help` lists every option; each has a `FUSEONE_GW_*` environment variable.
+
+## Execution model
+
+Same order as APISIX 3.21:
+
+1. global rules, rewrite phase
+2. route plugins (route, then plugin config, then service), rewrite phase
+3. once an authentication plugin identifies the consumer, its consumer group's and its own
+   plugins override the route's by name, and the rewrite phase of the plugins they add runs
+4. global rules, access phase
+5. merged plugins, access phase
+
+A route, global rule or consumer whose plugins cannot be built (unknown plugin, invalid
+configuration) answers 503 instead of running without them.
