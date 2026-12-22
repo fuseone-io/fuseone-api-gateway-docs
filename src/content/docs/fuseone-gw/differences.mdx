@@ -118,8 +118,13 @@ differences it keeps on purpose, and the features it does not support yet.
   patterns are Rust regexes (no look-around).
 - Secret references are also resolved after literal text, to the end of the value
   (`"Bearer $secret://vault/1/openai/key"`). APISIX resolves whole values only.
-- Not yet in the AI plugins: health `checks` and the semantic balancer (refused at
-  configuration).
+- Health checks: checkers start when the configuration loads, one per upstream (APISIX:
+  one per nginx worker, at its first request). A node given as a domain name is resolved
+  at each probe. Changing `checks` starts from fresh counts. Retries follow connection
+  failures only; nginx also retries read errors and timeouts of idempotent requests. No
+  `/v1/healthcheck` control API. See [Health checks and retries](/fuseone-gw/health-checks/).
+- The semantic balancer cuts a prompt longer than 16 KiB at a character boundary
+  (APISIX: at the byte).
 - limit-count accepts `sync_interval` but counts every request in Redis at once
   (stricter than APISIX's delayed sync).
 - Not yet: the consumer `credentials` resource (the dashboard stores credentials on the

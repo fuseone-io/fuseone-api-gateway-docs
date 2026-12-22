@@ -125,13 +125,15 @@ The places where it behaves differently on purpose are listed in
   and token counting, Bedrock Converse, with plain and streamed answers.
 - **Protocol conversion:** Anthropic clients (the Anthropic SDK, tools built on it) on
   any provider with an OpenAI chat API, and OpenAI embeddings on Vertex AI.
+- **Routing:** priorities and weights, fallback on errors and spent budgets, provider
+  [health checks](/fuseone-gw/health-checks/#llm-providers), and a semantic balancer that
+  picks the model by the meaning of the prompt.
 - **Plugins:** `ai-proxy`, `ai-proxy-multi`, `ai-rate-limiting`, `ai-prompt-guard`,
   `ai-prompt-decorator`, `ai-prompt-template`.
 - **Observability:** `llm_*` variables for loggers and conditions, and token and latency
   metrics.
 
-Coming next: provider health checks, a balancer that picks the provider by the meaning
-of the prompt, content moderation, request rewriting by a model, semantic caching and
+Coming next: content moderation, request rewriting by a model, semantic caching and
 retrieval-augmented generation (RAG).
 
 ## Next steps

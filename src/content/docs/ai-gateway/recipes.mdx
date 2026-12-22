@@ -418,6 +418,107 @@ curl -s "$GW/ai/tickets" -H "apikey: support-secret-key" -H "Content-Type: appli
 Add `ai-prompt-guard` to the same route to check the rendered prompt too: templates run
 in the rewrite phase, before the guard.
 
+## Send each prompt to the right model
+
+Code questions to a large model, everything else to a small, cheap one, without asking
+clients to choose. The semantic balancer compares each prompt with examples of what each
+instance should serve:
+
+```json
+"ai-proxy-multi": {
+  "balancer": { "algorithm": "semantic" },
+  "semantic_opts": {
+    "embeddings": {
+      "provider": "openai",
+      "model": "text-embedding-3-small",
+      "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } }
+    },
+    "threshold": 0.35,
+    "fallback": "cheap",
+    "debugging": true
+  },
+  "instances": [
+    {
+      "name": "code", "provider": "openai", "weight": 1,
+      "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
+      "options": { "model": "gpt-4.1" },
+      "examples": [
+        "why does this Go code deadlock",
+        "write a unit test for this function",
+        "explain this stack trace",
+        "refactor this React component"
+      ]
+    },
+    {
+      "name": "cheap", "provider": "openai", "weight": 1,
+      "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
+      "options": { "model": "gpt-4.1-mini" },
+      "examples": ["summarize this text", "write a polite reply to this e-mail"]
+    }
+  ]
+}
+```
+
+Tune it with `debugging` on. Send prompts you expect on each side and read the scores:
+
+```bash
+curl -si "$GW/ai/v1/chat/completions" -H "apikey: billing-secret-key" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"my goroutines hang on a channel"}]}' \
+  | grep -i x-ai-semantic
+# X-AI-Semantic-Scores: code:0.5712,cheap:0.1408
+# X-AI-Semantic-Picked-Instance: code
+```
+
+- **Write examples like real prompts**, in the users' language, with a few words of
+  variety. Ten good examples beat sixty near copies.
+- **Set the threshold between the scores you see.** Prompts that belong to an instance
+  usually score well above the others; put the threshold below the lowest of them.
+  Anything that reaches no threshold goes to `fallback`, so make the fallback the safe,
+  cheap choice.
+- **Give one instance a threshold of its own** when its topic must be matched
+  closely: `"threshold": 0.6` on that instance.
+- Turn `debugging` off in production if clients should not see the routing.
+
+The model that answered shows in the `llm_model` variable, so the loggers record which
+side each prompt went to.
+
+## Skip a self-hosted model that is down
+
+A model you run yourself can fail completely: the GPU node restarts, the process runs
+out of memory. A health check notices before clients do, and the balancer stops sending
+it requests until it answers again:
+
+```json
+"ai-proxy-multi": {
+  "instances": [
+    {
+      "name": "local", "provider": "openai-compatible", "priority": 1, "weight": 1,
+      "auth": { "header": { "Authorization": "Bearer local" } },
+      "options": { "model": "llama-3.1-8b-instruct" },
+      "override": { "endpoint": "http://vllm.internal:8000/v1/chat/completions" },
+      "checks": {
+        "active": {
+          "http_path": "/health",
+          "timeout": 2,
+          "healthy": { "interval": 10, "successes": 2 },
+          "unhealthy": { "interval": 3, "http_failures": 2, "tcp_failures": 1, "timeouts": 2 }
+        }
+      }
+    },
+    {
+      "name": "cloud", "provider": "openai", "priority": 0, "weight": 1,
+      "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
+      "options": { "model": "gpt-4.1-mini" }
+    }
+  ],
+  "fallback_strategy": ["http_5xx"]
+}
+```
+
+While `local` is unhealthy, requests go straight to `cloud`: no slow failure first.
+`fallback_strategy` still covers the requests that fail before the check notices. See
+[Health checks and retries](/fuseone-gw/health-checks/) for every field.
+
 ## Put an LLM router behind the gateway
 
 If you need a provider the gateway does not support yet, run an LLM router such as

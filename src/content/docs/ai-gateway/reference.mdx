@@ -291,8 +291,111 @@ failure is 500. A stream that ends before its first event is 502
 
 Each instance takes the same fields as `ai-proxy` (`provider`, `auth`, `options`,
 `override`). The call fields (`timeout`, `max_*`, `ssl_verify`, `keepalive*`) are set once
-for the plugin. Health `checks` and the semantic balancer are refused at configuration
-for now.
+for the plugin.
+
+### Instance health checks
+
+An instance can carry `checks`, the same active health check as an
+[upstream](/fuseone-gw/health-checks/). The probe goes to the instance's host (its
+`override.endpoint`, or the provider's API host on port 443) with the instance's `auth`
+headers and query parameters:
+
+```json
+"checks": {
+  "active": {
+    "http_path": "/v1/models",
+    "healthy": { "interval": 10 },
+    "unhealthy": { "interval": 3 }
+  }
+}
+```
+
+An unhealthy instance is skipped when the balancer picks one, so its requests go to the
+others without a failed call first. When every instance is unhealthy, all of them are
+used. `checks.passive` is accepted but has no effect: `fallback_strategy` handles failed
+answers.
+
+### Semantic balancer
+
+`balancer.algorithm: "semantic"` picks the instance by what the prompt is about. Each
+instance lists `examples`, prompts it should serve. The gateway turns the examples and
+each incoming prompt into embeddings, vectors that place texts of similar meaning close
+together. The request goes to the instance with the example closest to the prompt.
+
+```json
+{
+  "ai-proxy-multi": {
+    "balancer": { "algorithm": "semantic" },
+    "semantic_opts": {
+      "embeddings": {
+        "provider": "openai",
+        "model": "text-embedding-3-small",
+        "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } }
+      },
+      "threshold": 0.3,
+      "fallback": "general",
+      "debugging": true
+    },
+    "instances": [
+      {
+        "name": "coder", "provider": "openai", "weight": 1,
+        "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
+        "options": { "model": "gpt-4.1" },
+        "examples": ["fix this Python stack trace", "write a SQL query that joins orders and customers", "review this pull request"]
+      },
+      {
+        "name": "general", "provider": "openai", "weight": 1,
+        "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
+        "options": { "model": "gpt-4.1-mini" },
+        "examples": ["summarize this e-mail", "translate to Spanish", "what is the capital of Peru"]
+      }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `semantic_opts.embeddings.provider` | `openai` or `azure-openai`. Required |
+| `semantic_opts.embeddings.model` | Embedding model, e.g. `text-embedding-3-small` |
+| `semantic_opts.embeddings.endpoint` | Default `https://api.openai.com/v1/embeddings`. Any OpenAI-compatible embeddings API (vLLM, Ollama, LiteLLM...) works with `openai`. For `azure-openai` it is required, with the full deployment path and `api-version` |
+| `semantic_opts.embeddings.auth` | `header` and `query`, as in an instance |
+| `semantic_opts.embeddings.timeout` | Milliseconds, default 3000 |
+| `semantic_opts.embeddings.ssl_verify` | Default `true` |
+| `semantic_opts.threshold` | Lowest score, from -1 to 1, that an instance must reach. Default 0 |
+| `semantic_opts.fallback` | Instance used when no instance reaches its threshold or the embedding call fails. Default: the first instance |
+| `semantic_opts.debugging` | Adds the score headers below to the answer |
+| `instances[].examples` | 1 to 64 prompts. Required on every instance |
+| `instances[].threshold` | This instance's own threshold, instead of the global one |
+
+**How a request is routed:**
+
+1. The last user message of the request is embedded (cut at 16 KiB).
+2. The score of an instance is the cosine similarity between the prompt and its closest
+   example: 1 is the same meaning, 0 unrelated.
+3. Instances are ranked by score. The first one whose score reaches its threshold
+   answers.
+4. If none does, the `fallback` instance answers.
+
+The examples are embedded in one call when the first request arrives, and kept for an
+hour. Each request then makes one embedding call, so the route pays that call's
+latency and price on every request. Small embedding models are fast and cheap; a model
+served next to the gateway avoids the network trip.
+
+With `debugging`, answers carry:
+
+```
+X-AI-Semantic-Scores: coder:0.6123,general:0.2210
+X-AI-Semantic-Picked-Instance: coder
+```
+
+`X-AI-Semantic-Picked-Instance: fallback` means no instance reached its threshold. When
+the embedding call fails or the request has no user message, the fallback answers and
+neither header is sent.
+
+The semantic balancer picks one instance per request. Priorities, weights, health
+checks, token budgets and `fallback_strategy` do not apply to it: a failed answer is
+relayed as it came.
 
 ## ai-rate-limiting
 
