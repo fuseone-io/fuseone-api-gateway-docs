@@ -1,0 +1,326 @@
+---
+title: gRPC transcoding
+description: Call gRPC services as plain HTTP and JSON through fuseone-gw's grpc-transcode plugin; what transcoding is, when to use it, how it compares with grpc-gateway and Envoy, how to load protos, configure routes, and how values, options and statuses are converted.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+A [gRPC](/fuseone-gw/grpc/) service speaks protobuf over HTTP/2. Its clients need a
+generated stub, an HTTP/2 stack and the service's `.proto` file. Browsers, shell scripts,
+webhooks, partners' ERPs and most low-code tools have none of that: they send a JSON body
+or a query string over HTTP/1.1 and expect JSON back.
+
+**Transcoding** closes that gap at the gateway. The client sends an ordinary request:
+
+```bash
+curl 'http://gateway/hello?name=Ana'
+```
+
+The `grpc-transcode` plugin reads the method's input message from the route's proto,
+builds that message from the query (or the JSON or form body), and calls the service
+over gRPC:
+
+```text
+POST /helloworld.Greeter/SayHello  (HTTP/2, application/grpc)
+  HelloRequest { name: "Ana" }
+```
+
+The service answers `HelloReply { message: "Hello Ana" }`, and the client gets:
+
+```json
+{"message":"Hello Ana"}
+```
+
+The service needs no change and no second, REST-shaped implementation. Only **unary**
+methods (one request, one answer) can be transcoded; streams need a gRPC client.
+
+## When to use it
+
+- **A gRPC backend with HTTP consumers.** Keep gRPC between services and expose a few
+  methods to the outside as JSON.
+- **Gradual migration.** Move a REST service to gRPC while existing clients keep calling
+  the same URL.
+- **Quick access.** Call a method with `curl` or a browser while debugging, without
+  grpcurl or reflection.
+
+It is not the right tool for:
+
+- **Streaming methods.** They are not transcoded; use [gRPC proxying](/fuseone-gw/grpc/)
+  with a gRPC client.
+- **A full REST API designed around resources.** Transcoding maps one route to one
+  method and takes the fields from the body or the query. It does not read fields from
+  path segments (`/users/{id}`) the way `google.api.http` annotations do. If you need a
+  hand-designed REST surface, put that mapping in the service or in a dedicated layer.
+- **Browsers that want to speak gRPC itself** (generated grpc-web clients, streams from
+  the server). That is grpc-web, a separate plugin not yet in fuseone-gw.
+
+## Compared with other options
+
+| | fuseone-gw `grpc-transcode` | grpc-gateway | Envoy `grpc_json_transcoder` | APISIX `grpc-transcode` |
+| --- | --- | --- | --- | --- |
+| What it is | gateway plugin | Go code generated per service | proxy filter | gateway plugin |
+| Where it runs | the gateway | a process you build and deploy | the proxy | the gateway |
+| Schema source | `protos` resource: `.proto` source or descriptor set, changed live | compiled in | descriptor set file in the proxy's configuration | `protos` resource |
+| URL mapping | one route, one method | `google.api.http` annotations | `google.api.http` annotations | one route, one method |
+| Input | JSON body, form body or query string | JSON body, path and query | JSON body, path and query | JSON body, form body or query string |
+| JSON style | lua-protobuf's (field names as in the proto, options for enums and int64) | protobuf's canonical JSON | protobuf's canonical JSON | lua-protobuf's |
+| Plugins on the route | yes: auth, limits, cache, logging... | none | Envoy filters | yes |
+
+fuseone-gw reproduces APISIX's plugin, its JSON style included, so routes move between the
+two gateways without changing what clients see. The conformance bench sends about 360
+transcoding requests to both gateways and gets identical answers (see
+[below](#how-it-was-tested)).
+
+## Loading a proto
+
+A route's plugin points at a **proto**: a resource of its own, shared by every route that
+uses it. Create it through the Admin API with either form.
+
+**As `.proto` source**, the simplest:
+
+```bash
+curl -X PUT http://127.0.0.1:9180/apisix/admin/protos/hello \
+  -H "X-API-KEY: $ADMIN_KEY" -d '{
+    "content": "syntax = \"proto3\";
+      package helloworld;
+      service Greeter { rpc SayHello (HelloRequest) returns (HelloReply) {} }
+      message HelloRequest { string name = 1; repeated string items = 2; }
+      message HelloReply { string message = 1; }"
+  }'
+```
+
+Imports of protobuf's well-known types (`google/protobuf/timestamp.proto`,
+`empty.proto`, `struct.proto`, `wrappers.proto`...) resolve on their own. A file that
+declares services must declare a `package`.
+
+**As a descriptor set**, when the proto imports your own files or comes out of a build:
+
+```bash
+protoc --include_imports --descriptor_set_out=hello.pb -I protos protos/hello.proto
+curl -X PUT http://127.0.0.1:9180/apisix/admin/protos/hello \
+  -H "X-API-KEY: $ADMIN_KEY" -d "{\"content\": \"$(base64 -w0 hello.pb)\"}"
+```
+
+`--include_imports` matters: the set must carry every file the messages refer to.
+Descriptor sets also carry proto2 files (with their explicit defaults and groups).
+
+fuseone-gw compiles protos when it loads the configuration, with a compiler written in
+Rust: the gateway needs no `protoc`. A proto that does not compile is reported in the
+gateway's log, and routes that use it are served as if the plugin were absent (APISIX
+does the same; its Admin API also refuses such a proto when you save it).
+
+## Configuring a route
+
+```bash
+curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/hello \
+  -H "X-API-KEY: $ADMIN_KEY" -d '{
+    "uri": "/hello",
+    "methods": ["GET", "POST"],
+    "plugins": {
+      "grpc-transcode": {
+        "proto_id": "hello",
+        "service": "helloworld.Greeter",
+        "method": "SayHello",
+        "deadline": 3000
+      }
+    },
+    "upstream": {
+      "scheme": "grpc",
+      "type": "roundrobin",
+      "nodes": { "greeter.internal:50051": 1 }
+    }
+  }'
+```
+
+The upstream is a normal gRPC upstream (`grpc` or `grpcs`), with load balancing,
+[health checks and retries](/fuseone-gw/health-checks/). The gateway rewrites the request
+to `POST /helloworld.Greeter/SayHello` whatever the client's method and path.
+
+| Attribute | Default | Meaning |
+| --- | --- | --- |
+| `proto_id` | required | the proto's id |
+| `service` | required | the service's full name, package included |
+| `method` | required | the method's name |
+| `deadline` | `0` | milliseconds the service gets, sent as `grpc-timeout`; `0` sends none |
+| `pb_option` | see [below](#output-options-pb_option) | how values are converted |
+| `show_status_in_body` | `false` | put the gRPC error in the JSON body |
+| `status_detail_type` | none | message type of the error's `details` |
+| `max_resp_body_size` | `67108864` | largest answer transcoded, in bytes |
+
+A method that is missing from the proto answers **503**.
+
+## Sending the input
+
+Where the fields come from depends on the request:
+
+| Request | Fields read from |
+| --- | --- |
+| `POST`, `PUT` or `PATCH` with `Content-Type: application/json` | the JSON body |
+| any other `POST` with a body | the body, parsed as a form (`a=1&b=2`), whatever its content type |
+| anything else (`GET`, `DELETE`, a `PUT` without JSON...) | the query string |
+
+```bash
+# the same call, three ways
+curl 'http://gateway/hello?name=Ana&items=a&items=b'
+curl -d 'name=Ana&items=a&items=b' http://gateway/hello
+curl -H 'Content-Type: application/json' -d '{"name":"Ana","items":["a","b"]}' http://gateway/hello
+```
+
+In a query or form, a repeated key gives a list (`items=a&items=b`), a key without a
+value is `true`, and only the first 100 arguments are read.
+
+### How values are converted
+
+Query and form values are always strings, and JSON is loosely typed, so every value
+passes through the conversions lua-protobuf applies:
+
+| Field type | Accepts | Notes |
+| --- | --- | --- |
+| `string`, `bytes` | strings | a number or a bool is refused (400) |
+| `bool` | anything | Lua's truthiness: `false` and absent are false, **everything else is true**, `"false"` and `0` included |
+| integers (`int64`, `uint32`, `sint64`, `fixed64`...) | numbers, or strings that read as numbers | `"42"`, `" 42 "`, `"0x2a"`, `"1e3"`, `"#42"` and `"#0x2a"` all work; fractions are truncated; outside the 64-bit range is refused (400) |
+| `int32` | the same | read through Lua's `tonumber` first, so `"abc"` becomes absent instead of an error |
+| `float`, `double` | numbers, or strings that read as numbers | `"inf"`, `"-infinity"` and `"nan"` included |
+| enums | the value's name, or its number | `"READY"`, `2` or `"2"` |
+| `repeated` | lists | a single value is refused (400) |
+| messages | objects | fields mapped recursively |
+| `map<K, V>` | objects | keys and values converted as above |
+
+A field set to `false` is left out of the message, as is a proto3 field set to its zero
+value. Unknown fields are ignored. A value the conversion refuses answers **400**, before
+the service is called. A message field given a number, a string or `null` makes the plugin fail: the answer is
+**500**, as in APISIX.
+
+<Aside type="tip" title="Booleans from a query string">
+`?enabled=false` sends **true**: the value is the non-empty string `"false"`. To send
+false, leave the parameter out, or send the request as JSON with `"enabled": false`.
+</Aside>
+
+## Reading the answer
+
+The answer is the method's output message as JSON, with field names as written in the
+proto (`user_id`, not `userId`). Its content type is `application/json`.
+
+The JSON follows the rules of cjson, the encoder APISIX uses:
+
+- Numbers are written with 14 significant digits (`3.1415926535898`); 64-bit integers
+  past that precision lose digits, which is what the `int64_as_string` options are for.
+- An empty list or map is `{}`, not `[]`. A map whose keys are all positive integers
+  (`map<int32, string>` with keys 1, 2, 3) comes out as a list.
+- `/` is not escaped; control characters are written as `\u00XX`.
+- A `float` or `double` that is infinite or NaN cannot be written: the body becomes the
+  text `failed to json_encode response body`.
+
+An answer that is not valid protobuf for the output message has its body replaced by
+`failed to decode response data by protobuf`. In both cases the status the service sent
+(200) is kept, as in APISIX: check the body, not only the status, if your services can
+produce such answers.
+
+### Output options (`pb_option`)
+
+`pb_option` is a list of option names; later names in the same group win.
+
+| Group | Options | Default |
+| --- | --- | --- |
+| Enums | `enum_as_name` (`"READY"`), `enum_as_value` (`2`) | `enum_as_name` |
+| 64-bit integers | `int64_as_number`, `int64_as_string`, `int64_as_hexstring` | `int64_as_number` |
+| Absent fields | `auto_default_values`, `no_default_values`, `use_default_values`, `use_default_metatable` | `auto_default_values` |
+
+With `int64_as_string` or `int64_as_hexstring`, integers that fit in 32 bits stay numbers
+and larger ones become strings: `"#9007199254740993"` or `"#0x20000000000001"`. The
+`#` prefix is lua-protobuf's; the same strings are accepted in requests.
+
+The default-value modes decide what an absent field looks like in the answer:
+
+| Mode | Absent scalars | Absent lists and maps | Absent messages |
+| --- | --- | --- | --- |
+| `auto_default_values` | proto3: zero values; proto2: left out | proto3: `{}`; proto2: left out | left out |
+| `use_default_values` | zero values (proto2: the declared default) | `{}` | left out |
+| `use_default_metatable` | left out | `{}` | left out |
+| `no_default_values` | left out | left out | left out |
+
+```json
+"pb_option": ["enum_as_value", "int64_as_string", "no_default_values"]
+```
+
+## Errors and statuses
+
+The service's `grpc-status` becomes the HTTP status:
+
+| gRPC status | HTTP | gRPC status | HTTP |
+| --- | --- | --- | --- |
+| 0 OK | 200 | 9 FAILED_PRECONDITION | 400 |
+| 1 CANCELLED | 499 | 10 ABORTED | 409 |
+| 2 UNKNOWN | 500 | 11 OUT_OF_RANGE | 400 |
+| 3 INVALID_ARGUMENT | 400 | 12 UNIMPLEMENTED | 501 |
+| 4 DEADLINE_EXCEEDED | 504 | 13 INTERNAL | 500 |
+| 5 NOT_FOUND | 404 | 14 UNAVAILABLE | 503 |
+| 6 ALREADY_EXISTS | 409 | 15 DATA_LOSS | 500 |
+| 7 PERMISSION_DENIED | 403 | 16 UNAUTHENTICATED | 401 |
+| 8 RESOURCE_EXHAUSTED | 429 | other | 599 |
+
+The response keeps the `grpc-status` and `grpc-message` headers, so the client can read
+the original code and message.
+
+With `show_status_in_body`, the body carries the error too. The gateway decodes the
+`grpc-status-details-bin` header (a `google.rpc.Status`), which services set with gRPC's
+rich error model:
+
+```json
+{"error":{"code":5,"message":"user 42 not found","details":[{"type_url":"type.googleapis.com/google.rpc.ResourceInfo","value":"..."}]}}
+```
+
+`details` holds `Any` messages, their `value` still protobuf bytes. Name the type they
+carry in `status_detail_type` and the gateway decodes each of them as that type:
+
+```json
+"show_status_in_body": true,
+"status_detail_type": "google.rpc.ResourceInfo"
+```
+
+```json
+{"error":{"code":5,"message":"user 42 not found","details":[{"resource_type":"user","resource_name":"42"}]}}
+```
+
+The type must be in the route's proto, and every detail is decoded as that one type. A
+service that sends no `grpc-status-details-bin` leaves the body as the service sent it
+(usually empty).
+
+## Deadlines
+
+`deadline` is sent as the `grpc-timeout` header, so the service itself knows how long the
+caller waits and can give up early. A service that runs past it answers
+`DEADLINE_EXCEEDED`, which the client sees as **504**. The gateway's own upstream
+`timeout` still applies on top.
+
+## Plugins and caching
+
+The route is an ordinary route: authentication, rate limits, `ip-restriction` and loggers
+run before the call. Plugins that read the request see the client's request (its JSON
+body, its query); the gRPC message is built after them. A `GET` route can sit behind
+[proxy-cache](/fuseone-gw/response-cache/), which then stores the JSON answers.
+
+## How it was tested
+
+The conformance bench runs [grpcbin](https://github.com/moul/grpcbin) behind both
+gateways and sends the same transcoding requests to each: queries, forms and JSON bodies
+through every method, 15 field types given 24 kinds of value each, the `pb_option` sets,
+maps, a proto2 descriptor set, statuses mapped and shown in the body, and a missing method
+or proto. Status, headers and body come back identical, byte for byte.
+
+## Differences from APISIX
+
+- **`pb_option` is per route.** APISIX applies a route's options to protobuf state shared
+  by every route and never resets it, so options set by one route can leak into another
+  that lists nothing in the same group. In fuseone-gw each route's options apply over the
+  defaults alone.
+- **Map fields don't leak.** In APISIX, a map field mapped right after another message or
+  map field of the same request also receives that field's entries. fuseone-gw maps each
+  field on its own.
+- **No side effects after a 500.** A message field given a number, a string or `null`
+  answers 500 on both gateways. In APISIX that error leaves the worker on the proto's
+  protobuf state, and the opentelemetry exporter fails on that worker until a restart.
+- **`max_resp_body_size`.** An answer larger than the limit is cut there; APISIX sends the
+  rest of the body, untranscoded, after the transcoded part.
+- **HTTP/1.1 clients get no trailers.** Answers with a body never need them here; on
+  HTTP/2 the trailers pass as in APISIX.

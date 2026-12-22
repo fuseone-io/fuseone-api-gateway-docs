@@ -45,6 +45,13 @@ differences it keeps on purpose, and the features it does not support yet.
   copied, and at most 1024 copies are in flight. The copy carries the headers sent
   upstream, `X-Forwarded-*` included. HTTPS mirrors verify the certificate (nginx's
   `proxy_ssl_verify` is off). gRPC mirrors are not supported (route answers 503).
+- grpc-transcode: each route's `pb_option` applies over the defaults alone (APISIX's
+  leak into other routes through shared protobuf state); map fields are mapped on their
+  own (APISIX's can receive the entries of the field mapped before them); a request that
+  answers 500 leaves no state behind (APISIX's worker keeps the proto's protobuf state,
+  and its opentelemetry exporter then fails until a restart); answers over
+  `max_resp_body_size` are cut (APISIX appends the rest untranscoded). See
+  [gRPC transcoding](/fuseone-gw/grpc-transcode/#differences-from-apisix).
 - Upstream timeouts have no default: a request (or a gRPC stream) waits for a silent
   upstream until one side closes, where APISIX's nginx gives up after 60 seconds. Set
   `timeout` on the upstream to bound it. See [gRPC](/fuseone-gw/grpc/).
