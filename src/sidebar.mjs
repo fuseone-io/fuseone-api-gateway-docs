@@ -68,6 +68,7 @@ export const sidebar = [
       { label: "gRPC", slug: "fuseone-gw/grpc" },
       { label: "gRPC-Web", slug: "fuseone-gw/grpc-web" },
       { label: "gRPC transcoding", slug: "fuseone-gw/grpc-transcode" },
+      { label: "Stream proxy (TCP)", slug: "fuseone-gw/stream-proxy" },
       { label: "Plugin support", slug: "fuseone-gw/plugins" },
       { label: "Differences from APISIX", slug: "fuseone-gw/differences" },
     ],
