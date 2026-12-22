@@ -27,9 +27,11 @@ differences it keeps on purpose, and the features it does not support yet.
   dict keeps it until it needs the room.
 - response-rewrite decodes gzip bodies for `filters`; other encodings are passed through
   unfiltered (APISIX also decodes Brotli when its library is installed).
-- A request body read for the plugins is sent upstream from Pingora's replay buffer,
-  which holds 64 KiB: on routes whose plugins read the body, larger bodies answer 413
-  (APISIX reads up to `max_req_body_size`, 64 MiB by default).
+- On routes whose plugins read the request body, a body without a declared length
+  (HTTP/1.1 chunked, HTTP/2 without `content-length`) over 64 KiB answers 413: Pingora
+  sends a body read before proxying from its 64 KiB retry buffer. With `Content-Length`,
+  bodies of any size up to the plugins' limit are sent whole (the buffer keeps the last
+  64 KiB, which stand for the whole body); APISIX reads either kind.
 - request-validation sends the validated JSON upstream re-encoded by serde (APISIX:
   by cjson), so key order and number formatting may differ; the values do not. Malformed
   JSON is rejected with serde's message instead of cjson's. When several properties fail,
@@ -59,7 +61,7 @@ differences it keeps on purpose, and the features it does not support yet.
   (schema defaults filled in, the service's fields merged, the consumer's plugins with
   their credentials). Policies should read the route's own fields.
 - authz-keycloak: with `password_grant_token_generation_incoming_uri` the route's request
-  bodies are read before the plugins run (bodies over 64 KiB answer 413). A non-JSON
+  bodies are read before the plugins run (see the request bodies above). A non-JSON
   answer's 503 text says `JSON decoding failed: invalid JSON` (APISIX gives cjson's message).
 - X-Forwarded-Proto/Host/Port are set at the start of each request, replacing the
   client's, as APISIX's nginx.conf does.
@@ -70,8 +72,8 @@ differences it keeps on purpose, and the features it does not support yet.
   are refused, as lua-resty-openidc refuses them. Caches (discovery, JWKS,
   introspection) are per gateway process; APISIX's are per nginx worker. The provider
   is called with Rust's HTTP client (no `User-Agent`, an `Accept: */*`).
-- GraphQL plugins and threat-protection: a request body over 64 KiB answers 413 (see
-  the replay buffer above); the Lua plugins read any size. threat-protection reports
+- GraphQL plugins and threat-protection: a request body without a declared length over
+  64 KiB answers 413 (see the request bodies above); the Lua plugins read any. threat-protection reports
   a chunked body over `max_body_size` as one byte over it (the rest is not read);
   when several arguments, headers or JSON members are threats, the one reported may
   differ (Lua walks them in hash order).
