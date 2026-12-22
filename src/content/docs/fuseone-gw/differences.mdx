@@ -132,7 +132,9 @@ differences it keeps on purpose, and the features it does not support yet.
 - proxy-cache: disk entries are files of fuseone-gw's own format, held in memory while
   they arrive (up to `max_resp_body_size`); PURGE takes effect at once (APISIX's
   `open_file_cache` can serve a purged file for up to 60 s); conditional requests get the
-  whole cached answer; `graphql-proxy-cache` is not supported yet. See
+  whole cached answer. graphql-proxy-cache keys follow the plugin's configuration rather
+  than the route's version, its parser is linear on nested list types (APISIX:
+  exponential), and `public-api` serves only its purge API. See
   [Response cache](/fuseone-gw/response-cache/).
 - ai-cache's exact keys hash the same request fields as APISIX's but are not
   byte-identical, so the two gateways do not share exact entries (they do share the
