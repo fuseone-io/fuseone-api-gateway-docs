@@ -11,7 +11,8 @@ differences it keeps on purpose, and the features it does not support yet.
 - Default error pages carry no server signature ("openresty", "Powered by APISIX").
 - Stream routes: ports open as routes name them, within `--stream-ports`, where APISIX
   listens on its `stream_proxy` ports and needs a reload to change them; the host names of
-  a service's inline upstream resolve (APISIX closes the connection). See
+  a service's inline upstream resolve (APISIX closes the connection); routes with a server
+  name match TLS ports only (APISIX also matches plain connections by `fallback_sni`). See
   [Stream proxy](/fuseone-gw/stream-proxy/#differences-from-apisix).
 - Upstream TLS certificates are verified unless the upstream sets `tls.verify: false`.
   APISIX does not verify by default, so HTTPS upstreams with self-signed or internal-CA
