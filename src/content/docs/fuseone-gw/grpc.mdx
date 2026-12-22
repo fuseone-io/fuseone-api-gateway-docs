@@ -148,9 +148,24 @@ keepalive messages either way.
 Browsers call gRPC services through [gRPC-Web](/fuseone-gw/grpc-web/). To call unary
 methods from plain HTTP and JSON clients, see [gRPC transcoding](/fuseone-gw/grpc-transcode/).
 
-## What is not supported yet
+## Mirroring gRPC traffic
 
-- **gRPC mirrors** in `proxy-mirror`: a route that mirrors to a gRPC host answers 503.
+`proxy-mirror` copies gRPC calls to a shadow service, to try a new version on real
+traffic without answering from it. Give it a `grpc://` (or `grpcs://`) host:
+
+```json
+"plugins": { "proxy-mirror": { "host": "grpc://greeter-v2.internal:50051", "sample_ratio": 0.1 } }
+```
+
+The copy is the same call: the same method path and query, the request's headers and
+message, sent over HTTP/2 in the background; its answer is thrown away and never delays
+the client. The copy of a [gRPC-Web](/fuseone-gw/grpc-web/) or
+[transcoded](/fuseone-gw/grpc-transcode/) request is the gRPC call the gateway made. The
+host name is resolved, and the copy's `:authority` is the address, as in APISIX. `path`
+does not apply to gRPC copies.
+
+A gRPC route mirrored to an `http://` host, or an HTTP route mirrored to a `grpc://` host,
+is served as usual and sends no copy: nginx cannot send those either.
 
 ## Differences from APISIX
 
