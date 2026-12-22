@@ -32,6 +32,9 @@ psql ──TCP :9100──▶ fuseone-gw ──TCP──▶ postgres-1:5432
   (`ip-restriction`), or a cap on concurrent connections per client (`limit-conn`).
 - **TLS to a backend** that requires it, for clients that connect in plain TCP inside a
   trusted network.
+- **Moving traffic gradually** to a new database version, a new broker cluster or a new
+  release of a TCP service, a share of the connections at a time (`traffic-split`).
+- **A log line per connection** in the syslog pipeline you already have (`syslog`).
 
 When the service speaks HTTP, use an ordinary route instead: the gateway then sees each
 request and every HTTP plugin applies. A stream route sees only connections, so it cannot
@@ -211,13 +214,14 @@ timed out. Node host names are resolved, and the answer is cached for `--dns-ttl
 |---|---|
 | `ip-restriction` | `whitelist` or `blacklist` of IPs and CIDRs (IPv4 and IPv6). A refused client sees its connection closed: there is no HTTP answer to send. |
 | `limit-conn` | Concurrent connections per key. Up to `conn` connections at once. The next `burst` wait `default_conn_delay` per `conn` already open before being proxied. The others are closed. The key can be `remote_addr`, `server_addr`, `server_port` or `remote_port`, or a combination (`key_type: var_combination`, `"$remote_addr $server_port"`). A connection's count is released when it closes. |
-
 | `mqtt-proxy` | Reads the client's MQTT CONNECT packet and takes its client id, so that each client reaches the same broker. See [below](#mqtt-each-client-to-its-broker). |
+| `traffic-split` | Sends a connection to another upstream: by rule (`vars`) and by weight. See [below](#canary-and-blue-green-traffic-split). |
+| `syslog` | Logs each connection, when it ends, to a syslog server. See [below](#a-log-line-per-connection-syslog). |
 
 The plugins run by priority, as in APISIX: `ip-restriction`, then `limit-conn`, then
-`mqtt-proxy`. A route with any other plugin is refused (its connections are closed), and
-the gateway logs a warning: it does not run a route without the plugins it was configured
-with.
+`mqtt-proxy`, then `traffic-split`; `syslog` runs when the connection ends. A route with
+any other plugin is refused (its connections are closed), and the gateway logs a warning:
+it does not run a route without the plugins it was configured with.
 
 ## MQTT: each client to its broker
 
@@ -270,6 +274,77 @@ with passthrough, the packet is encrypted.
 The parsing follows APISIX's, quirks included: a first byte from 16 to 32 is taken as a
 CONNECT. On a UDP port (MQTT-SN is not MQTT), the first datagram is read the same way.
 </Aside>
+
+## Canary and blue-green: traffic-split
+
+`traffic-split` sends some connections to another upstream than the route's. It is the
+same plugin as on HTTP routes, deciding once per connection (or per UDP session)
+instead of once per request:
+
+```json
+{
+  "server_port": 5432,
+  "upstream_id": "postgres-15",
+  "plugins": {
+    "traffic-split": {
+      "rules": [
+        {
+          "match": [{"vars": [["remote_addr", "~~", "^10\\.0\\.5\\."]]}],
+          "weighted_upstreams": [{"upstream_id": "postgres-16"}]
+        },
+        {
+          "weighted_upstreams": [
+            {"upstream_id": "postgres-16", "weight": 1},
+            {"weight": 9}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+The rules are tried in order. A rule applies when any of its `match` entries holds, or
+always when it has none. Its `weighted_upstreams` then share the connections by weight; an
+entry without `upstream_id` or `upstream` stands for the route's own upstream. Above, the
+clients of 10.0.5.x (a team testing the new version) always reach PostgreSQL 16, and
+one connection in ten of everyone else does. Raise the weight step by step, then point the
+route at the new upstream and remove the plugin.
+
+The variables a stream rule can match are the connection's: `remote_addr`,
+`remote_port`, `server_addr`, `server_port`, and `mqtt_client_id` after `mqtt-proxy`
+(a share of the MQTT clients to a new broker cluster, by client id). The upstreams are
+stream upstreams: `scheme: tls` speaks TLS to their nodes, and their health checks work as
+the route's. An `upstream_id` that does not exist closes the connections that reach its
+rule.
+
+<Aside type="note">
+Weights count connections, not bytes or queries. An application that keeps a pool of ten
+long-lived connections moves a tenth of its pool at a time, and only when it reconnects.
+</Aside>
+
+## A log line per connection: syslog
+
+`syslog` logs each connection when it ends, and each UDP session when it goes idle, as one
+RFC 5424 line to a syslog server. On a stream route it needs a `log_format`, built from
+nginx's stream variables: who connected, to which node, how many bytes each way, for how
+long, and whether the connection was proxied (`status` 200), found no node (502) or was
+refused by a plugin (`001`, as APISIX logs it):
+
+```json
+"syslog": {
+  "host": "10.0.0.50", "port": 514, "sock_type": "udp",
+  "flush_limit": 1, "batch_max_size": 1,
+  "log_format": {
+    "client": "$remote_addr", "status": "$status", "upstream": "$upstream_addr",
+    "sent": "$bytes_sent", "received": "$bytes_received", "duration": "$session_time"
+  }
+}
+```
+
+[Syslog logging](/fuseone-gw/syslog/) explains the line, the variables, and the buffer
+that holds lines until `flush_limit` (4096 bytes by default: set it to 1 to send each
+line as it comes).
 
 ## TLS on stream ports
 
@@ -408,13 +483,17 @@ A connection closed because TLS failed (no ClientHello in time, a failed handsha
 counted with `result="tls_error"`.
 
 The log says when a port opens or closes, why a port is outside the range or cannot be
-opened, and when no node of a route's upstream answers.
+opened, and when no node of a route's upstream answers. For a line per connection in your
+own log pipeline, use [`syslog`](#a-log-line-per-connection-syslog).
 
 ## What is not supported yet
 
 - DTLS on UDP ports.
 - Client certificates (mTLS) on terminating ports.
-- The stream plugins `traffic-split`, `syslog` and `prometheus`.
+- The `prometheus` plugin on stream routes: the gateway's own metrics above cover the
+  connections.
+- `syslog` with a `log_format` in its plugin metadata (for every route): set it on the
+  route.
 - **xRPC** (`protocol`: Redis and Dubbo proxies that read the protocol).
 - The PROXY protocol, to pass the client's address to the node.
 
@@ -432,6 +511,8 @@ opened, and when no node of a route's upstream answers.
   connections and close them, rather than leaving them to a broader route.
 - **Verified TLS**: upstream certificates are verified unless `tls.verify: false`, as on
   HTTP upstreams. APISIX does not verify by default.
+- **`syslog`** keeps one buffer per route configuration (APISIX: one per nginx worker),
+  and honors `tls` (APISIX ignores it). See [Syslog logging](/fuseone-gw/syslog/#differences-from-apisix).
 - **Server names on plain ports.** APISIX takes its `fallback_sni` as the server name of
   every connection that has none, plain ones included, so a route named after it matches
   plain connections. fuseone-gw matches routes with a server name on TLS ports only.
@@ -455,4 +536,8 @@ the same stream routes, against a line echo and a datagram echo. Both behave the
   another protocol name, a client that does not speak MQTT;
 - UDP: a datagram, a session per client (one node socket for a client's datagrams, another
   for another client), several answers to one datagram, `ip-restriction`, an upstream
-  without a scheme.
+  without a scheme;
+- `traffic-split`: connections shared by weight between the route's upstream and another,
+  and a rule matched by `server_port`;
+- `syslog`: the line of a connection proxied and of one refused, with nginx's stream
+  variables.
