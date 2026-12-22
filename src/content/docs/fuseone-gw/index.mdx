@@ -21,7 +21,9 @@ plane, without etcd.
   configs, global rules and plugin metadata.
 - The APISIX plugins FuseOne uses, and every [FuseOne plugin](/plugins/). See
   [Plugin support](/fuseone-gw/plugins/).
-- Upstream [health checks and retries](/fuseone-gw/health-checks/), active and passive.
+- [Load balancing](/fuseone-gw/load-balancing/) by weighted round robin or consistent
+  hashing (`chash`, with APISIX's ring), and upstream
+  [health checks and retries](/fuseone-gw/health-checks/), active and passive.
 - [gRPC](/fuseone-gw/grpc/) over HTTP/2, with or without TLS,
   [gRPC-Web](/fuseone-gw/grpc-web/) for browsers,
   [gRPC transcoding](/fuseone-gw/grpc-transcode/) for HTTP and JSON clients, and a
@@ -39,12 +41,12 @@ plane, without etcd.
 - The same plugin execution order as APISIX 3.21.
 
 A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **1384 of 1384 cases behave identically**. Where fuseone-gw differs on
+headers and bodies: **1397 of 1397 cases behave identically**. Where fuseone-gw differs on
 purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
 
 ## What is missing
 
-- Stream proxy: the stream plugins `traffic-split`, `syslog` and `mqtt-proxy`.
+- Stream proxy: the stream plugins `traffic-split` and `syslog`.
 - Production hardening, a published image and a Helm chart.
 
 ## Try it

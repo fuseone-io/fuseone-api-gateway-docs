@@ -1,0 +1,144 @@
+---
+title: Load balancing
+description: How fuseone-gw spreads requests and connections over upstream nodes, weighted round robin and consistent hashing (chash), how a key is chosen, what happens when a node fails, and how it compares with nginx, HAProxy, Envoy, Kong and Traefik.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+An upstream lists **nodes**: the servers that can answer, each with a **weight**. For
+every request (on an HTTP route) or every connection (on a stream route), the gateway's
+**balancer** chooses one node. fuseone-gw has two balancers, chosen by the upstream's
+`type`:
+
+| `type` | Chooses | Use it when |
+|---|---|---|
+| `roundrobin` (default) | the next node in turn, in proportion to the weights | the nodes are interchangeable: any of them can answer any request |
+| `chash` | the node a **key** hashes to, always the same one for the same key | something lives on one node: a session, a cache, a client's broker connection, a shard |
+
+Both skip nodes that [health checks](/fuseone-gw/health-checks/) marked unhealthy, and
+both retry another node when connecting fails.
+
+## Weighted round robin
+
+```json
+{"type": "roundrobin", "nodes": {"10.0.0.1:8080": 3, "10.0.0.2:8080": 1}}
+```
+
+Three requests out of four go to the first node. The weights are divided by their greatest
+common divisor and the nodes interleaved (`a a b a`, not `a a a b`), so a heavy node does
+not take long bursts. This is the right choice for stateless services, and the default.
+
+## Consistent hashing (`chash`)
+
+```json
+{
+  "type": "chash",
+  "hash_on": "header",
+  "key": "x-user-id",
+  "nodes": {"10.0.0.1:8080": 1, "10.0.0.2:8080": 1, "10.0.0.3:8080": 1}
+}
+```
+
+Every request with `X-User-Id: 42` goes to the same node, as long as the nodes stay the
+same. That keeps a user on the node that holds their session or warm cache, without
+cookies issued by the gateway.
+
+### Where the key comes from
+
+| `hash_on` | `key` names | Example |
+|---|---|---|
+| `vars` (default) | a variable | `remote_addr` (the client's address), `uri`, `arg_tenant` (a query argument), `server_port`, `mqtt_client_id` |
+| `header` | a request header | `x-user-id` |
+| `cookie` | a cookie | `session` |
+| `consumer` | nothing: the authenticated consumer's name | needs an auth plugin on the route |
+| `vars_combinations` | a template of variables | `$http_x_tenant-$arg_region` |
+
+When the key has no value (the header is missing, nobody authenticated), the gateway
+hashes the **client's address** instead, as APISIX does. Requests without the key are then
+still spread, by client.
+
+The key is taken once the route's plugins have run, so it sees what they changed: a
+`proxy-rewrite` header, the consumer of an auth plugin, the client address set by
+`real-ip`.
+
+### Why "consistent"
+
+A naive hash (`hash(key) % number_of_nodes`) sends almost every key to another node as
+soon as a node is added or removed. Consistent hashing places each node at many points on
+a ring of 2³² positions (160 points per unit of weight) and sends a key to the first node
+point after the key's own position. When a node goes, only the keys that were on it move;
+the others stay where they were.
+
+```text
+              0 ─────────────────────────────── 2³²
+ring:         ·A····B··A·····C···B·····A··C····B·      (points of nodes A, B, C)
+key "42":                  ↑ crc32("42")  → next point is C
+```
+
+With three nodes and one removed, about a third of the keys move (the ones on that node),
+not two thirds.
+
+### The same ring as APISIX
+
+The ring is built point for point as APISIX's (lua-resty-balancer's `resty.chash`):
+
+- the same CRC32 chains;
+- the same node ids (`host:port`);
+- the same 160 points per weight unit;
+- the same weights divided by their gcd;
+- the same search for the first point at or after the key.
+
+It was checked against values taken from APISIX itself, and the conformance bench sends
+the same keys through both gateways and gets the same nodes. A gateway can therefore
+replace the other, or run beside it, without moving any key.
+
+<Aside type="caution" title="Nodes by name">
+APISIX hashes the **address** a node's host name resolves to; fuseone-gw hashes the name
+as written. With nodes given as addresses both place every key on the same node. With host
+names, each gateway places keys consistently, but differently from the other. One
+consequence is in fuseone-gw's favour: a DNS change of a node's address moves no key.
+</Aside>
+
+### When a node fails
+
+- **Unhealthy nodes leave the ring.** The ring is rebuilt over the healthy nodes, as
+  APISIX rebuilds its picker. The keys of the failed node spread over the others; every
+  other key stays where it was. When the node comes back, its keys return to it. If every
+  node is unhealthy, all of them are used again.
+- **Retries walk the ring.** When connecting to a key's node fails, the next node along
+  the ring that was not tried yet gets the request, so a key's retries always go to the
+  same second node.
+
+<Aside type="tip">
+Hashing pins load as well as state: a key that sends much traffic (one large tenant, one
+busy device) loads its node alone. Prefer keys with many values of similar weight, or
+combine them (`vars_combinations`).
+</Aside>
+
+### On stream routes
+
+Stream routes hash per connection (and per UDP session), with the variables a connection
+has: `remote_addr`, `remote_port`, `server_addr`, `server_port`, and `mqtt_client_id`
+from the [`mqtt-proxy`](/fuseone-gw/stream-proxy/#mqtt-each-client-to-its-broker) plugin. A
+connection stays on its node until it closes.
+
+## How fuseone-gw compares
+
+| | Hash balancing | Key | Ring compatible with |
+|---|---|---|---|
+| **fuseone-gw** | `type: chash` | variable, header, cookie, consumer, template | APISIX |
+| **APISIX** | `type: chash` | the same | — |
+| **nginx** | `hash $key consistent` (ketama) | any variable | nginx's own ring |
+| **HAProxy** | `balance hdr(...)`, `source`, `uri` with `hash-type consistent` | header, source, URL, parameter | HAProxy's own ring |
+| **Envoy** | `ring_hash` or `maglev` with `hash_policy` | header, cookie (it can set it), source IP, query | Envoy's own |
+| **Kong** | `hash_on`: consumer, ip, header, cookie, path, query | the same family as APISIX | Kong's own |
+| **Traefik** | sticky sessions with a cookie Traefik sets; `hrw` (highest random weight) | the cookie, or the client IP | — |
+
+Each product hashes differently, so moving between them moves keys. Moving between APISIX
+and fuseone-gw does not, with nodes given by address.
+
+## Not supported
+
+- `least_conn` and `ewma`: an upstream with them is refused (its routes answer 503), with
+  a warning in the log.
+- `hash_on` values outside the five above.

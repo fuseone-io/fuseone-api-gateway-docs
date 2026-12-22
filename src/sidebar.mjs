@@ -63,6 +63,7 @@ export const sidebar = [
     items: [
       { label: "Overview", slug: "fuseone-gw" },
       { label: "TLS and post-quantum", slug: "fuseone-gw/tls" },
+      { label: "Load balancing", slug: "fuseone-gw/load-balancing" },
       { label: "Health checks and retries", slug: "fuseone-gw/health-checks" },
       { label: "Response cache", slug: "fuseone-gw/response-cache" },
       { label: "gRPC", slug: "fuseone-gw/grpc" },
