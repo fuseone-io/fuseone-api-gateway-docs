@@ -1,6 +1,6 @@
 ---
-title: Stream proxy (TCP)
-description: Proxy TCP connections (databases, brokers, mail, any protocol that is not HTTP) through fuseone-gw with stream routes; how it differs from HTTP proxying, how ports open and close without a restart, how connections are matched, balanced, retried and limited, and how it compares with APISIX, nginx, HAProxy, Envoy, Kong and Traefik.
+title: Stream proxy (TCP and UDP)
+description: Proxy TCP connections and UDP datagrams (databases, brokers, mail, DNS, syslog, any protocol that is not HTTP) through fuseone-gw with stream routes; how it differs from HTTP proxying, how ports open and close without a restart, how connections are matched, balanced, retried and limited, and how it compares with APISIX, nginx, HAProxy, Envoy, Kong and Traefik.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -10,7 +10,8 @@ headers, picks a route by them, and runs plugins that can read and change the re
 the answer. Many services do not speak HTTP: PostgreSQL, MySQL, Redis, Kafka, MQTT,
 SMTP, LDAP, a legacy service with its own binary protocol. For them the gateway works at
 **layer 4**: it takes a **TCP connection**, decides where it goes when it arrives, and then
-copies bytes both ways without reading them.
+copies bytes both ways without reading them. Protocols over **UDP** (DNS, syslog, RADIUS,
+SNMP, game and VoIP traffic) are proxied the same way, by datagram (see [UDP](#udp)).
 
 That is the **stream proxy**, configured with **stream routes** (APISIX's
 `stream_routes`).
@@ -57,7 +58,7 @@ by connection, not by query.
 | | Ports for TCP proxying | Change of ports | Matching |
 |---|---|---|---|
 | **fuseone-gw** | opened while a stream route names them, within a range the operator allows | none: the next configuration revision opens or closes them | port, gateway address, client address, SNI |
-| **APISIX** | the `stream_proxy.tcp` list in `config.yaml` | edit `config.yaml`, then reload or restart APISIX | port, gateway address, client address, SNI |
+| **APISIX** | the `stream_proxy.tcp` and `stream_proxy.udp` lists in `config.yaml` | edit `config.yaml`, then reload or restart APISIX | port, gateway address, client address, SNI |
 | **nginx** (`stream`) | `listen` directives | edit the configuration and reload | one `server` per port |
 | **HAProxy** (`mode tcp`) | `bind` lines | edit the configuration and reload | per frontend; ACLs on the client and on the TLS SNI |
 | **Envoy** (`tcp_proxy`) | listeners, which a control plane can add (LDS) | through xDS, without a restart | filter chains by address, SNI, ALPN |
@@ -87,6 +88,8 @@ fuseone-gw --control-plane https://cp:7443 ... \
 | `--stream-listen` | `FUSEONE_GW_STREAM_LISTEN` | Listeners always open (`0.0.0.0:9000,...`). They also take the stream routes that name no port. |
 | `--stream-tls-ports` | `FUSEONE_GW_STREAM_TLS_PORTS` | Ports that terminate TLS (see [TLS on stream ports](#tls-on-stream-ports)). |
 | `--stream-passthrough-ports` | `FUSEONE_GW_STREAM_PASSTHROUGH_PORTS` | Ports that route TLS by server name and pass it through encrypted. |
+| `--stream-udp-ports` | `FUSEONE_GW_STREAM_UDP_PORTS` | Ports stream routes may open for UDP (see [UDP](#udp)). A port may be in this list and in `--stream-ports`. |
+| `--stream-udp-listen` | `FUSEONE_GW_STREAM_UDP_LISTEN` | UDP listeners always open (`0.0.0.0:5353,...`), as `--stream-listen` for TCP. |
 
 Then:
 
@@ -114,7 +117,8 @@ metrics port.
 
 ### The console knows each data plane's range
 
-Each data plane tells the control plane its `--stream-ports` when it connects. The console
+Each data plane tells the control plane its `--stream-ports` and `--stream-udp-ports`
+when it connects. The console
 shows the range on the **Data Planes** page. When you type a port in a stream route that a
 data plane in service will not open, the form names the data planes that will not listen on
 it. The route can still be saved, for instance to open the range afterwards.
@@ -192,7 +196,9 @@ Stream routes use the same upstreams as HTTP routes, with these schemes:
   name unless `tls.verify` is `false`. The server name sent is the node's host, or
   `upstream_host` with `pass_host: rewrite`. Key exchange prefers post-quantum
   X25519MLKEM768, as on [HTTPS upstreams](/fuseone-gw/tls/).
-- `udp`: not supported yet; the route is refused.
+- `udp`: the same as no scheme. The protocol to the nodes is the listener's: a connection
+  on a TCP port goes on in TCP, a datagram on a UDP port in UDP, whatever the scheme says,
+  as in APISIX.
 
 [Health checks](/fuseone-gw/health-checks/) work as on HTTP upstreams. Active `tcp`
 checks suit most non-HTTP services. Passive checks count the connections that failed or
@@ -273,13 +279,72 @@ plain port, or their TLS-from-the-start variant (SMTPS on 465, PostgreSQL 17's
 `sslnegotiation=direct`).
 </Aside>
 
+## UDP
+
+UDP has no connections: a client sends datagrams, and the server may answer with
+datagrams, or not. The gateway proxies them by **session**, as nginx's stream module:
+
+```text
+dig ──UDP :9153──▶ fuseone-gw ──UDP──▶ coredns-1:53
+     (10.0.0.5:41000)   session of 10.0.0.5:41000 → coredns-1
+```
+
+1. The first datagram from a client address (IP and port) opens a session. The route is
+   found as for TCP, by `server_port`, `server_addr` and `remote_addr`, and its plugins
+   run: `ip-restriction` drops the datagram, `limit-conn` counts the session.
+2. The gateway opens a socket to a node of the upstream, chosen by the balancer, and sends
+   the datagram.
+3. Further datagrams from that client address go to the same node, through the same socket.
+   Every datagram the node sends back reaches the client, so a protocol may answer one
+   datagram with several.
+4. The session ends when **nothing moves either way** for the idle timeout: the larger of
+   `timeout.send` and `timeout.read`, 10 minutes by default (nginx's `proxy_timeout`). It
+   also ends if the node's host reports the port closed (ICMP port unreachable). The next
+   datagram from that client opens a new session, possibly with another node.
+
+Open UDP ports with `--stream-udp-ports`, as TCP ports with `--stream-ports`: a port of the
+list is opened while a route names it. Routes do not say which protocol they take. A route
+with `server_port: 53` takes TCP connections on port 53 if it is in `--stream-ports`, and
+datagrams on it if it is in `--stream-udp-ports`. DNS, which uses both, needs the port in
+both lists.
+
+```bash
+fuseone-gw ... --stream-ports 9100-9199 --stream-udp-ports 9153,9514
+```
+
+```json
+{"server_port": 9153, "upstream": {"scheme": "udp",
+  "nodes": {"coredns-1:53": 1, "coredns-2:53": 1}, "timeout": {"connect": 1, "send": 5, "read": 5}}}
+```
+
+Some details:
+
+- **Answers come from the address the client sent to.** On a gateway with several
+  addresses listening on `0.0.0.0`, the answer leaves from the address the datagram
+  arrived on, and `server_addr` matches against that address. Clients that check where
+  answers come from (most DNS resolvers do) keep working.
+- **Short timeouts for request and answer protocols.** A DNS or RADIUS exchange is over in
+  milliseconds. With the default 10 minutes, each client keeps a session, a socket and a
+  `limit-conn` count for that long. Set `timeout.read` to a few seconds for them.
+- **Retries and health.** Sending a UDP datagram does not tell whether anything listens.
+  The gateway moves to another node only when it cannot resolve or reach a node's address,
+  and passive health checks see only those failures. Use active health checks (`tcp`
+  probes where the service also listens on TCP, or `http` probes on a status port) to take
+  dead nodes out.
+- **No TLS.** DTLS is not supported. A route whose upstream has `scheme: tls` drops the
+  datagrams on a UDP port, and the gateway warns of it.
+- **Limits.** A port keeps at most 16384 sessions; datagrams from new clients beyond that
+  are dropped until some sessions end. A client's datagrams waiting for its session to
+  reach the node are capped at 256; further ones are dropped, as a full socket buffer
+  would.
+
 ## Monitoring
 
 | Metric | Meaning |
 |---|---|
-| `fuseone_gw_stream_connections_total{route, result}` | Connections handled. `result`: `proxied`, `idle_timeout`, `refused` (a plugin), `upstream_error` (no node answered), `error` (a route that cannot be served), `no_route` (with an empty `route`). |
-| `fuseone_gw_stream_active_connections` | Connections being proxied now. |
-| `fuseone_gw_stream_route_ports` | Ports open for stream routes, not counting `--stream-listen`. |
+| `fuseone_gw_stream_connections_total{route, result}` | Connections handled, and UDP sessions (a session ends as `proxied` when it goes idle). `result`: `proxied`, `idle_timeout`, `refused` (a plugin), `upstream_error` (no node answered), `error` (a route that cannot be served), `no_route` (with an empty `route`). |
+| `fuseone_gw_stream_active_connections` | Connections and UDP sessions being proxied now. |
+| `fuseone_gw_stream_route_ports` | Ports open for stream routes, TCP and UDP, not counting `--stream-listen` and `--stream-udp-listen`. |
 | `fuseone_gw_tls_handshakes_total` | Handshakes, stream ports included, by version and key exchange group. |
 
 A connection closed because TLS failed (no ClientHello in time, a failed handshake) is
@@ -290,7 +355,7 @@ opened, and when no node of a route's upstream answers.
 
 ## What is not supported yet
 
-- **UDP** (DNS, syslog, QUIC...).
+- DTLS on UDP ports.
 - Client certificates (mTLS) on terminating ports.
 - The stream plugins `traffic-split`, `syslog`, `mqtt-proxy` and `prometheus`.
 - **xRPC** (`protocol`: Redis and Dubbo proxies that read the protocol).
@@ -300,7 +365,9 @@ opened, and when no node of a route's upstream answers.
 
 - **Ports.** APISIX listens on the ports of `stream_proxy` in its `config.yaml`, and
   changing them takes an APISIX reload or restart. fuseone-gw opens and closes ports as
-  routes name them, within `--stream-ports`.
+  routes name them, within `--stream-ports` and `--stream-udp-ports`.
+- **UDP sessions per port** are capped at 16384. nginx has no cap but its
+  `worker_connections`.
 - **Host names in a service's upstream.** APISIX's stream proxy does not resolve the host
   names of a service's inline upstream: the connection is closed ("no host allowed").
   fuseone-gw resolves them. An upstream referenced by `upstream_id` works in both.
@@ -313,7 +380,7 @@ opened, and when no node of a route's upstream answers.
   plain connections. fuseone-gw matches routes with a server name on TLS ports only.
 
 The conformance bench runs APISIX with its stream proxy and fuseone-gw side by side, with
-the same stream routes, against a line echo. Both behave the same on:
+the same stream routes, against a line echo and a datagram echo. Both behave the same on:
 
 - a connection held for several exchanges;
 - a server that speaks first;
@@ -325,4 +392,7 @@ the same stream routes, against a line echo. Both behave the same on:
 - TLS terminated by server name, an unknown name and none (the fallback), a plain client on
   a TLS port;
 - TLS passed through to a TLS node, and a plain client on a passthrough port;
-- a port that does both, by route.
+- a port that does both, by route;
+- UDP: a datagram, a session per client (one node socket for a client's datagrams, another
+  for another client), several answers to one datagram, `ip-restriction`, an upstream
+  without a scheme.
