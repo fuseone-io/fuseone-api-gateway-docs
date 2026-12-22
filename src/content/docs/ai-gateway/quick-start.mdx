@@ -16,10 +16,9 @@ This guide builds a complete setup in about ten minutes:
 - The platform running with fuseone-gw:
   `docker compose --profile fuseone-gw up -d` (see [fuseone-gw](/fuseone-gw/)).
   fuseone-gw answers on port **9081** and exposes metrics on **9095**.
-- An OpenAI API key, in the environment of the `fuseone-gw` container as the whole
-  header value: `OPENAI_AUTHORIZATION="Bearer sk-..."`. A reference such as `$env://` or
-  `$secret://` must be the whole value of a field, so `"Bearer $env://KEY"` would be sent
-  as written. For production, keep the key in Vault, AWS or GCP instead (see
+- An OpenAI API key in the environment of the `fuseone-gw` container:
+  `OPENAI_API_KEY=sk-...`. The route below sends it as `"Bearer $env://OPENAI_API_KEY"`.
+  For production, keep the key in Vault, AWS or GCP instead (see
   [Recipes](/ai-gateway/recipes/#keep-provider-keys-in-vault)).
 
 The steps below use the gateway Admin API, so each step is one command you can copy. The
@@ -58,7 +57,7 @@ curl -s -X PUT "$ADMIN/routes/ai-chat" -H "X-API-KEY: $ADMIN_KEY" -d '{
     "key-auth": { "hide_credentials": true },
     "ai-proxy": {
       "provider": "openai",
-      "auth": { "header": { "Authorization": "$env://OPENAI_AUTHORIZATION" } },
+      "auth": { "header": { "Authorization": "Bearer $env://OPENAI_API_KEY" } },
       "options": { "model": "gpt-4.1-mini" },
       "timeout": 60000
     },
