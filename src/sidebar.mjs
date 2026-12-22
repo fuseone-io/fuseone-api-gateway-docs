@@ -64,6 +64,7 @@ export const sidebar = [
       { label: "Overview", slug: "fuseone-gw" },
       { label: "TLS and post-quantum", slug: "fuseone-gw/tls" },
       { label: "Health checks and retries", slug: "fuseone-gw/health-checks" },
+      { label: "Response cache", slug: "fuseone-gw/response-cache" },
       { label: "Plugin support", slug: "fuseone-gw/plugins" },
       { label: "Differences from APISIX", slug: "fuseone-gw/differences" },
     ],

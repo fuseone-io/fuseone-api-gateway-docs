@@ -1,0 +1,243 @@
+---
+title: Response cache
+description: Keep upstream answers in the gateway and serve them again with proxy-cache, in memory or on disk; how freshness, keys, Vary, consumers and purging work.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+A response cache keeps the answer an upstream gave and sends that copy to the next
+clients that ask the same thing. The upstream does the work once; the gateway answers
+the repeats in microseconds. It is the cheapest capacity you can add to a read-heavy
+API: catalogs, configurations, exchange rates, public profiles, anything many clients
+read and few change.
+
+The `proxy-cache` plugin does this in fuseone-gw, with the same configuration and the
+same behavior as APISIX's plugin of the same name. The conformance bench sends 100+
+caching scenarios to both gateways and gets the same answers.
+
+## Where it fits
+
+| | Response cache (proxy-cache) | CDN | Cache in the application | [AI cache](/ai-gateway/caching/) |
+| --- | --- | --- | --- | --- |
+| Where | the gateway, in front of every service | at the network edge, near the client | inside each service | the gateway, in front of the models |
+| Works on | any HTTP answer, by URL | public, mostly static content | whatever the code decides | LLM answers, by prompt (exactly or by meaning) |
+| Authenticated APIs | yes: per-consumer entries | rarely | yes | yes |
+| Invalidation | TTL, upstream headers, PURGE | TTL, provider API | the code | TTL |
+| Change to the services | none | none | code in every service | none |
+
+A CDN is better for files and public pages close to users worldwide. The application's
+own cache is better when invalidation follows business events (an order changed). The
+gateway's cache is the one you can switch on per route, for every service at once,
+without touching their code, including authenticated APIs.
+
+## Memory or disk
+
+The plugin has two strategies. They are different caches, not two places to store the
+same thing, so choose deliberately.
+
+| | `memory` | `disk` |
+| --- | --- | --- |
+| Stored in | the gateway's memory, bounded by the zone's `memory_size` (least recently used out first) | files under the zone's `disk_path`, bounded by `disk_size`; unused files go after a day |
+| Survives a restart | no | yes |
+| How long an answer is fresh | `cache_ttl` seconds, or the upstream's `max-age` with `cache_control` | what the upstream says: `X-Accel-Expires`, then `Cache-Control` (`s-maxage`, `max-age`), then `Expires`, else the zone's `cache_ttl` (10 s by default) |
+| Client's `Cache-Control` | honored with `cache_control: true` (no-cache, no-store, max-age, max-stale, min-fresh, only-if-cached) | ignored |
+| `Vary` | one entry per variant (up to 64 per key) | one file per variant |
+| Upstream `Set-Cookie` | not kept, unless `cache_set_cookie` | never kept |
+| HEAD | served from a GET's entry; a HEAD's own answer is kept (empty) | fetched from the upstream as GET, so its answer serves GET too |
+| Bypassed requests | not stored | stored (a forced refresh updates the entry) |
+| Hits carry `Age` | yes | no |
+
+Use **disk** when the upstream already sends good `Cache-Control` headers, or when the
+cache must survive restarts. Use **memory** for short-lived entries with a fixed TTL, or
+when clients must be able to ask for fresh data with their own `Cache-Control`.
+
+## A first route
+
+```json
+{
+  "uri": "/catalog/*",
+  "upstream_id": "catalog",
+  "plugins": {
+    "proxy-cache": {
+      "cache_strategy": "memory",
+      "cache_zone": "memory_cache",
+      "cache_ttl": 60
+    }
+  }
+}
+```
+
+The first request goes to the upstream; the next ones, for 60 seconds, are answered by
+the gateway:
+
+```console
+$ curl -si localhost:9080/catalog/shoes | grep -i cache-status
+Apisix-Cache-Status: MISS
+$ curl -si localhost:9080/catalog/shoes | grep -iE 'cache-status|^age'
+Apisix-Cache-Status: HIT
+Age: 3
+```
+
+The header keeps its APISIX name so that clients and dashboards written for APISIX keep
+working. Its values:
+
+| Value | Meaning |
+| --- | --- |
+| `MISS` | not in the cache: the upstream answered (and the answer may be kept). Also sent by `memory` when the method is not in `cache_method` |
+| `HIT` | answered from the cache |
+| `EXPIRED` | an entry was there but no longer fresh: the upstream answered again |
+| `STALE` | `memory`: the entry is too old for this request (its TTL, or the client's `max-age`, `max-stale`, `min-fresh`) |
+| `BYPASS` | the cache was skipped: `cache_bypass`, the client's `no-cache`/`no-store` (`memory` with `cache_control`), or a method not listed (`disk`) |
+
+On `disk`, methods other than GET, HEAD and POST skip the cache entirely and the header
+is not sent.
+
+## What decides that two requests are the same
+
+The **cache key** is `cache_key`'s parts joined: `$variables` and text. The default,
+`["$host", "$request_uri"]`, is the host and the path with its query string, so
+`/catalog?page=1` and `/catalog?page=2` are different entries.
+
+When the answer depends on something else, add it to the key, or let the upstream say
+so with `Vary`:
+
+```json
+{ "cache_key": ["$host", "$uri", "::", "$arg_page", "::", "$http_accept_language"] }
+```
+
+Text parts need at least two characters, and `$request_method` cannot be used: the
+method is decided by `cache_method` (GET and HEAD by default; POST when listed; the body
+of a POST is not part of the key).
+
+### Consumers never see each other's answers
+
+With `consumer_isolation` on (the default), when an auth plugin identified a consumer
+(or the request carries Basic credentials), the key is prefixed with the consumer: each
+consumer has its own entries for the same URL. Turn it off only for routes whose answer
+is the same for everybody. A key that already names the consumer (`$consumer_name`,
+`$consumer_group_id`, `$remote_user`, `$http_authorization`) is not prefixed again.
+
+<Aside type="caution">
+Per-consumer entries protect authenticated APIs. They do not help with answers that
+depend on something the key does not contain: a cookie, a header, the client's IP. Put
+it in the key or have the upstream send `Vary`, or do not cache that route.
+</Aside>
+
+### Vary
+
+An upstream that answers differently per language or per encoding says so with
+`Vary: Accept-Language`. Both strategies then keep one entry per value of those headers
+and serve each client its own. `Vary: *` means "never reuse": such answers are not kept.
+
+## What is kept
+
+An answer is kept when:
+
+- its status is in `cache_http_status` (200, 301 and 404 by default);
+- the request method is in `cache_method`;
+- `no_cache`'s parts, joined, are empty or `0`;
+- the upstream did not say `private`, `no-store` or `no-cache` (and, on disk, did not
+  send `max-age=0` or an `Expires` in the past);
+- it sets no cookie (`memory`: unless `cache_set_cookie`);
+- its body is smaller than `max_resp_body_size` (64 MiB by default);
+- it reached the client whole.
+
+Answers produced by the gateway itself (a 502 because the upstream is down, a plugin's
+refusal) are never kept on disk.
+
+## Removing entries
+
+- **Wait**: entries expire after their TTL.
+- **Force a fresh answer**: list a variable in `cache_bypass`, e.g. `["$arg_nocache"]`;
+  `?nocache=1` then goes to the upstream. On disk the fresh answer replaces the entry.
+- **PURGE**: send the same URL with the `PURGE` method. The answer is 200 if there was an
+  entry (all its Vary variants go with it), 404 otherwise. Protect it: anyone who can
+  reach the route can purge. A route can, for example, accept PURGE only from an
+  internal network with `ip-restriction` on a separate route for the same URI and method.
+
+```console
+$ curl -X PURGE localhost:9080/catalog/shoes
+$ curl -si localhost:9080/catalog/shoes | grep -i cache-status
+Apisix-Cache-Status: MISS
+```
+
+## Configuring the zones
+
+Zones are where entries live. They are set per gateway process, as APISIX's
+`apisix.proxy_cache` block, written as JSON in `--proxy-cache` or
+`FUSEONE_GW_PROXY_CACHE`:
+
+```bash
+FUSEONE_GW_PROXY_CACHE='{
+  "cache_ttl": "10s",
+  "zones": [
+    {"name": "disk_cache_one", "memory_size": "50m", "disk_size": "1G",
+     "disk_path": "/var/cache/fuseone-gw", "cache_levels": "1:2"},
+    {"name": "memory_cache", "memory_size": "200m"}
+  ]
+}'
+```
+
+- A zone with `disk_path`, `cache_levels` and `disk_size` is on disk; any other is in
+  memory. A route's `cache_strategy` must match its zone's kind.
+- `memory_size` bounds a memory zone; for a disk zone it bounds the number of keys (about
+  8,000 per MB, as nginx).
+- `cache_ttl` is how long a disk entry stays fresh when the upstream says nothing.
+- Without the option, the gateway has APISIX's default zones: `disk_cache_one` (on disk,
+  `/tmp/disk_cache_one`, 1 GB) and `memory_cache` (50 MB).
+
+In containers, mount a volume at the disk path if entries should survive a new
+container, and size `disk_size` below the volume.
+
+## Recipes
+
+**Let the upstream decide.** The service sends `Cache-Control: public, max-age=300` on
+what may be cached and `no-store` on the rest; the route only switches the cache on:
+
+```json
+{ "proxy-cache": {} }
+```
+
+**A short shield for a slow endpoint.** Even five seconds turns a traffic peak of
+thousands of requests per second into one upstream call every five seconds:
+
+```json
+{ "proxy-cache": { "cache_strategy": "memory", "cache_zone": "memory_cache", "cache_ttl": 5, "cache_http_status": [200] } }
+```
+
+**Clients that choose.** Mobile apps send `Cache-Control: max-age=30` when slightly old
+data is fine, and `no-cache` on pull-to-refresh:
+
+```json
+{ "proxy-cache": { "cache_strategy": "memory", "cache_zone": "memory_cache", "cache_control": true } }
+```
+
+**Search results per page and language**:
+
+```json
+{ "proxy-cache": { "cache_key": ["$host", "$uri", "::", "$arg_q", "::", "$arg_page", "::", "$http_accept_language"] } }
+```
+
+## Pitfalls
+
+- **Each gateway instance has its own cache.** Behind a load balancer, three instances
+  mean up to three upstream calls per entry, and a PURGE reaches one instance only.
+- **Memory entries vanish on restart and deploy.** Expect a burst of misses.
+- **Disk freshness counts whole seconds**, as nginx does: `max-age=1` can stay fresh for
+  almost two seconds.
+- **Caching 404** (a default) hides a resource created after the first miss until the
+  entry expires. Remove 404 from `cache_http_status` when that matters.
+- **Conditional requests** (`If-None-Match`, `If-Modified-Since`) get the whole cached
+  answer, not a 304.
+
+## Differences from APISIX
+
+- Disk entries are files of fuseone-gw's own format, so a disk zone cannot be shared
+  with APISIX's nginx.
+- An answer is held in memory while it arrives, up to `max_resp_body_size`, before it
+  is written to disk (nginx streams it into temporary files, without a limit).
+- PURGE takes effect at once. In APISIX, `open_file_cache` can keep serving a purged
+  disk entry for up to 60 seconds to an nginx worker that served it before.
+- On `memory`, the stored answer is the one the client got after every plugin's body
+  filter (APISIX: after the filters of plugins with a higher priority than proxy-cache).
+- `graphql-proxy-cache` is not supported yet.
