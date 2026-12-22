@@ -103,6 +103,20 @@ differences it keeps on purpose, and the features it does not support yet.
   redirect `http_to_https` loops.
 - Not supported: route `filter_func`, cors `allow_origins_by_metadata`, mocking XML
   schemas, Redis policies of limit-req and limit-conn (all fail closed with 503).
+- AI plugins: the request to the provider carries `Host` without the default port
+  (APISIX: `api.openai.com:443`), no hop-by-hop headers (`Connection`, `TE`,
+  `Upgrade`...), and `Accept: */*` when the client sent no `Accept`. Bodies that are
+  not JSON are refused with the same status, in other words than cjson's.
+  `override.endpoint` is checked when configured (APISIX: when ai-proxy-multi is).
+  `logging` is accepted but its summaries do not reach the loggers yet. Token metrics are
+  the gateway's own (`fuseone_gw_llm_prompt_tokens_total`,
+  `fuseone_gw_llm_completion_tokens_total`, `fuseone_gw_llm_latency_seconds`).
+- ai-prompt-template renders values only: Lua blocks (`{% %}`) and includes are refused
+  when configured, and tables print as JSON (APISIX: `table: 0x...`). ai-prompt-guard
+  patterns are Rust regexes (no look-around).
+- Not yet in the AI plugins: Gemini, Vertex AI and Bedrock, health `checks`, the semantic
+  balancer, and conversion between Anthropic messages and OpenAI chat (refused at
+  configuration).
 - limit-count accepts `sync_interval` but counts every request in Redis at once
   (stricter than APISIX's delayed sync).
 - Not yet: the consumer `credentials` resource (the dashboard stores credentials on the

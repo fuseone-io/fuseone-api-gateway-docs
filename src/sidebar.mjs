@@ -37,6 +37,16 @@ export const sidebar = [
     ],
   },
   {
+    label: "AI gateway",
+    badge: { text: "fuseone-gw", variant: "note" },
+    items: [
+      { label: "What is the AI gateway?", slug: "ai-gateway" },
+      { label: "Quick start", slug: "ai-gateway/quick-start" },
+      { label: "Recipes", slug: "ai-gateway/recipes" },
+      { label: "Plugin reference", slug: "ai-gateway/reference" },
+    ],
+  },
+  {
     label: "Event Gateway",
     items: [{ label: "Kafka and NATS as APIs", slug: "event-gateway" }],
   },
