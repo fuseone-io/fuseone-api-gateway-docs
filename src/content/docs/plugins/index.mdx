@@ -19,6 +19,7 @@ service, consumer or global rule like any other plugin.
 | [`data-masking`](/plugins/data-masking/) | body filter | 110 | Masks fields of JSON responses |
 | [`fuseone-timing`](/plugins/tracing/) | all | 15000 | Times each phase and plugin for the trace waterfall |
 | [`opentelemetry`](/plugins/tracing/) | rewrite, log | 12009 | APISIX's plugin with FuseOne's timing attributes |
+| [`oidc-jwt`](/plugins/oidc-jwt/) | rewrite | 2505 | Access tokens of Keycloak, Okta, Auth0 or Entra ID as application credentials (fuseone-gw only) |
 
 Plugins run in priority order within a phase, highest first.
 

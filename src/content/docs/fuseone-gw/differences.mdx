@@ -55,6 +55,14 @@ differences it keeps on purpose, and the features it does not support yet.
 - forward-auth: `uri` must be an absolute `http(s)://` URL. The auth service is called
   with Rust's HTTP client, which sends no `User-Agent` (lua-resty-http sends its own).
   `ssl_verify` defaults to true, as in APISIX.
+- opa: `with_route` sends the route as written; APISIX sends its internal copy
+  (schema defaults filled in, the service's fields merged, the consumer's plugins with
+  their credentials). Policies should read the route's own fields.
+- authz-keycloak: with `password_grant_token_generation_incoming_uri` the route's request
+  bodies are read before the plugins run (bodies over 64 KiB answer 413). A non-JSON
+  answer's 503 text says `JSON decoding failed: invalid JSON` (APISIX gives cjson's message).
+- X-Forwarded-Proto/Host/Port are set at the start of each request, replacing the
+  client's, as APISIX's nginx.conf does.
 - openid-connect: only `bearer_only: true` is supported. The browser login
   (authorization code flow, session cookie, logout, PKCE, PAR, DPoP) is on the
   roadmap; routes that ask for it answer 503, as do `proxy_opts` and introspection
