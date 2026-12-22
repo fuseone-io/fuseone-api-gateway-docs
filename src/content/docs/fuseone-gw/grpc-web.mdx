@@ -1,0 +1,198 @@
+---
+title: gRPC-Web
+description: Call gRPC services from browsers through fuseone-gw's grpc-web plugin; why browsers need gRPC-Web, how it compares with Envoy, grpcwebproxy and Connect, how to configure routes, CORS and authentication, and how streams, statuses and errors reach the client.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+A browser cannot be a [gRPC](/fuseone-gw/grpc/) client. gRPC needs control over HTTP/2
+that `fetch` and `XMLHttpRequest` do not give: the browser picks the protocol, and a page
+cannot read **trailers**, the headers sent after the body where gRPC puts the call's
+status (`grpc-status`, `grpc-message`).
+
+**gRPC-Web** is the variant made for browsers. The page calls the same methods with
+the same protobuf messages, through generated clients
+([grpc-web](https://github.com/grpc/grpc-web),
+[protobuf-ts](https://github.com/timostamm/protobuf-ts),
+[Connect-Web](https://connectrpc.com/docs/web/getting-started)'s gRPC-Web transport...),
+over plain HTTP/1.1 or HTTP/2 requests. Two things change on the wire:
+
+- The status travels **in the body**: after the messages comes a last frame that holds
+  the trailers as text (`grpc-status:0\r\ngrpc-message:\r\n`).
+- A **text** mode (`application/grpc-web-text`) sends the bodies in base64, for clients
+  that cannot handle binary bodies as they stream.
+
+gRPC services do not speak gRPC-Web themselves: something in front translates. The
+`grpc-web` plugin makes fuseone-gw that translator, so the page talks to the gateway and
+the gateway talks gRPC to the service.
+
+```text
+browser ──POST /grpc/helloworld.Greeter/SayHello──▶ fuseone-gw ──gRPC (HTTP/2)──▶ service
+        application/grpc-web-text                      grpc-web plugin
+        ◀── messages + trailer frame ───────────── ◀── messages + trailers ──────
+```
+
+## When to use it
+
+- **Web apps calling gRPC backends** with generated, typed clients: the same `.proto`
+  for the backend, mobile apps and the browser.
+- **Server streams to the browser**: prices, progress, notifications, one message at a
+  time over a single request.
+- **Removing a dedicated proxy**: the gateway that already authenticates and
+  rate-limits the API also does the translation.
+
+When the client is not a gRPC-Web client (curl, a partner's system, a low-code tool),
+[gRPC transcoding](/fuseone-gw/grpc-transcode/) gives JSON in and out instead.
+
+| | gRPC-Web | gRPC transcoding |
+| --- | --- | --- |
+| Client | generated gRPC-Web client | anything that speaks HTTP and JSON |
+| Messages | protobuf, as the service sends them | JSON, converted by the gateway |
+| Server streams | yes | no |
+| The gateway needs the `.proto` | no | yes ([protos](/fuseone-gw/grpc-transcode/#loading-a-proto)) |
+| Statuses | gRPC's, in the trailer frame | mapped to HTTP statuses |
+
+## Compared with other options
+
+| | fuseone-gw `grpc-web` | Envoy `grpc_web` filter | grpcwebproxy | Connect protocol |
+| --- | --- | --- | --- | --- |
+| What it is | gateway plugin | proxy filter | standalone Go proxy (archived) | a protocol that servers speak themselves |
+| Extra component | none | Envoy | one more process | server library |
+| Authentication, rate limits | the gateway's plugins | Envoy filters | none | in the service |
+| Server streams | yes | yes | yes | yes |
+| Client and bidirectional streams | no (not in gRPC-Web) | no | via websockets | no in browsers |
+
+Client streams and bidirectional streams are not part of gRPC-Web: browsers cannot
+stream a request body and read the answer at the same time. Unary calls and server
+streams cover what pages do.
+
+## Configuring a route
+
+The route's URI ends with a `/*` segment: what it matches is the gRPC path. The page
+calls `/grpc/helloworld.Greeter/SayHello`, and the service receives
+`/helloworld.Greeter/SayHello`.
+
+```bash
+curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/greeter-web \
+  -H "X-API-KEY: $ADMIN_KEY" -d '{
+    "uri": "/grpc/*",
+    "methods": ["POST", "OPTIONS"],
+    "plugins": {
+      "grpc-web": {}
+    },
+    "upstream": {
+      "scheme": "grpc",
+      "type": "roundrobin",
+      "nodes": { "greeter.internal:50051": 1 }
+    }
+  }'
+```
+
+The upstream is a gRPC upstream (`grpc`, or `grpcs` for TLS), with its load balancing,
+[health checks and retries](/fuseone-gw/health-checks/). In the page, point the client at
+the route's prefix:
+
+```ts
+const client = new GreeterClient("https://api.example.com/grpc");
+```
+
+| Attribute | Default | Meaning |
+| --- | --- | --- |
+| `cors_allow_headers` | `content-type,x-grpc-web,x-user-agent` | headers the page may send, answered to preflights |
+| `max_req_body_size` | `67108864` | largest request, in bytes; larger ones answer 400 |
+
+<Aside type="caution" title="Include OPTIONS in the route's methods">
+Browsers send a preflight `OPTIONS` before a cross-origin call. If the route only allows
+`POST`, the preflight matches no route and the call never starts.
+</Aside>
+
+## What the plugin accepts
+
+| Request | Answer |
+| --- | --- |
+| `POST` with `application/grpc-web` or `application/grpc-web+proto` | binary call |
+| `POST` with `application/grpc-web-text` or `application/grpc-web-text+proto` | text call: base64 both ways |
+| `OPTIONS` | 204, the preflight |
+| any other method | 405 |
+| any other content type (also with parameters, `; charset=...`) | 400 |
+| an empty body, a body over `max_req_body_size`, invalid base64 | 400 |
+
+The upstream receives a gRPC request: `POST`, `content-type: application/grpc`, the
+decoded message, and the page's other headers (`x-grpc-web`, authorization, metadata).
+The query string is kept.
+
+## What the page gets back
+
+- The **content type** of the request (`application/grpc-web-text` answers
+  `application/grpc-web-text`).
+- The **messages as the service sends them**: a server stream reaches the page message by
+  message; nothing is buffered.
+- The **trailer frame** at the end, with the service's `grpc-status` and `grpc-message`.
+  If the service ended without a status, the frame says `grpc-status:2`
+  (UNKNOWN) with `upstream grpc status not received`.
+- When the service answers with an error and no message (a *trailers-only* answer, the
+  usual shape of an error), the status stays in the **headers** and the body is empty, as
+  the gRPC-Web protocol allows. Clients read both.
+
+In text mode each piece of the body is base64 on its own, padding included, as APISIX
+writes it: gRPC-Web clients decode the pieces one after another.
+
+## CORS
+
+A page on another origin needs CORS headers. The plugin sends them by itself:
+
+| Header | Value |
+| --- | --- |
+| `Access-Control-Allow-Origin` | `*` |
+| `Access-Control-Expose-Headers` | `grpc-message,grpc-status`, so the page can read a status in the headers |
+| `Access-Control-Allow-Methods` (preflight) | `POST` |
+| `Access-Control-Allow-Headers` (preflight) | `cors_allow_headers` |
+
+`*` lets any site call the API. To restrict origins, add the `cors` plugin to the
+route: when it allows the request's origin, its
+`Access-Control-Allow-Origin` is kept, and an origin it does not allow gets no
+`Access-Control-Allow-Origin` from it (the plugin's `*` applies then).
+
+```json
+"plugins": {
+  "grpc-web": { "cors_allow_headers": "content-type,x-grpc-web,x-user-agent,authorization" },
+  "cors": { "allow_origins": "https://app.example.com", "allow_headers": "authorization" }
+}
+```
+
+## Authentication
+
+Authentication plugins run before the call, as on any route. A page sends its token as
+gRPC metadata, which is an HTTP header:
+
+```ts
+await client.sayHello(request, { authorization: `Bearer ${token}` });
+```
+
+Add the header to `cors_allow_headers`, or the browser refuses to send it. A refused
+call gets the plugin's HTTP status (401, 403...), which gRPC-Web clients turn into
+`UNAUTHENTICATED`, `PERMISSION_DENIED`...
+
+## Errors from the gateway
+
+When the gateway answers instead of the service (the upstream is down, a timeout), the
+page gets that HTTP status (502, 504) with the error page in the body, followed by a
+trailer frame with `grpc-status:2`. gRPC-Web clients report the HTTP status as the
+error's code.
+
+## How it was tested
+
+The conformance bench runs [grpcbin](https://github.com/moul/grpcbin) behind APISIX and
+fuseone-gw and sends 27 gRPC-Web requests to both: binary and text calls, server
+streams, errors in trailers and in headers, unknown methods, preflights, refused
+methods, content types and bodies, size limits, cors allowing and refusing origins, an
+authentication plugin's refusal and a dead upstream. Status, headers and decoded bodies
+come back identical. Integration tests check that a stream's first message reaches the
+client before the stream ends.
+
+## Differences from APISIX
+
+- Text answers are base64 per chunk, as in APISIX, but the chunks are cut where the
+  data arrives, so the base64 text differs; the decoded bytes are the same.
+- The upstream's trailers reach the client in the trailer frame only, not also as HTTP
+  trailers.

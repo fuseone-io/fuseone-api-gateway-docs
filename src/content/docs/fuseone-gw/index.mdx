@@ -23,6 +23,7 @@ plane, without etcd.
   [Plugin support](/fuseone-gw/plugins/).
 - Upstream [health checks and retries](/fuseone-gw/health-checks/), active and passive.
 - [gRPC](/fuseone-gw/grpc/) over HTTP/2, with or without TLS,
+  [gRPC-Web](/fuseone-gw/grpc-web/) for browsers,
   [gRPC transcoding](/fuseone-gw/grpc-transcode/) for HTTP and JSON clients, and a
   [response cache](/fuseone-gw/response-cache/).
 - TLS with SNI certificates and post-quantum key exchange. See
@@ -35,12 +36,12 @@ plane, without etcd.
 - The same plugin execution order as APISIX 3.21.
 
 A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **1329 of 1329 cases behave identically**. Where fuseone-gw differs on
+headers and bodies: **1356 of 1356 cases behave identically**. Where fuseone-gw differs on
 purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
 
 ## What is missing
 
-- grpc-web and TCP/UDP stream proxying.
+- TCP/UDP stream proxying.
 - Production hardening, a published image and a Helm chart.
 
 ## Try it
