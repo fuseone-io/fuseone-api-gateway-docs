@@ -170,8 +170,9 @@ Then `psql -h gateway -p 9100` reaches one of the two databases.
    connection that no route takes is closed.
 2. **Plugins.** The route's plugins (the service's, overridden by the route's) run once.
    A refusal closes the connection.
-3. **Connecting.** The balancer picks a node: weighted round robin over the healthy nodes,
-   or over all of them when none is healthy. If connecting fails or times out
+3. **Connecting.** The balancer picks a node over the healthy nodes, or over all of them
+   when none is healthy: weighted round robin, or by a key with `type: chash` (see
+   [Load balancing](/fuseone-gw/load-balancing/)). If connecting fails or times out
    (`timeout.connect`, 60 seconds by default), the next node is tried, up to `retries`
    further nodes (by default one less than the nodes) and within `retry_timeout`. When no
    node answers, the client's connection is closed.
@@ -211,8 +212,64 @@ timed out. Node host names are resolved, and the answer is cached for `--dns-ttl
 | `ip-restriction` | `whitelist` or `blacklist` of IPs and CIDRs (IPv4 and IPv6). A refused client sees its connection closed: there is no HTTP answer to send. |
 | `limit-conn` | Concurrent connections per key. Up to `conn` connections at once. The next `burst` wait `default_conn_delay` per `conn` already open before being proxied. The others are closed. The key can be `remote_addr`, `server_addr`, `server_port` or `remote_port`, or a combination (`key_type: var_combination`, `"$remote_addr $server_port"`). A connection's count is released when it closes. |
 
-A route with any other plugin is refused (its connections are closed), and the gateway logs
-a warning: it does not run a route without the plugins it was configured with.
+| `mqtt-proxy` | Reads the client's MQTT CONNECT packet and takes its client id, so that each client reaches the same broker. See [below](#mqtt-each-client-to-its-broker). |
+
+The plugins run by priority, as in APISIX: `ip-restriction`, then `limit-conn`, then
+`mqtt-proxy`. A route with any other plugin is refused (its connections are closed), and
+the gateway logs a warning: it does not run a route without the plugins it was configured
+with.
+
+## MQTT: each client to its broker
+
+MQTT brokers keep state per client: its subscriptions, its queued messages, its session.
+A cluster of brokers works best when a client always reconnects to the same one. Balancing
+by the client's address does not do that: devices move between networks, and many sit
+behind the same NAT address.
+
+`mqtt-proxy` reads the first packet of the connection, the MQTT **CONNECT**, before
+anything goes to a broker. It checks the packet and exposes the **client id** in it as the
+variable `mqtt_client_id`. An upstream of `type: chash` on that variable then sends each
+client id to the same broker every time:
+
+```json
+{
+  "server_port": 1883,
+  "plugins": {"mqtt-proxy": {"protocol_level": 4}},
+  "upstream": {
+    "type": "chash", "hash_on": "vars", "key": "mqtt_client_id",
+    "nodes": {"10.0.1.10:1883": 1, "10.0.1.11:1883": 1, "10.0.1.12:1883": 1},
+    "checks": {"active": {"type": "tcp", "healthy": {"interval": 5}, "unhealthy": {"interval": 2}}}
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `protocol_level` | Required. The MQTT version the route accepts: `4` for MQTT 3.1.1, `5` for MQTT 5, `3` for MQTT 3.1. |
+| `protocol_name` | The protocol name in the packet. Default `MQTT`; MQTT 3.1 clients send `MQIsdp`. |
+
+What happens to a connection:
+
+1. `ip-restriction` and `limit-conn` run first. A refused client is closed without its
+   packet being waited for.
+2. The gateway reads the CONNECT packet, waiting up to 30 seconds for it.
+3. The connection is closed when the first packet is not a CONNECT, is cut short, or names
+   another protocol or level than the route's. For MQTT 5, the packet's properties are
+   skipped.
+4. The client id becomes `mqtt_client_id`. An empty client id, which MQTT allows, leaves
+   the variable unset: the `chash` upstream then hashes the client's address.
+5. The packet goes on to the broker **unchanged**, followed by the rest of the connection.
+
+The ring is APISIX's, so with brokers given by address a client id reaches the same broker
+through either gateway. When a broker fails its health check, only its clients move;
+the others keep their broker. On MQTT over TLS, terminate TLS on the port
+([TLS on stream ports](#tls-on-stream-ports)) so that the gateway can read the packet:
+with passthrough, the packet is encrypted.
+
+<Aside type="note">
+The parsing follows APISIX's, quirks included: a first byte from 16 to 32 is taken as a
+CONNECT. On a UDP port (MQTT-SN is not MQTT), the first datagram is read the same way.
+</Aside>
 
 ## TLS on stream ports
 
@@ -357,7 +414,7 @@ opened, and when no node of a route's upstream answers.
 
 - DTLS on UDP ports.
 - Client certificates (mTLS) on terminating ports.
-- The stream plugins `traffic-split`, `syslog`, `mqtt-proxy` and `prometheus`.
+- The stream plugins `traffic-split`, `syslog` and `prometheus`.
 - **xRPC** (`protocol`: Redis and Dubbo proxies that read the protocol).
 - The PROXY protocol, to pass the client's address to the node.
 
@@ -393,6 +450,9 @@ the same stream routes, against a line echo and a datagram echo. Both behave the
   a TLS port;
 - TLS passed through to a TLS node, and a plain client on a passthrough port;
 - a port that does both, by route;
+- `mqtt-proxy` with a `chash` upstream on `mqtt_client_id`: sixteen clients spread by id
+  on MQTT 3.1.1 and 5, a client kept on its broker, an empty client id, another level,
+  another protocol name, a client that does not speak MQTT;
 - UDP: a datagram, a session per client (one node socket for a client's datagrams, another
   for another client), several answers to one datagram, `ip-restriction`, an upstream
   without a scheme.

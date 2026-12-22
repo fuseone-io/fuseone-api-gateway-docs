@@ -14,6 +14,9 @@ differences it keeps on purpose, and the features it does not support yet.
   a service's inline upstream resolve (APISIX closes the connection); routes with a server
   name match TLS ports only (APISIX also matches plain connections by `fallback_sni`). See
   [Stream proxy](/fuseone-gw/stream-proxy/#differences-from-apisix).
+- `chash` upstreams hash a node's host name as written; APISIX hashes the address it
+  resolves to. With nodes given as addresses, keys reach the same nodes on both. See
+  [Load balancing](/fuseone-gw/load-balancing/#the-same-ring-as-apisix).
 - Upstream TLS certificates are verified unless the upstream sets `tls.verify: false`.
   APISIX does not verify by default, so HTTPS upstreams with self-signed or internal-CA
   certificates need `tls.verify: false` (or a trusted CA) here.
