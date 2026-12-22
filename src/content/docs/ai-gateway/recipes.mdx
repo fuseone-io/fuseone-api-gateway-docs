@@ -1,6 +1,6 @@
 ---
 title: AI gateway recipes
-description: Ready-made setups for fuseone-gw's AI gateway, such as provider keys in Vault, fallback between providers, self-hosted models with cloud overflow, budgets in money, Anthropic clients on any model, Vertex AI, Bedrock, prompt protection and guardrails.
+description: Ready-made setups for fuseone-gw's AI gateway, such as provider keys in Vault, fallback between providers, self-hosted models with cloud overflow, budgets in money, Anthropic clients on any model, Vertex AI, Bedrock, prompt protection, guardrails, caching and retrieval.
 ---
 
 Each recipe is a route or a plugin configuration you can adapt. They assume the setup of
@@ -613,3 +613,47 @@ the provider:
   "override": { "endpoint": "http://litellm.internal:4000/v1/chat/completions" }
 }
 ```
+
+## Answer FAQ questions from cache
+
+A support assistant gets the same questions all day. Cache answers by meaning, per
+application, for a day:
+
+```json
+"ai-cache": {
+  "redis_host": "redis.internal",
+  "layers": ["exact", "semantic"],
+  "cache_key": { "include_consumer": true },
+  "bypass_on": [{ "header": "X-Cache", "equals": "skip" }],
+  "semantic": {
+    "similarity_threshold": 0.95,
+    "ttl": 86400,
+    "embedding": { "openai": { "model": "text-embedding-3-small", "api_key": "$secret://vault/1/openai/key" } },
+    "vector_search": { "redis": { "index": "support" } }
+  }
+}
+```
+
+"How do I reset my password?" and "I forgot my password" get the same answer, with
+`X-AI-Cache-Status: HIT` and the similarity in `X-AI-Cache-Similarity`. The assistant's
+"regenerate" button sends `X-Cache: skip`. See [Caching answers](/ai-gateway/caching/).
+
+## Answer from the employee handbook
+
+Give every internal client the handbook without giving them the search keys:
+
+```json
+"ai-rag": {
+  "embeddings_provider": { "azure_openai": {
+    "endpoint": "https://acme-oai.openai.azure.com/openai/deployments/embed/embeddings?api-version=2024-02-01",
+    "api_key": "$secret://vault/1/azure/openai" } },
+  "vector_search_provider": { "azure_ai_search": {
+    "endpoint": "https://acme-search.search.windows.net/indexes/handbook/docs/search?api-version=2024-07-01",
+    "api_key": "$secret://vault/1/azure/search" } }
+}
+```
+
+Clients add `"ai_rag": {"embeddings": {"input": "<the question>"}, "vector_search":
+{"fields": "contentVector"}}` to their requests. The passages found are added to the
+conversation before the model answers. Mark only the fields the model should read
+(title, content) as retrievable in the index: Search returns those. See [Retrieval (RAG)](/ai-gateway/rag/).

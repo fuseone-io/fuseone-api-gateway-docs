@@ -129,6 +129,9 @@ differences it keeps on purpose, and the features it does not support yet.
   `output_text` read (APISIX reads nothing). `realtime` batches and stream annotations
   follow the provider's reads, as in APISIX, so they may break at other points. An error
   status from Comprehend is reported as "failed to get moderation results from response".
+- ai-cache's exact keys hash the same request fields as APISIX's but are not
+  byte-identical, so the two gateways do not share exact entries (they do share the
+  vector index names).
 - The semantic balancer cuts a prompt longer than 16 KiB at a character boundary
   (APISIX: at the byte).
 - limit-count accepts `sync_interval` but counts every request in Redis at once
