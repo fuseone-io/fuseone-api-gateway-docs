@@ -1,6 +1,6 @@
 ---
 title: AI gateway recipes
-description: Ready-made setups for fuseone-gw's AI gateway, such as provider keys in Vault, fallback between providers, self-hosted models with cloud overflow, budgets in money, Anthropic clients on any model, Vertex AI, Bedrock and prompt protection.
+description: Ready-made setups for fuseone-gw's AI gateway, such as provider keys in Vault, fallback between providers, self-hosted models with cloud overflow, budgets in money, Anthropic clients on any model, Vertex AI, Bedrock, prompt protection and guardrails.
 ---
 
 Each recipe is a route or a plugin configuration you can adapt. They assume the setup of
@@ -387,8 +387,87 @@ The guard answers **400** `Request contains prohibited content` without calling 
 provider, so nothing is spent. `match_all_conversation_history` also checks earlier
 messages, so a client cannot slip data in through the history.
 
-Patterns catch what has a recognizable shape. They are not a substitute for a moderation
-model, which is planned next.
+Patterns catch what has a recognizable shape. For what has none, add a classifier, as in
+the next recipes.
+
+## Stop prompt attacks with Lakera Guard
+
+Patterns cannot recognize an injection reworded in a new way. Lakera Guard is a
+classifier trained on such attacks. Start in alert mode to see what it flags:
+
+```json
+"ai-prompt-guard": {
+  "deny_patterns": ["\\b\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}\\b"]
+},
+"ai-lakera-guard": {
+  "api_key": "$secret://vault/1/lakera/key",
+  "project_id": "project-8241",
+  "action": "alert"
+}
+```
+
+The pattern guard runs first (priority 1072) and refuses CPF numbers without any call.
+Lakera then checks the rest and logs `ai-lakera-guard` warnings for what it would refuse.
+Once the warnings look right, remove `"action": "alert"`. A flagged prompt then gets
+`Request blocked by Lakera Guard` as the model's answer, with status 200, and the
+provider is never called.
+
+To also stop an answer that leaks the system prompt or personal data, set
+`"direction": "both"`. Streamed answers are then held until they end. See
+[Streamed answers](/ai-gateway/guardrails/#streamed-answers).
+
+## Moderate a public chatbot
+
+An assistant open to the public should neither accept abuse nor produce it. Check both
+directions with Amazon Comprehend, strictly for hate and threats, and cut a streamed
+answer as soon as a batch fails:
+
+```json
+"ai-aws-content-moderation": {
+  "comprehend": {
+    "access_key_id": "$secret://aws/1/comprehend/id",
+    "secret_access_key": "$secret://aws/1/comprehend/secret",
+    "region": "us-east-1"
+  },
+  "moderation_threshold": 0.8,
+  "moderation_categories": { "HATE_SPEECH": 0.4, "VIOLENCE_OR_THREAT": 0.4 },
+  "check_response": true,
+  "stream_check_mode": "realtime",
+  "deny_message": "I can't help with that."
+}
+```
+
+A toxic prompt gets `I can't help with that.` instead of an answer. A streamed answer is
+checked every 128 characters or 3 seconds. When a batch fails, the client gets the
+refusal and the end of the stream. Comprehend reads English only. For Chinese, use
+`ai-aliyun-content-moderation` with the same `check_response` and `stream_check_mode`
+fields.
+
+Log `$llm_content_risk_level` with the consumer to see which applications send the
+flagged traffic.
+
+## Mask personal data with a small model
+
+When the data has no fixed shape (names, addresses), have a small model remove it before
+the main model sees the request:
+
+```json
+"ai-request-rewrite": {
+  "provider": "openai-compatible",
+  "override": { "endpoint": "http://llama.internal:8000/v1/chat/completions" },
+  "options": { "model": "llama-3.1-8b-instruct", "temperature": 0 },
+  "prompt": "You get an OpenAI chat request as JSON. Replace every person's name, address, email, phone and document number in the message contents with [REDACTED]. Answer with the JSON only, unchanged otherwise."
+},
+"ai-proxy": {
+  "provider": "openai",
+  "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } },
+  "options": { "model": "gpt-4.1" }
+}
+```
+
+The rewrite model runs inside your network, so the original text never leaves it. The
+cloud model gets the masked request. Add an `ai-prompt-guard` with the patterns that must
+never pass, as a safety net in case the small model misses something.
 
 ## Only approved prompts
 

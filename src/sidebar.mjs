@@ -42,6 +42,7 @@ export const sidebar = [
     items: [
       { label: "What is the AI gateway?", slug: "ai-gateway" },
       { label: "Quick start", slug: "ai-gateway/quick-start" },
+      { label: "Guardrails", slug: "ai-gateway/guardrails" },
       { label: "Recipes", slug: "ai-gateway/recipes" },
       { label: "Plugin reference", slug: "ai-gateway/reference" },
     ],

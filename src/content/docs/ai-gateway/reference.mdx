@@ -1,6 +1,6 @@
 ---
 title: Plugin reference
-description: Every field of ai-proxy, ai-proxy-multi, ai-rate-limiting and the prompt plugins, with the answers and errors they give.
+description: Every field of ai-proxy, ai-proxy-multi, ai-rate-limiting, the prompt plugins and the guardrails, with the answers and errors they give.
 ---
 
 This page lists every field of the AI plugins. Start with the
@@ -11,10 +11,14 @@ for a working setup.
 | --- | --- | --- | --- |
 | `ai-prompt-decorator` | rewrite | 1070 | Adds messages before and after the client's |
 | `ai-prompt-template` | rewrite | 1071 | Builds the request from a named template and the client's values |
+| `ai-request-rewrite` | access | 1073 | Rewrites the request body with a model |
 | `ai-prompt-guard` | access | 1072 | Refuses prompts that match deny patterns or miss allow patterns |
 | `ai-proxy` | access | 1040 | Calls one provider |
 | `ai-proxy-multi` | access | 1041 | Calls one of several providers, with balancing and fallback |
+| `ai-aws-content-moderation` | access, body | 1031 | Checks prompts and answers with Amazon Comprehend |
 | `ai-rate-limiting` | access, log | 1030 | Token budgets, checked before the call and charged after it |
+| `ai-aliyun-content-moderation` | access, body | 1029 | Checks prompts and answers with Aliyun text moderation |
+| `ai-lakera-guard` | access, body | 1028 | Scans prompts and answers with Lakera Guard |
 
 :::note
 These plugins have the names and configuration of Apache APISIX's, and the conformance
@@ -520,6 +524,147 @@ refused at configuration.
 A missing `template_name` is **400** `template name is missing in request.`, and an
 unknown one is **400** `template: <name> not configured.`
 
+## ai-request-rewrite
+
+```json
+{
+  "ai-request-rewrite": {
+    "prompt": "Replace names, emails and document numbers in this JSON with [REDACTED]. Answer with the JSON only.",
+    "provider": "openai",
+    "auth": { "header": { "Authorization": "Bearer sk-..." } },
+    "options": { "model": "gpt-4.1-mini" },
+    "timeout": 30000
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `prompt` | required | Instructions for the rewrite model, sent as its system prompt |
+| `provider` | required | Any `ai-proxy` provider |
+| `auth` | | `header` and `query` values, as in `ai-proxy` |
+| `options` | | Sent in the body, such as `model` and `temperature` |
+| `override.endpoint` | | The model's URL. Required for `openai-compatible` |
+| `timeout` | 30000 | Milliseconds, 1 to 60000 |
+| `ssl_verify` | true | Check the model's certificate |
+| `max_req_body_size` | | Largest client body read, in bytes |
+
+The client's raw body is the user message, and the model's answer replaces it before the
+other AI plugins run. A failed call is **500**, and an empty answer **400**. See
+[Rewriting requests with a model](/ai-gateway/guardrails/#rewriting-requests-with-a-model).
+
+## Guardrail fields
+
+The three guards below refuse in the client's protocol, with status `deny_code`
+(default **200**). They need `ai-proxy` or `ai-proxy-multi` on the route. The concepts
+are explained in [Guardrails](/ai-gateway/guardrails/).
+
+### ai-lakera-guard
+
+```json
+{
+  "ai-lakera-guard": {
+    "api_key": "lak-...",
+    "project_id": "project-8241",
+    "direction": "input",
+    "action": "block"
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `api_key` | required | Lakera API key, sent as a Bearer token |
+| `lakera_endpoint` | `https://api.lakera.ai/v2/guard` | The screening API, or a self-hosted one |
+| `project_id` | | The Lakera project whose policy applies |
+| `direction` | `input` | `input`, `output` or `both` |
+| `action` | `block` | `block` refuses, `alert` logs and lets through |
+| `fail_open` | false | Let requests through when Lakera fails, instead of refusing |
+| `request_failure_message` | `Request blocked by Lakera Guard` | Refusal of a prompt |
+| `response_failure_message` | `Response blocked by Lakera Guard` | Refusal of an answer |
+| `reveal_failure_categories` | false | Append the detectors that fired to the refusal |
+| `deny_code` | 200 | Status of a refusal |
+| `fail_mode` | `skip` | Requests the guard cannot read: `skip`, `warn` or `error` (500) |
+| `timeout` | 5000 | Milliseconds per call |
+| `ssl_verify` | true | Check Lakera's certificate |
+
+Lakera gets the conversation's messages with `breakdown: true`. When answers are scanned,
+streamed answers are held until they end.
+
+### ai-aws-content-moderation
+
+```json
+{
+  "ai-aws-content-moderation": {
+    "comprehend": { "access_key_id": "AKIA...", "secret_access_key": "...", "region": "us-east-1" },
+    "moderation_threshold": 0.7,
+    "moderation_categories": { "HATE_SPEECH": 0.4 }
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `comprehend.access_key_id`, `secret_access_key`, `session_token` | required (session token optional) | AWS credentials, signed with SigV4 |
+| `comprehend.region` | required | AWS region |
+| `comprehend.endpoint` | `https://comprehend.<region>.amazonaws.com` | Another Comprehend endpoint |
+| `comprehend.ssl_verify` | true | Check the endpoint's certificate |
+| `moderation_threshold` | 0.5 | Overall toxicity above which text is refused, 0 to 1 |
+| `moderation_categories` | | Per-category thresholds: `PROFANITY`, `HATE_SPEECH`, `INSULT`, `HARASSMENT_OR_ABUSE`, `SEXUAL`, `VIOLENCE_OR_THREAT` |
+| `request_check_roles` | user, tool, system, assistant | Messages checked |
+| `request_check_mode` | `all` | `all` messages or the `last` one |
+| `request_check_length_limit`, `response_check_length_limit` | 1000 | Bytes per text segment, 4 to 1024 |
+
+Plus the [common moderation fields](#common-moderation-fields). The refusal reads
+`request body exceeds <CATEGORY> threshold` (or `toxicity`), or `deny_message`. A failed
+Comprehend call is **500**.
+
+### ai-aliyun-content-moderation
+
+```json
+{
+  "ai-aliyun-content-moderation": {
+    "endpoint": "https://green-cip.cn-shanghai.aliyuncs.com",
+    "region_id": "cn-shanghai",
+    "access_key_id": "LTAI...",
+    "access_key_secret": "...",
+    "risk_level_bar": "high"
+  }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `endpoint`, `region_id` | required | The moderation service and its region |
+| `access_key_id`, `access_key_secret` | required | Alibaba Cloud AccessKey |
+| `risk_level_bar` | `high` | Lowest level refused: `none`, `low`, `medium`, `high`, `max` |
+| `request_check_service` | `llm_query_moderation` | Service for prompts |
+| `response_check_service` | `llm_response_moderation` | Service for answers |
+| `request_check_roles` | user | Messages checked (user, tool, system) |
+| `request_check_mode` | `last` | `last` message or `all` |
+| `request_check_length_limit` | 2000 | Characters per call |
+| `response_check_length_limit` | 5000 | Characters per call |
+
+Plus the [common moderation fields](#common-moderation-fields). The refusal is
+`deny_message`, else the service's suggested answer, else
+`Your request violate our content policy.` A failed call is logged and the request goes
+through.
+
+### Common moderation fields
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `check_request` | true | Check prompts |
+| `check_response` | false | Check answers |
+| `stream_check_mode` | `final_packet` | `final_packet` checks the whole stream at its end and adds `risk_level` to the events; `realtime` checks in batches and cuts the stream on a finding |
+| `stream_check_cache_size` | 128 | Characters per `realtime` batch |
+| `stream_check_interval` | 3 | Seconds after which a `realtime` batch is checked anyway |
+| `deny_code` | 200 | Status of a refusal |
+| `deny_message` | | Refusal text instead of the service's |
+| `fail_mode` | `skip` | Requests the guard cannot read: `skip`, `warn` or `error` (500) |
+| `timeout` | 10000 | Milliseconds per call |
+| `ssl_verify` | true | Check the service's certificate |
+
 ## Variables and metrics
 
 After the call, these variables can be used in loggers and in `vars` conditions:
@@ -532,6 +677,7 @@ After the call, these variables can be used in loggers and in `vars` conditions:
 | `llm_cache_read_input_tokens`, `llm_cache_creation_input_tokens`, `llm_reasoning_tokens` | Detailed counts, when the provider gives them |
 | `llm_time_to_first_token` | Milliseconds until the first byte of the answer |
 | `llm_stream`, `llm_tool_count`, `llm_has_tool_calls`, `llm_end_user_id` | About the request and answer |
+| `llm_content_risk_level` | The moderation plugins' result, such as `none` or `high` |
 
 The Prometheus endpoint adds `fuseone_gw_llm_prompt_tokens_total` and
 `fuseone_gw_llm_completion_tokens_total` (by route, node and model), and

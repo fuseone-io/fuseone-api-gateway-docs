@@ -123,6 +123,12 @@ differences it keeps on purpose, and the features it does not support yet.
   at each probe. Changing `checks` starts from fresh counts. Retries follow connection
   failures only; nginx also retries read errors and timeouts of idempotent requests. No
   `/v1/healthcheck` control API. See [Health checks and retries](/fuseone-gw/health-checks/).
+- AI guardrails that check answers (ai-lakera-guard, ai-aws-content-moderation,
+  ai-aliyun-content-moderation) read the text of OpenAI chat and Anthropic streams.
+  Responses and Bedrock streams reach them without text. A plain Responses answer has its
+  `output_text` read (APISIX reads nothing). `realtime` batches and stream annotations
+  follow the provider's reads, as in APISIX, so they may break at other points. An error
+  status from Comprehend is reported as "failed to get moderation results from response".
 - The semantic balancer cuts a prompt longer than 16 KiB at a character boundary
   (APISIX: at the byte).
 - limit-count accepts `sync_interval` but counts every request in Redis at once

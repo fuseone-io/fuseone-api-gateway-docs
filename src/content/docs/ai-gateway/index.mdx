@@ -42,15 +42,18 @@ An application sends a normal OpenAI, Anthropic or Bedrock request to a gateway 
    application never holds a provider key.
 2. **Prompt templates and decorators.** `ai-prompt-template` builds the request from an
    approved template. `ai-prompt-decorator` adds the company's system prompt.
-3. **Prompt guard.** `ai-prompt-guard` refuses prompts that match deny patterns, such as
-   personal data or known injection phrases.
+3. **Guardrails.** `ai-request-rewrite` can have a model rewrite the request (to mask
+   personal data, for example). `ai-prompt-guard` refuses prompts that match deny
+   patterns. Lakera Guard, Amazon Comprehend or Aliyun moderation refuse injections and
+   harmful content. See [Guardrails](/ai-gateway/guardrails/).
 4. **Token budget.** `ai-rate-limiting` refuses the call if the consumer, the route or the
    provider has spent its budget for the period.
 5. **The call.** `ai-proxy` adds the provider's credentials (a key read from Vault, AWS
    or GCP, a Google access token, or an AWS signature), sets the model and options,
    converts the request if the provider speaks another protocol, and calls the provider. `ai-proxy-multi` chooses among several
    providers and falls back to the next one on 429, 5xx or a spent budget.
-6. **The answer** is relayed to the application, whole or as a stream of events.
+6. **The answer** is relayed to the application, whole or as a stream of events. The
+   guardrails that check answers read it on the way.
 7. **Accounting.** The tokens the provider reports are charged to the budgets, exported
    as Prometheus metrics, and available to every logger as `llm_*` variables.
 
@@ -86,6 +89,7 @@ There are two kinds of tools for this job:
 | Fallback and load balancing | Priorities, weights, consistent hashing, fallback on 429, 5xx, statuses or spent budgets | Same | Yes |
 | Budgets | Tokens or a cost formula, per route, provider or any key (consumer, team header...), in memory or Redis | Same | Money, per key, user and team |
 | Prompt guard, decorator, templates | Yes | Yes | Through guardrail integrations |
+| Guardrail services | Lakera Guard, Amazon Comprehend, Aliyun, rewriting by a model | Same | Many integrations (Lakera, Bedrock Guardrails, Presidio...) |
 | Authentication and API security | Every gateway plugin: key-auth, JWT, OIDC, mTLS, OPA, WAF-style checks... | Every gateway plugin | Its own virtual keys |
 | Management | FuseOne console and developer portal | Admin API, or a separate dashboard | Its own admin UI |
 | Configuration store | PostgreSQL through the control plane, no etcd | etcd | PostgreSQL |
@@ -128,13 +132,16 @@ The places where it behaves differently on purpose are listed in
 - **Routing:** priorities and weights, fallback on errors and spent budgets, provider
   [health checks](/fuseone-gw/health-checks/#llm-providers), and a semantic balancer that
   picks the model by the meaning of the prompt.
+- **Guardrails:** pattern guards, [Lakera Guard, Amazon Comprehend and Aliyun
+  moderation](/ai-gateway/guardrails/) on prompts and answers (streams included), and
+  request rewriting by a model.
 - **Plugins:** `ai-proxy`, `ai-proxy-multi`, `ai-rate-limiting`, `ai-prompt-guard`,
-  `ai-prompt-decorator`, `ai-prompt-template`.
+  `ai-prompt-decorator`, `ai-prompt-template`, `ai-request-rewrite`, `ai-lakera-guard`,
+  `ai-aws-content-moderation`, `ai-aliyun-content-moderation`.
 - **Observability:** `llm_*` variables for loggers and conditions, and token and latency
   metrics.
 
-Coming next: content moderation, request rewriting by a model, semantic caching and
-retrieval-augmented generation (RAG).
+Coming next: caching (exact and semantic) and retrieval-augmented generation (RAG).
 
 ## Next steps
 
