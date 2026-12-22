@@ -1,0 +1,158 @@
+---
+title: gRPC
+description: Proxy gRPC services through fuseone-gw over HTTP/2, with or without TLS, with plugins, load balancing and retries; how calls, streams, statuses and headers pass, and how it compares with other ways to expose gRPC.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+[gRPC](https://grpc.io/) is a remote procedure call protocol: a service declares its
+methods in a `.proto` file, and clients call them as if they were local functions. Under
+the hood every call is an HTTP/2 request: the path names the method
+(`/hello.HelloService/SayHello`), the body carries protobuf messages, and the result comes
+back in **trailers**, headers sent after the body (`grpc-status`, `grpc-message`).
+A call can also be a **stream**: the server sends many messages, the client sends many, or
+both at once over the same request.
+
+fuseone-gw proxies gRPC the way APISIX does: you point a route at an upstream with
+`scheme: grpc`, and clients call the gateway instead of the service. The conformance
+bench calls a real gRPC server through both gateways with
+[grpcurl](https://github.com/fullstorydev/grpcurl) and gets the same answers.
+
+## Why put a gateway in front of gRPC
+
+- **One entry point.** Clients know one address; services move, scale and split behind
+  it. Routes pick the service by method path or by authority.
+- **Security in one place.** key-auth, jwt-auth, ip-restriction and the other plugins work
+  on gRPC routes as on any route, so services do not each implement authentication.
+- **Load balancing per call.** HTTP/2 keeps one long connection open and sends every call
+  over it. A plain TCP load balancer therefore pins a client to one node for the
+  connection's whole life, and a new node gets no traffic from existing clients. The
+  gateway ends the client's connection and spreads the **calls** across the nodes.
+- **Observability.** Access logs, metrics and traces cover gRPC calls too.
+
+| | fuseone-gw | TCP (L4) load balancer | Service mesh (Envoy sidecars) |
+| --- | --- | --- | --- |
+| Balances | each call | each connection | each call |
+| Authentication, rate limits | gateway plugins | none | mesh policies |
+| Where it runs | at the edge, one tier | at the edge | next to every service |
+| Clients outside the cluster | yes | yes | needs an ingress anyway |
+| Operational cost | one more route | low | high |
+
+A mesh is the better fit for traffic between services inside a cluster. The gateway is
+the better fit for calls that come from outside: mobile apps, partners, other teams.
+
+## Configuring a route
+
+The upstream's `scheme` decides how the gateway talks to the service:
+
+| `scheme` | Gateway to service |
+| --- | --- |
+| `grpc` | HTTP/2 without TLS (h2c), the usual case inside a cluster |
+| `grpcs` | HTTP/2 over TLS |
+
+```bash
+curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/greeter \
+  -H "X-API-KEY: $ADMIN_KEY" -d '{
+    "uri": "/hello.HelloService/*",
+    "plugins": { "key-auth": {} },
+    "upstream": {
+      "scheme": "grpc",
+      "type": "roundrobin",
+      "nodes": { "greeter-1:50051": 1, "greeter-2:50051": 1 }
+    }
+  }'
+```
+
+The route's `uri` matches the method path: `/hello.HelloService/*` takes every method of
+one service, `/hello.HelloService/SayHello` one method, `/*` with `hosts` everything sent
+to one authority.
+
+<Aside type="tip" title="Server reflection">
+Tools like grpcurl and Postman ask the server for its methods through the reflection
+service (`/grpc.reflection.v1alpha.ServerReflection/*`). If the route matches only your
+service's path, add a route for reflection too, or give the tool the `.proto` files.
+</Aside>
+
+For `grpcs`, the service's certificate is verified unless the upstream sets
+`tls.verify: false` (APISIX does not verify by default; see
+[Differences](/fuseone-gw/differences/)).
+
+## How clients connect
+
+gRPC clients always speak HTTP/2 to the gateway:
+
+- **With TLS** (`--listen-tls`, port 9443 in the platform): HTTP/2 is negotiated in the TLS
+  handshake (ALPN). This is what clients on the internet should use.
+- **Without TLS** (`--listen`, port 9080/9081): the gateway accepts HTTP/2 with prior
+  knowledge (h2c) on the same port as HTTP/1.1, as APISIX's `http2 on`. It tells them
+  apart by the first bytes of the connection. `--http2 false` turns h2c off.
+
+```bash
+# through the TLS listener
+grpcurl -d '{"greeting":"hi"}' -H 'apikey: my-key' gateway.example.com:9443 hello.HelloService/SayHello
+
+# inside the cluster, without TLS
+grpcurl -plaintext -d '{"greeting":"hi"}' -H 'apikey: my-key' gateway:9080 hello.HelloService/SayHello
+```
+
+## What passes through
+
+**Calls and streams.** Unary calls and the three kinds of streams (from the server, from
+the client, both ways) are relayed message by message as they arrive; nothing waits for
+the whole stream. Trailers come back to the client as the service sent them.
+
+**Headers (metadata).** The client's metadata reaches the service as sent, plus what
+plugins add (`proxy-rewrite`, consumer headers from the auth plugins). The gateway sets:
+
+| Header | Value |
+| --- | --- |
+| `:authority` | by `pass_host`: the client's (`pass`, the default), the node's (`node`), or `upstream_host` (`rewrite`) |
+| `content-type` | `application/grpc` |
+| `te` | `trailers` |
+
+As in APISIX's gRPC proxy, `X-Real-IP` is not added and `X-Forwarded-For` is not extended:
+an `X-Forwarded-For` the client sent goes on unchanged.
+
+**Statuses.** A status the service returns (`NOT_FOUND`, `INVALID_ARGUMENT`...) reaches the
+client untouched, with its message. When the gateway itself refuses a call, it answers
+with an HTTP status, as APISIX does, and gRPC clients translate it:
+
+| Gateway answer | Why | The client sees |
+| --- | --- | --- |
+| 401 | an auth plugin refused the credentials | `Unauthenticated` |
+| 403 | ip-restriction, consumer-restriction... | `PermissionDenied` |
+| 404 | no route matches | `Unimplemented` |
+| 429 | a rate limit | `Unavailable` |
+| 502, 503, 504 | the service is down or did not answer | `Unavailable` |
+
+## Load balancing, retries and timeouts
+
+gRPC upstreams take the same settings as HTTP ones:
+
+- Weighted round robin across `nodes`, per call.
+- `retries`: a call whose connection to a node fails goes to another node, so a dead node
+  costs the client nothing. The bench checks it with a dead node next to a live one.
+- [Health checks](/fuseone-gw/health-checks/): active checks probe over `http`, `https` or
+  `tcp`. For gRPC services, `tcp` is the simple choice; an `http` probe needs an HTTP/1.1
+  health endpoint on the service.
+- `timeout`: `connect`, `send` and `read`. `read` counts the time between two reads, not
+  the whole call, so a stream that keeps sending stays open.
+
+<Aside type="caution" title="Long, quiet streams">
+APISIX's nginx closes a call whose service has been silent for 60 seconds. fuseone-gw has
+no default read timeout yet, so a quiet stream stays open until one side ends it. Set
+`timeout.read` on the upstream if you want a limit, and have long-lived streams send
+keepalive messages either way.
+</Aside>
+
+## What is not supported yet
+
+- **grpc-transcode**: calling a gRPC service as REST/JSON.
+- **grpc-web**: browsers calling gRPC services.
+- **gRPC mirrors** in `proxy-mirror`: a route that mirrors to a gRPC host answers 503.
+
+## Differences from APISIX
+
+- No default read timeout (APISIX: 60 seconds), see above.
+- When a plugin refuses a call, its JSON body is labeled `application/json`; APISIX labels
+  it `text/plain`. gRPC clients see the same code either way.
