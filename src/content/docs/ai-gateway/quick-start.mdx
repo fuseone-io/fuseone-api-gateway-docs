@@ -1,0 +1,231 @@
+---
+title: AI gateway quick start
+description: Put OpenAI behind fuseone-gw with a key per application, a daily token budget for each, streaming, metrics and logs.
+---
+
+This guide builds a complete setup in about ten minutes:
+
+- two applications, `billing` and `support`, each with its own gateway key;
+- one route, `/ai/v1/chat/completions`, that calls OpenAI with a key only the gateway
+  knows;
+- a daily budget of 200,000 tokens per application;
+- streaming, metrics and a log line per call.
+
+## Before you start
+
+- The platform running with fuseone-gw:
+  `docker compose --profile fuseone-gw up -d` (see [fuseone-gw](/fuseone-gw/)).
+  fuseone-gw answers on port **9081** and exposes metrics on **9095**.
+- An OpenAI API key, in the environment of the `fuseone-gw` container as the whole
+  header value: `OPENAI_AUTHORIZATION="Bearer sk-..."`. A reference such as `$env://` or
+  `$secret://` must be the whole value of a field, so `"Bearer $env://KEY"` would be sent
+  as written. For production, keep the key in Vault, AWS or GCP instead (see
+  [Recipes](/ai-gateway/recipes/#keep-provider-keys-in-vault)).
+
+The steps below use the gateway Admin API, so each step is one command you can copy. The
+same JSON can be pasted in the console: open the route, consumer or secret, and use the
+**JSON** tab of its plugins.
+
+```bash
+export ADMIN=http://localhost:9180/apisix/admin
+export ADMIN_KEY=fuseone-gateway-admin-key   # your Admin API key
+export GW=http://localhost:9081
+```
+
+## 1. Create a consumer per application
+
+Each application gets a key for the gateway, not for OpenAI:
+
+```bash
+for app in billing support; do
+  curl -s -X PUT "$ADMIN/consumers" -H "X-API-KEY: $ADMIN_KEY" -d '{
+    "username": "'$app'",
+    "plugins": { "key-auth": { "key": "'$app'-secret-key" } }
+  }'
+done
+```
+
+In production, use long random keys, or tokens from your identity provider with
+[oidc-jwt](/plugins/oidc-jwt/).
+
+## 2. Create the route
+
+```bash
+curl -s -X PUT "$ADMIN/routes/ai-chat" -H "X-API-KEY: $ADMIN_KEY" -d '{
+  "uri": "/ai/v1/chat/completions",
+  "methods": ["POST"],
+  "plugins": {
+    "key-auth": { "hide_credentials": true },
+    "ai-proxy": {
+      "provider": "openai",
+      "auth": { "header": { "Authorization": "$env://OPENAI_AUTHORIZATION" } },
+      "options": { "model": "gpt-4.1-mini" },
+      "timeout": 60000
+    },
+    "ai-rate-limiting": {
+      "rules": [{ "key": "$consumer_name", "count": 200000, "time_window": 86400 }],
+      "limit_strategy": "total_tokens",
+      "rejected_code": 429,
+      "rejected_msg": "daily token budget spent"
+    }
+  }
+}'
+```
+
+Each part has a job:
+
+- **No upstream.** `ai-proxy` answers the request itself.
+- **`key-auth`** identifies the application. `hide_credentials` removes its key before
+  the call, so the provider never sees it.
+- **`ai-proxy`** replaces any `Authorization` the client sent with the real key, and
+  forces the model. Applications cannot choose a more expensive one.
+- **`ai-rate-limiting`** keeps one budget per `$consumer_name`. It refuses a call when
+  the application's budget is spent, and charges each call's total tokens after the
+  answer.
+
+## 3. Call it
+
+With curl:
+
+```bash
+curl -s "$GW/ai/v1/chat/completions" \
+  -H "apikey: billing-secret-key" -H "Content-Type: application/json" \
+  -d '{"messages": [{"role": "user", "content": "Say hello in Portuguese."}]}' -i
+```
+
+```http
+HTTP/1.1 200 OK
+content-type: application/json
+x-ai-1-ratelimit-limit: 200000
+x-ai-1-ratelimit-remaining: 200000
+x-ai-1-ratelimit-reset: 86400
+
+{"id": "chatcmpl-...", "model": "gpt-4.1-mini-2025-04-14", "choices": [...], "usage": {"prompt_tokens": 13, "completion_tokens": 3, "total_tokens": 16}}
+```
+
+The `1` in the header names is the rule's position in `rules`; set `header_prefix` on the
+rule to name it instead. `remaining` is read before the call, and the 16 tokens are
+charged after it, so the next call shows 199984.
+
+With the OpenAI SDK for Python, only the base URL and the key header change:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:9081/ai/v1",
+    api_key="unused",  # the gateway holds the real key
+    default_headers={"apikey": "billing-secret-key"},
+)
+answer = client.chat.completions.create(
+    model="gpt-4.1-mini",
+    messages=[{"role": "user", "content": "Say hello in Portuguese."}],
+)
+print(answer.choices[0].message.content)
+```
+
+With the OpenAI SDK for Node.js:
+
+```js
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "http://localhost:9081/ai/v1",
+  apiKey: "unused",
+  defaultHeaders: { apikey: "support-secret-key" },
+});
+const answer = await client.chat.completions.create({
+  model: "gpt-4.1-mini",
+  messages: [{ role: "user", content: "Say hello in Portuguese." }],
+});
+```
+
+Any client or framework that lets you set the OpenAI base URL and a header works the same
+way, including LangChain, LlamaIndex and the Vercel AI SDK.
+
+## 4. Stream
+
+Ask for a stream as you would from OpenAI:
+
+```bash
+curl -N "$GW/ai/v1/chat/completions" \
+  -H "apikey: billing-secret-key" -H "Content-Type: application/json" \
+  -d '{"stream": true, "messages": [{"role": "user", "content": "Count to five."}]}'
+```
+
+```text
+data: {"choices":[{"delta":{"content":"One"}}], ...}
+
+data: {"choices":[{"delta":{"content":", two"}}], ...}
+
+data: {"choices":[], "usage": {"prompt_tokens": 11, "completion_tokens": 9, "total_tokens": 20}}
+
+data: [DONE]
+```
+
+Events are sent as they arrive. The gateway asks OpenAI for the final `usage` event, so
+streamed calls are charged to the budget too.
+
+## 5. See the budget refuse a call
+
+To see a refusal quickly, set the budget to 50 tokens: change `"count": 200000` to
+`"count": 50` and run step 2 again. After two or three calls:
+
+```http
+HTTP/1.1 429 Too Many Requests
+x-ai-1-ratelimit-limit: 50
+x-ai-1-ratelimit-remaining: 0
+
+{"error_msg":"daily token budget spent"}
+```
+
+The `support` application still gets answers: each consumer has its own budget. With
+`"policy": "redis"` and the Redis fields of
+[limit-count](/fuseone-gw/plugins/), every gateway node shares the same budgets.
+
+## 6. Metrics
+
+```bash
+curl -s localhost:9095/metrics | grep llm
+```
+
+```text
+fuseone_gw_llm_prompt_tokens_total{route="ai-chat",node="ai-proxy-openai",model="gpt-4.1-mini"} 24
+fuseone_gw_llm_completion_tokens_total{route="ai-chat",node="ai-proxy-openai",model="gpt-4.1-mini"} 12
+fuseone_gw_llm_latency_seconds_bucket{route="ai-chat",node="ai-proxy-openai",type="total",le="0.5"} 1
+fuseone_gw_llm_latency_seconds_bucket{route="ai-chat",node="ai-proxy-openai",type="ttft",le="0.5"} 1
+```
+
+`node` is the instance (`ai-proxy-<provider>`, or the instance name in ai-proxy-multi) and
+`model` the model sent to it. `type="total"` measures the call until the answer starts,
+and `type="ttft"` the time to the first event of a stream. Graph tokens per model and
+route, and alert on latency, as for any other metric.
+
+## 7. A log line per call
+
+Add a logger to the route. Every `llm_*` variable can go in its `log_format`:
+
+```json
+"http-logger": {
+  "uri": "http://log-collector:8080/ai",
+  "log_format": {
+    "time": "$time_iso8601",
+    "app": "$consumer_name",
+    "model": "$llm_model",
+    "prompt_tokens": "$llm_prompt_tokens",
+    "completion_tokens": "$llm_completion_tokens",
+    "first_token_ms": "$llm_time_to_first_token",
+    "stream": "$llm_stream",
+    "status": "$status"
+  }
+}
+```
+
+This gives you the record of who used which model, how much, and how fast. The other
+loggers (Kafka, Elasticsearch, ClickHouse, file...) take the same `log_format`.
+
+## Next steps
+
+- [Recipes](/ai-gateway/recipes/): fall back to a second provider, run self-hosted
+  models, budget in money, guard prompts, the Anthropic SDK.
+- [Plugin reference](/ai-gateway/reference/): every field and every error.

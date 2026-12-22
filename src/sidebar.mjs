@@ -34,7 +34,16 @@ export const sidebar = [
       { label: "GraphQL guards", slug: "plugins/graphql" },
       { label: "Tracing plugins", slug: "plugins/tracing" },
       { label: "oidc-jwt", slug: "plugins/oidc-jwt" },
-      { label: "AI gateway", slug: "plugins/ai-gateway" },
+    ],
+  },
+  {
+    label: "AI gateway",
+    badge: { text: "fuseone-gw", variant: "note" },
+    items: [
+      { label: "What is the AI gateway?", slug: "ai-gateway" },
+      { label: "Quick start", slug: "ai-gateway/quick-start" },
+      { label: "Recipes", slug: "ai-gateway/recipes" },
+      { label: "Plugin reference", slug: "ai-gateway/reference" },
     ],
   },
   {

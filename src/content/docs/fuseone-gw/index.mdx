@@ -12,8 +12,8 @@ gateway. fuseone-gw is opt-in, for evaluation.
 
 fuseone-gw is a data plane written in Rust on Cloudflare's
 [Pingora](https://github.com/cloudflare/pingora). It is meant to replace APISIX (nginx and
-OpenResty) with a memory-safe gateway, configured from PostgreSQL through the backend,
-without etcd.
+OpenResty) with a memory-safe gateway, configured from PostgreSQL through FuseOne's control
+plane, without etcd.
 
 ## What works
 
@@ -23,18 +23,20 @@ without etcd.
   [Plugin support](/fuseone-gw/plugins/).
 - TLS with SNI certificates and post-quantum key exchange. See
   [TLS and post-quantum](/fuseone-gw/tls/).
+- The [AI gateway](/ai-gateway/): LLM providers with fallback, token budgets and prompt
+  policies.
+- Its own control plane: the configuration lives in PostgreSQL and is streamed to the data
+  planes over mutually authenticated gRPC. Data planes keep serving their last
+  configuration when the control plane is down.
 - The same plugin execution order as APISIX 3.21.
 
 A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **373 of 373 cases behave identically**. Where fuseone-gw differs on
+headers and bodies: **664 of 664 cases behave identically**. Where fuseone-gw differs on
 purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
 
 ## What is missing
 
-- Its own control plane. fuseone-gw reads its configuration from APISIX's Admin API (or a
-  JSON file), so APISIX keeps running as the configuration source. Running fuseone-gw
-  alone, fed by the backend, is the next step.
-- The Kafka, RocketMQ, SLS and SkyWalking loggers, and the loggers' plugin metadata.
+- Response caching, gRPC and TCP/UDP stream proxying.
 - Production hardening, a published image and a Helm chart.
 
 ## Try it
@@ -51,6 +53,9 @@ curl http://localhost:9080/your/route     # APISIX
 To run the binary yourself:
 
 ```bash
+fuseone-gw --control-plane cp.example.com:9443 \
+  --control-plane-ca ca.crt --control-plane-cert edge-1.crt --control-plane-key edge-1.key \
+  --control-plane-cache /var/lib/fuseone-gw/config.json
 fuseone-gw --admin-url http://apisix:9180 --admin-key "$KEY"   # or --config snapshot.json
 fuseone-gw ... --listen-tls 0.0.0.0:9443 --tls-cert-dir /etc/fuseone/certs
 ```

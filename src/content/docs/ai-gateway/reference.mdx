@@ -1,12 +1,11 @@
 ---
-title: AI gateway
-description: Proxy LLM providers with ai-proxy and ai-proxy-multi, spend token budgets with ai-rate-limiting, and guard, decorate or template prompts.
+title: Plugin reference
+description: Every field of ai-proxy, ai-proxy-multi, ai-rate-limiting and the prompt plugins, with the answers and errors they give.
 ---
 
-The AI plugins turn a route into an entry point for large language models. Clients speak
-the OpenAI or Anthropic API to the gateway. The gateway adds the provider's key, sends the
-request to one provider or to several with fallback, relays the answer (streamed or not),
-and counts the tokens it used.
+This page lists every field of the AI plugins. Start with the
+[overview](/ai-gateway/) for the concepts and the [quick start](/ai-gateway/quick-start/)
+for a working setup.
 
 | Plugin | Phase | Priority | What it does |
 | --- | --- | --- | --- |
@@ -53,7 +52,7 @@ protocol the provider does not offer is refused with **400**
 {
   "ai-proxy": {
     "provider": "openai",
-    "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } },
+    "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
     "options": { "model": "gpt-4.1-mini", "temperature": 0.2 },
     "timeout": 30000
   }
@@ -63,7 +62,7 @@ protocol the provider does not offer is refused with **400**
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `provider` | required | One of the providers above |
-| `auth.header`, `auth.query` | required | Headers or query arguments sent to the provider. They replace the client's own. Use [secret references](/fuseone-gw/plugins/) for the keys |
+| `auth.header`, `auth.query` | required | Headers or query arguments sent to the provider. They replace the client's own. Use a `$secret://` or `$env://` reference for each value. A reference must be the whole value, so store `Bearer sk-...`, not only the key |
 | `options` | | Fields merged into the request body. `model` here wins over the client's |
 | `override.endpoint` | | Full URL of the provider, for self-hosted models and Azure. Checked when configured |
 | `override.llm_options.max_tokens` | | Caps the answer. OpenAI receives it as `max_completion_tokens` |
@@ -139,12 +138,12 @@ failure is 500. A stream that ends before its first event is 502
     "instances": [
       {
         "name": "openai-main", "provider": "openai", "priority": 10, "weight": 3,
-        "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } },
+        "auth": { "header": { "Authorization": "$secret://vault/1/openai/authorization" } },
         "options": { "model": "gpt-4.1-mini" }
       },
       {
         "name": "deepseek-backup", "provider": "deepseek", "priority": 0, "weight": 1,
-        "auth": { "header": { "Authorization": "Bearer $secret://vault/1/deepseek/key" } },
+        "auth": { "header": { "Authorization": "$secret://vault/1/deepseek/authorization" } },
         "options": { "model": "deepseek-chat" }
       }
     ],
@@ -206,8 +205,17 @@ has no tokens left. After the answer, the tokens it used are charged.
 | `policy` | `local` (default), `redis`, `redis-cluster` or `redis-sentinel`, with limit-count's Redis fields |
 | `rejected_code`, `rejected_msg`, `show_limit_quota_header`, `allow_degradation` | As in limit-count |
 
-Answers carry `X-AI-RateLimit-Limit`, `-Remaining` and `-Reset`, followed by
-`-<instance>` for instance budgets. With ai-proxy-multi and the `rate_limiting` fallback,
+Answers carry the budget's state in headers (unless `show_limit_quota_header` is false):
+
+- route-wide and instance budgets: `X-AI-RateLimit-Limit-<instance>`, `-Remaining-<instance>`
+  and `-Reset-<instance>`, where the instance is `ai-proxy-<provider>` or the instance name
+  of ai-proxy-multi;
+- `rules`: `X-AI-<n>-RateLimit-Limit`, `-Remaining` and `-Reset`, where `n` is the rule's
+  position from 1, or its `header_prefix`.
+
+`Remaining` is read before the call. The call's tokens are charged after the answer, so the
+last call allowed can spend more than what was left. The next one is refused. The default refusal is
+**503** (`rejected_code`). With ai-proxy-multi and the `rate_limiting` fallback,
 an instance whose budget is spent is skipped instead of the request being refused.
 
 ### Cost expressions
@@ -305,4 +313,4 @@ After the call, these variables can be used in loggers and in `vars` conditions:
 
 The Prometheus endpoint adds `fuseone_gw_llm_prompt_tokens_total` and
 `fuseone_gw_llm_completion_tokens_total` (by route, node and model), and
-`fuseone_gw_llm_latency_seconds` (by route, node and request type).
+`fuseone_gw_llm_latency_seconds` (by route, node and `type`: `total` until the answer starts, `ttft` until the first event of a stream).
