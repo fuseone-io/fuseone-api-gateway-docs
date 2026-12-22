@@ -9,6 +9,10 @@ differences it keeps on purpose, and the features it does not support yet.
 - `X-Consumer-Username`, `X-Consumer-Custom-ID` and `X-Credential-Identifier` sent by
   the client are always removed. APISIX removes them only on routes with an auth plugin.
 - Default error pages carry no server signature ("openresty", "Powered by APISIX").
+- Stream routes: ports open as routes name them, within `--stream-ports`, where APISIX
+  listens on its `stream_proxy` ports and needs a reload to change them; the host names of
+  a service's inline upstream resolve (APISIX closes the connection). See
+  [Stream proxy](/fuseone-gw/stream-proxy/#differences-from-apisix).
 - Upstream TLS certificates are verified unless the upstream sets `tls.verify: false`.
   APISIX does not verify by default, so HTTPS upstreams with self-signed or internal-CA
   certificates need `tls.verify: false` (or a trusted CA) here.

@@ -1,0 +1,250 @@
+---
+title: Stream proxy (TCP)
+description: Proxy TCP connections (databases, brokers, mail, any protocol that is not HTTP) through fuseone-gw with stream routes; how it differs from HTTP proxying, how ports open and close without a restart, how connections are matched, balanced, retried and limited, and how it compares with APISIX, nginx, HAProxy, Envoy, Kong and Traefik.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Most of the gateway works at **layer 7**: it reads each HTTP request, its method, path and
+headers, picks a route by them, and runs plugins that can read and change the request and
+the answer. Many services do not speak HTTP: PostgreSQL, MySQL, Redis, Kafka, MQTT,
+SMTP, LDAP, a legacy service with its own binary protocol. For them the gateway works at
+**layer 4**: it takes a **TCP connection**, decides where it goes when it arrives, and then
+copies bytes both ways without reading them.
+
+That is the **stream proxy**, configured with **stream routes** (APISIX's
+`stream_routes`).
+
+```text
+psql ──TCP :9100──▶ fuseone-gw ──TCP──▶ postgres-1:5432
+                    stream route         (or postgres-2, if postgres-1 is down)
+                    server_port 9100
+```
+
+## When to use it
+
+- **One entry point for non-HTTP services**: databases, caches and brokers behind the
+  same gateway, the same network rules and the same console as the APIs.
+- **Failover and balancing** between replicas, with health checks that take a dead node
+  out.
+- **Access control at the connection**: only some client networks
+  (`ip-restriction`), or a cap on concurrent connections per client (`limit-conn`).
+- **TLS to a backend** that requires it, for clients that connect in plain TCP inside a
+  trusted network.
+
+When the service speaks HTTP, use an ordinary route instead: the gateway then sees each
+request and every HTTP plugin applies. A stream route sees only connections, so it cannot
+authenticate users, rewrite paths or cache answers.
+
+## Layer 4 and layer 7
+
+| | HTTP route (layer 7) | Stream route (layer 4) |
+|---|---|---|
+| Unit | the request | the connection |
+| Matched by | host, path, method, headers, vars | gateway port, gateway address, client address |
+| Plugins run | on every request and answer | once, when the connection is accepted |
+| Sees the content | yes | no: bytes are copied as they come |
+| Balancing | per request | per connection |
+| Retries | when connecting fails or by status | when connecting fails |
+| Listens on | the HTTP and HTTPS ports | ports opened for stream routes |
+
+A connection stays on the node it was given until it closes. A balanced pool of
+long-lived connections (a connection pool in an application, for instance) therefore spreads
+by connection, not by query.
+
+## How fuseone-gw compares
+
+| | Ports for TCP proxying | Change of ports | Matching |
+|---|---|---|---|
+| **fuseone-gw** | opened while a stream route names them, within a range the operator allows | none: the next configuration revision opens or closes them | port, gateway address, client address |
+| **APISIX** | the `stream_proxy.tcp` list in `config.yaml` | edit `config.yaml`, then reload or restart APISIX | port, gateway address, client address, SNI |
+| **nginx** (`stream`) | `listen` directives | edit the configuration and reload | one `server` per port |
+| **HAProxy** (`mode tcp`) | `bind` lines | edit the configuration and reload | per frontend; ACLs on the client and on the TLS SNI |
+| **Envoy** (`tcp_proxy`) | listeners, which a control plane can add (LDS) | through xDS, without a restart | filter chains by address, SNI, ALPN |
+| **Kong** (stream routes) | `stream_listen` in `kong.conf` | edit `kong.conf` and restart | sources, destinations, SNI |
+| **Traefik** (TCP routers) | entry points in the static configuration | restart | `HostSNI`, client IP |
+
+The difference that matters day to day is the last column but one. In fuseone-gw, the
+operator decides once which ports the gateway may use, and the people who manage routes
+open and close ports inside that range from the console. They need no access to the
+gateway's configuration files and no restart.
+
+## Ports: one daemon, opened as routes need them
+
+The gateway does not open a port for every stream route on its own. The operator sets the
+ports it may open when starting it:
+
+```bash
+fuseone-gw --control-plane https://cp:7443 ... \
+  --stream-ports 9100-9199,5432 \
+  --stream-bind 0.0.0.0
+```
+
+| Option | Environment variable | Meaning |
+|---|---|---|
+| `--stream-ports` | `FUSEONE_GW_STREAM_PORTS` | Ports stream routes may open: ranges and single ports, comma separated. |
+| `--stream-bind` | `FUSEONE_GW_STREAM_BIND` | Address those ports are opened on. Default `0.0.0.0`. |
+| `--stream-listen` | `FUSEONE_GW_STREAM_LISTEN` | Listeners always open (`0.0.0.0:9000,...`). They also take the stream routes that name no port. |
+
+Then:
+
+- When a stream route names a port of the range in `server_port`, the gateway starts
+  listening on it with the configuration revision that brought the route, usually within a
+  second.
+- When the last route that names the port is deleted, or moves to another port, the gateway
+  stops listening on it. **Connections already open carry on** until either side closes
+  them.
+- A route that names a port **outside the range** is kept but gets no listener, and the
+  gateway logs a warning. The console warns too (see below).
+- If a port of the range cannot be opened (another process holds it), the gateway logs the
+  error and tries again every few seconds.
+
+All of this happens inside the same process that serves HTTP: there is no daemon per port
+and no restart.
+
+<Aside type="caution" title="Publish the range">
+The gateway opens ports inside its container or host, but the network still has to let
+connections reach them. With Docker, publish the range (`-p 9100-9199:9100-9199`); in
+Kubernetes, list the ports in the Service and the container spec; on a host, allow them in
+the firewall. Choose a range that does not overlap the HTTP ports (9080, 9443) or the
+metrics port.
+</Aside>
+
+### The console knows each data plane's range
+
+Each data plane tells the control plane its `--stream-ports` when it connects. The console
+shows the range on the **Data Planes** page. When you type a port in a stream route that a
+data plane in service will not open, the form names the data planes that will not listen on
+it. The route can still be saved, for instance to open the range afterwards.
+
+## Creating a stream route
+
+In the console: **Stream Proxy > New**. Or through the Admin API, as with APISIX:
+
+```bash
+curl -X PUT http://gateway-api/apisix/admin/stream_routes/postgres \
+  -H "X-API-KEY: $KEY" -d '{
+  "server_port": 9100,
+  "upstream": {
+    "type": "roundrobin",
+    "nodes": [
+      {"host": "postgres-1.internal", "port": 5432, "weight": 1},
+      {"host": "postgres-2.internal", "port": 5432, "weight": 1}
+    ],
+    "timeout": {"connect": 3, "send": 3600, "read": 3600},
+    "checks": {"active": {"type": "tcp", "healthy": {"interval": 5}, "unhealthy": {"interval": 2}}}
+  },
+  "plugins": {
+    "ip-restriction": {"whitelist": ["10.20.0.0/16"]},
+    "limit-conn": {"conn": 50, "burst": 10, "default_conn_delay": 0.1, "key": "remote_addr"}
+  }
+}'
+```
+
+Then `psql -h gateway -p 9100` reaches one of the two databases.
+
+### Fields
+
+| Field | Meaning |
+|---|---|
+| `server_port` | The gateway port the connection arrives on. Empty: any stream listener (in practice, the `--stream-listen` ones). |
+| `server_addr` | The gateway address the connection arrived on, an IP or a CIDR. For a gateway with several addresses. |
+| `remote_addr` | The client's address, an IP or a CIDR. |
+| `upstream` / `upstream_id` / `service_id` | Where the connection goes. A service gives its upstream and its plugins. |
+| `plugins` | `ip-restriction` and `limit-conn`. |
+| `sni`, `tls_passthrough` | Routes for TLS connections by server name: not supported yet (see below). |
+| `protocol` | xRPC (Redis, Dubbo): not supported. |
+
+## How a connection is handled
+
+1. **Matching.** The routes are tried in configuration order. The first whose
+   `server_port`, `server_addr` and `remote_addr` the connection meets takes it. A
+   connection that no route takes is closed.
+2. **Plugins.** The route's plugins (the service's, overridden by the route's) run once.
+   A refusal closes the connection.
+3. **Connecting.** The balancer picks a node: weighted round robin over the healthy nodes,
+   or over all of them when none is healthy. If connecting fails or times out
+   (`timeout.connect`, 60 seconds by default), the next node is tried, up to `retries`
+   further nodes (by default one less than the nodes) and within `retry_timeout`. When no
+   node answers, the client's connection is closed.
+4. **Relaying.** Bytes are copied both ways as they come. When one side closes its half,
+   the other side is told, so protocols that half-close work. The connection ends when
+   both sides are done, or when **no byte has moved either way** for the idle timeout: the
+   larger of `timeout.send` and `timeout.read`, 10 minutes by default (nginx's
+   `proxy_timeout`).
+
+<Aside type="tip" title="Long, quiet connections">
+Database and broker connections can sit idle for long periods. Set `timeout.read` above
+their longest silence, or rely on their keepalives. Otherwise the gateway closes them after
+10 minutes without traffic.
+</Aside>
+
+### Upstreams
+
+Stream routes use the same upstreams as HTTP routes, with these schemes:
+
+- No scheme, or `tcp`: plain TCP to the nodes.
+- `tls`: the gateway speaks **TLS to the nodes**. It verifies their certificate and host
+  name unless `tls.verify` is `false`. The server name sent is the node's host, or
+  `upstream_host` with `pass_host: rewrite`. Key exchange prefers post-quantum
+  X25519MLKEM768, as on [HTTPS upstreams](/fuseone-gw/tls/).
+- `udp`: not supported yet; the route is refused.
+
+[Health checks](/fuseone-gw/health-checks/) work as on HTTP upstreams. Active `tcp`
+checks suit most non-HTTP services. Passive checks count the connections that failed or
+timed out. Node host names are resolved, and the answer is cached for `--dns-ttl-secs`.
+
+### Plugins
+
+| Plugin | On a stream route |
+|---|---|
+| `ip-restriction` | `whitelist` or `blacklist` of IPs and CIDRs (IPv4 and IPv6). A refused client sees its connection closed: there is no HTTP answer to send. |
+| `limit-conn` | Concurrent connections per key. Up to `conn` connections at once. The next `burst` wait `default_conn_delay` per `conn` already open before being proxied. The others are closed. The key can be `remote_addr`, `server_addr`, `server_port` or `remote_port`, or a combination (`key_type: var_combination`, `"$remote_addr $server_port"`). A connection's count is released when it closes. |
+
+A route with any other plugin is refused (its connections are closed), and the gateway logs
+a warning: it does not run a route without the plugins it was configured with.
+
+## Monitoring
+
+| Metric | Meaning |
+|---|---|
+| `fuseone_gw_stream_connections_total{route, result}` | Connections handled. `result`: `proxied`, `idle_timeout`, `refused` (a plugin), `upstream_error` (no node answered), `error` (a route that cannot be served), `no_route` (with an empty `route`). |
+| `fuseone_gw_stream_active_connections` | Connections being proxied now. |
+| `fuseone_gw_stream_route_ports` | Ports open for stream routes, not counting `--stream-listen`. |
+
+The log says when a port opens or closes, why a port is outside the range or cannot be
+opened, and when no node of a route's upstream answers.
+
+## What is not supported yet
+
+- **UDP** (DNS, syslog, QUIC...).
+- **TLS on the gateway's side**: terminating TLS on a stream port with the console's
+  certificates and choosing the route by SNI (`sni`), and routing still-encrypted
+  connections by SNI (`tls_passthrough`). Such routes are left out, with a warning.
+- The stream plugins `traffic-split`, `syslog`, `mqtt-proxy` and `prometheus`.
+- **xRPC** (`protocol`: Redis and Dubbo proxies that read the protocol).
+- The PROXY protocol, to pass the client's address to the node.
+
+## Differences from APISIX
+
+- **Ports.** APISIX listens on the ports of `stream_proxy` in its `config.yaml`, and
+  changing them takes an APISIX reload or restart. fuseone-gw opens and closes ports as
+  routes name them, within `--stream-ports`.
+- **Host names in a service's upstream.** APISIX's stream proxy does not resolve the host
+  names of a service's inline upstream: the connection is closed ("no host allowed").
+  fuseone-gw resolves them. An upstream referenced by `upstream_id` works in both.
+- **Routes that cannot be served** (an unsupported plugin, a missing upstream) keep their
+  connections and close them, rather than leaving them to a broader route.
+- **Verified TLS**: upstream certificates are verified unless `tls.verify: false`, as on
+  HTTP upstreams. APISIX does not verify by default.
+
+The conformance bench runs APISIX with its stream proxy and fuseone-gw side by side, with
+the same stream routes, against a line echo. Both behave the same on:
+
+- a connection held for several exchanges;
+- a server that speaks first;
+- `ip-restriction` in both modes;
+- `limit-conn`;
+- a retry past a dead node;
+- a service's upstream and plugins;
+- a client that no route takes.

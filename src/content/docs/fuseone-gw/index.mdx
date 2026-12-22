@@ -26,6 +26,8 @@ plane, without etcd.
   [gRPC-Web](/fuseone-gw/grpc-web/) for browsers,
   [gRPC transcoding](/fuseone-gw/grpc-transcode/) for HTTP and JSON clients, and a
   [response cache](/fuseone-gw/response-cache/).
+- A [stream proxy](/fuseone-gw/stream-proxy/) for TCP services (databases, brokers...),
+  whose ports open and close as stream routes need them, without a restart.
 - TLS with SNI certificates and post-quantum key exchange. See
   [TLS and post-quantum](/fuseone-gw/tls/).
 - The [AI gateway](/ai-gateway/): LLM providers with fallback, token budgets and prompt
@@ -36,12 +38,13 @@ plane, without etcd.
 - The same plugin execution order as APISIX 3.21.
 
 A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **1361 of 1361 cases behave identically**. Where fuseone-gw differs on
+headers and bodies: **1370 of 1370 cases behave identically**. Where fuseone-gw differs on
 purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
 
 ## What is missing
 
-- TCP/UDP stream proxying.
+- Stream proxy: UDP, TLS termination and SNI routing on stream ports, TLS passthrough,
+  and the stream plugins `traffic-split`, `syslog` and `mqtt-proxy`.
 - Production hardening, a published image and a Helm chart.
 
 ## Try it
