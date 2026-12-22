@@ -1,6 +1,6 @@
 ---
 title: AI gateway recipes
-description: Ready-made setups for fuseone-gw's AI gateway, such as provider keys in Vault, fallback between providers, self-hosted models with cloud overflow, budgets in money and prompt protection.
+description: Ready-made setups for fuseone-gw's AI gateway, such as provider keys in Vault, fallback between providers, self-hosted models with cloud overflow, budgets in money, Anthropic clients on any model, Vertex AI, Bedrock and prompt protection.
 ---
 
 Each recipe is a route or a plugin configuration you can adapt. They assume the setup of
@@ -38,8 +38,15 @@ route.
    ```
 
 `$secret://aws/<id>/...` (AWS Secrets Manager) and `$secret://gcp/<id>/...` (GCP Secret
-Manager) work the same way. A reference must be the whole value of the field. Values are
-kept for five minutes. After rotating a key, publish the configuration again to load the
+Manager) work the same way. fuseone-gw also resolves a reference after literal text, so
+the secret can hold only the key:
+
+```json
+"auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } }
+```
+
+On APISIX, keep the whole header value in the secret instead. Values are kept for five
+minutes. After rotating a key, publish the configuration again to load the
 new one at once.
 
 ## Fall back to a second provider
@@ -185,6 +192,29 @@ goes to the same budgets and metrics:
 }
 ```
 
+### On Vertex AI
+
+OpenAI clients can use Google's embedding models on Vertex AI without any change. The
+gateway converts the request to Vertex AI's `:predict` API and the answer back to an
+OpenAI embeddings list, with the token counts:
+
+```json
+"ai-proxy": {
+  "provider": "vertex-ai",
+  "provider_conf": { "project_id": "acme-prod", "region": "us-central1" },
+  "auth": { "gcp": { "service_account_json": "$secret://vault/1/gcp/vertex-sa" } },
+  "options": { "model": "text-embedding-005" }
+}
+```
+
+```bash
+curl -s "$GW/ai/v1/embeddings" -H "apikey: billing-secret-key" -H "Content-Type: application/json" \
+  -d '{"input": ["first text", "second text"]}'
+```
+
+Send text: Vertex AI does not take token IDs. A flat list of numbers is refused with 400,
+and lists of numbers inside the list are sent as the numbers' text, as APISIX does.
+
 ## The Anthropic SDK
 
 Clients of the Anthropic SDK send their key in `x-api-key`. Make that the gateway key with
@@ -192,7 +222,7 @@ key-auth's `header`, and the SDK needs no change other than the base URL:
 
 ```json
 {
-  "uri": "/anthropic/v1/messages",
+  "uri": "/anthropic/v1/messages*",
   "methods": ["POST"],
   "plugins": {
     "key-auth": { "header": "x-api-key", "hide_credentials": true },
@@ -216,9 +246,120 @@ message = client.messages.create(
 )
 ```
 
-The SDK's `anthropic-version` header is passed on. Only `/v1/messages` is routed here.
-Other endpoints, such as token counting or batches, need their own routes and are not
-proxied by ai-proxy yet.
+The SDK's `anthropic-version` header is passed on. The route's `*` also takes
+`/v1/messages/count_tokens`, which fuseone-gw sends to Anthropic's token-counting
+endpoint, so `client.messages.count_tokens(...)` works too. Other endpoints, such as
+batches, are not proxied by ai-proxy.
+
+## Anthropic clients on any model
+
+The Anthropic SDK, and tools built on the Anthropic API, can also use models from other
+providers. When the provider has no Anthropic messages API, the gateway converts the
+request to OpenAI chat and the answer back, streams included:
+
+```json
+{
+  "uri": "/anthropic-local/v1/messages",
+  "methods": ["POST"],
+  "plugins": {
+    "key-auth": { "header": "x-api-key", "hide_credentials": true },
+    "ai-proxy": {
+      "provider": "openai-compatible",
+      "auth": { "header": { "Authorization": "Bearer local" } },
+      "options": { "model": "qwen3-coder" },
+      "override": { "endpoint": "http://vllm.internal:8000/v1/chat/completions" }
+    }
+  }
+}
+```
+
+```python
+client = Anthropic(base_url="http://localhost:9081/anthropic-local", api_key="billing-secret-key")
+```
+
+- `options.model` replaces the Claude model name the client sends. Without it, the
+  provider receives that name and will likely refuse it.
+- System prompts, images, tools and tool results, and extended thinking are converted.
+  The answer comes back as an Anthropic message, with its stop reason and token usage.
+  See [Protocol conversion](/ai-gateway/reference/#protocol-conversion) for the details.
+- Anthropic's own server tools, such as web search, are dropped: the other provider
+  cannot run them.
+- Token counting (`/v1/messages/count_tokens`) is refused with 400, because only
+  Anthropic offers it.
+
+The same works with `openai`, `deepseek`, `gemini`, `vertex-ai` and the other providers,
+and with `ai-proxy-multi`. For example, Claude first with a fallback to a model of
+another provider: the instance on Anthropic gets the request as it is, and the other
+one gets it converted.
+
+## Google models: Gemini API or Vertex AI
+
+Use the Gemini API with an API key from Google AI Studio:
+
+```json
+"ai-proxy": {
+  "provider": "gemini",
+  "auth": { "header": { "Authorization": "Bearer $secret://vault/1/gemini/key" } },
+  "options": { "model": "gemini-2.5-flash" }
+}
+```
+
+Use Vertex AI for the same models under your Google Cloud project's IAM, quotas and data
+residency. The gateway authenticates with a service account. Store its JSON key in a
+secret manager, or in the gateway's `GCP_SERVICE_ACCOUNT` environment variable with
+`"gcp": {}`:
+
+```json
+"ai-proxy": {
+  "provider": "vertex-ai",
+  "provider_conf": { "project_id": "acme-prod", "region": "southamerica-east1" },
+  "auth": { "gcp": {} },
+  "options": { "model": "google/gemini-2.5-flash" }
+}
+```
+
+The service account needs the **Vertex AI User** role. The gateway asks Google for an
+access token, keeps it until shortly before it expires, and asks again. Clients send
+OpenAI chat requests to both routes.
+
+## Amazon Bedrock
+
+Bedrock routes take the Converse API. Keep the AWS keys in AWS Secrets Manager, using an
+IAM user or role allowed to call `bedrock:InvokeModel` and
+`bedrock:InvokeModelWithResponseStream`:
+
+```json
+{
+  "uri": "/bedrock/converse",
+  "methods": ["POST"],
+  "plugins": {
+    "key-auth": { "hide_credentials": true },
+    "ai-proxy": {
+      "provider": "bedrock",
+      "provider_conf": { "region": "us-east-1" },
+      "auth": {
+        "aws": {
+          "access_key_id": "$secret://aws/1/bedrock/access_key_id",
+          "secret_access_key": "$secret://aws/1/bedrock/secret_access_key"
+        }
+      },
+      "options": { "model": "anthropic.claude-sonnet-4-20250514-v1:0" }
+    }
+  }
+}
+```
+
+```bash
+curl -s "$GW/bedrock/converse" -H "apikey: billing-secret-key" -H "Content-Type: application/json" -d '{
+  "messages": [{ "role": "user", "content": [{ "text": "Say hello in Portuguese." }] }],
+  "inferenceConfig": { "maxTokens": 256 }
+}'
+```
+
+The gateway signs each call with AWS Signature Version 4, so applications never see the
+AWS keys. Add `"stream": true` to the body for a streamed answer. It comes in AWS's binary
+event-stream format, which the AWS SDKs and `aws-eventstream` libraries decode. Budgets
+and metrics count the tokens Bedrock reports in each answer.
 
 ## Keep personal data and injections out of prompts
 
@@ -288,7 +429,7 @@ the provider:
 "ai-proxy": {
   "provider": "openai-compatible",
   "auth": { "header": { "Authorization": "$secret://vault/1/litellm/authorization" } },
-  "options": { "model": "gemini-2.5-flash" },
+  "options": { "model": "mistral-large-latest" },
   "override": { "endpoint": "http://litellm.internal:4000/v1/chat/completions" }
 }
 ```

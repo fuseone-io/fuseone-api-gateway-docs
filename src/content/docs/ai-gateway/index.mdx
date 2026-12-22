@@ -6,7 +6,7 @@ description: Why put LLM traffic through an API gateway, what fuseone-gw does wi
 import { Aside } from "@astrojs/starlight/components";
 
 The AI gateway is a set of plugins that put calls to large language models (OpenAI,
-Anthropic, Azure OpenAI, DeepSeek, self-hosted models...) behind the same gateway as the
+Anthropic, Gemini, Vertex AI, Bedrock, Azure OpenAI, DeepSeek, self-hosted models...) behind the same gateway as the
 rest of your APIs. Applications call the gateway instead of the provider. The gateway
 holds the provider keys, chooses the provider, enforces budgets and policies, and records
 what every call used.
@@ -34,7 +34,7 @@ already runs and secures.
 
 ## How a request flows
 
-An application sends a normal OpenAI or Anthropic request to a gateway route, for example
+An application sends a normal OpenAI, Anthropic or Bedrock request to a gateway route, for example
 `POST https://api.example.com/ai/v1/chat/completions`. The plugins act in this order:
 
 1. **Authentication.** A plugin such as key-auth, jwt-auth or
@@ -46,8 +46,9 @@ An application sends a normal OpenAI or Anthropic request to a gateway route, fo
    personal data or known injection phrases.
 4. **Token budget.** `ai-rate-limiting` refuses the call if the consumer, the route or the
    provider has spent its budget for the period.
-5. **The call.** `ai-proxy` adds the provider key (read from Vault, AWS or GCP), sets the
-   model and options, and calls the provider. `ai-proxy-multi` chooses among several
+5. **The call.** `ai-proxy` adds the provider's credentials (a key read from Vault, AWS
+   or GCP, a Google access token, or an AWS signature), sets the model and options,
+   converts the request if the provider speaks another protocol, and calls the provider. `ai-proxy-multi` chooses among several
    providers and falls back to the next one on 429, 5xx or a spent budget.
 6. **The answer** is relayed to the application, whole or as a stream of events.
 7. **Accounting.** The tokens the provider reports are charged to the budgets, exported
@@ -80,8 +81,8 @@ There are two kinds of tools for this job:
 | | fuseone-gw | Apache APISIX | LiteLLM |
 | --- | --- | --- | --- |
 | What it is | API gateway (Rust) with AI plugins | API gateway (nginx, Lua) with AI plugins | LLM proxy and SDK (Python) |
-| Providers | OpenAI, OpenAI-compatible, DeepSeek, OpenRouter, AI/ML API, Azure OpenAI, Anthropic. Gemini, Vertex AI, Bedrock next | Same, plus Gemini, Vertex AI and Bedrock | 100+ |
-| Protocol conversion (e.g. OpenAI clients to Anthropic) | Next | Some | Yes, the core feature |
+| Providers | OpenAI, OpenAI-compatible, DeepSeek, OpenRouter, AI/ML API, Azure OpenAI, Anthropic, Gemini, Vertex AI, Bedrock | Same | 100+ |
+| Protocol conversion | Anthropic clients on OpenAI-style providers, OpenAI embeddings on Vertex AI | Same | Yes, any client to any provider: the core feature |
 | Fallback and load balancing | Priorities, weights, consistent hashing, fallback on 429, 5xx, statuses or spent budgets | Same | Yes |
 | Budgets | Tokens or a cost formula, per route, provider or any key (consumer, team header...), in memory or Redis | Same | Money, per key, user and team |
 | Prompt guard, decorator, templates | Yes | Yes | Through guardrail integrations |
@@ -103,6 +104,9 @@ requests to both gateways and compares the answers. On top of that:
   expose.
 - **Fewer surprises.** A provider endpoint, a template or a budget formula with an error
   is refused when it is configured, not on the first request.
+- **Small additions that clients need.** Anthropic's token-counting endpoint is routed
+  to the provider, and a secret can follow literal text (`"Bearer $secret://..."`), so
+  a secret manager can hold only the key.
 - **Errors you can act on.** Each failure has its own status and message, such as
   `upstream returned an empty stream`, `max_response_bytes exceeded` or
   `provider X does not support P protocol`. They are listed in the
@@ -115,22 +119,25 @@ The places where it behaves differently on purpose are listed in
 ## What is supported today
 
 - **Providers:** OpenAI, OpenAI-compatible (vLLM, Ollama, LiteLLM, LM Studio...),
-  DeepSeek, OpenRouter, AI/ML API, Azure OpenAI and Anthropic.
-- **Client APIs:** OpenAI chat completions, responses and embeddings, Anthropic messages,
-  with plain and streamed answers.
+  DeepSeek, OpenRouter, AI/ML API, Azure OpenAI, Anthropic, Google Gemini, Google
+  Vertex AI (service accounts) and Amazon Bedrock (AWS signatures).
+- **Client APIs:** OpenAI chat completions, responses and embeddings, Anthropic messages
+  and token counting, Bedrock Converse, with plain and streamed answers.
+- **Protocol conversion:** Anthropic clients (the Anthropic SDK, tools built on it) on
+  any provider with an OpenAI chat API, and OpenAI embeddings on Vertex AI.
 - **Plugins:** `ai-proxy`, `ai-proxy-multi`, `ai-rate-limiting`, `ai-prompt-guard`,
   `ai-prompt-decorator`, `ai-prompt-template`.
 - **Observability:** `llm_*` variables for loggers and conditions, and token and latency
   metrics.
 
-Coming next: Gemini, Vertex AI and Bedrock, conversion between OpenAI and Anthropic
-clients, provider health checks, content moderation, request rewriting by a model,
-semantic caching and retrieval-augmented generation (RAG).
+Coming next: provider health checks, a balancer that picks the provider by the meaning
+of the prompt, content moderation, request rewriting by a model, semantic caching and
+retrieval-augmented generation (RAG).
 
 ## Next steps
 
 - [Quick start](/ai-gateway/quick-start/): a route that calls OpenAI with a budget per
   application, in ten minutes.
 - [Recipes](/ai-gateway/recipes/): fallback between providers, self-hosted models, cost
-  in money, the Anthropic SDK, data protection.
+  in money, the Anthropic SDK on any model, Google and AWS models, data protection.
 - [Plugin reference](/ai-gateway/reference/): every field and every error.
