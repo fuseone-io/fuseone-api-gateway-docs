@@ -100,6 +100,8 @@ differences it keeps on purpose, and the features it does not support yet.
   `apisix.trusted_addresses`). Behind a TLS-terminating load balancer, list it there or
   redirect `http_to_https` loops.
 - Not supported: route `filter_func`, cors `allow_origins_by_metadata`, mocking XML
-  schemas, Redis policies of the limit plugins (all fail closed with 503).
+  schemas, Redis policies of limit-req and limit-conn (all fail closed with 503).
+- limit-count accepts `sync_interval` but counts every request in Redis at once
+  (stricter than APISIX's delayed sync).
 - Not yet: the consumer `credentials` resource (the dashboard stores credentials on the
-  consumer), jwt-auth ES512, `store_in_ctx`, limit-count Redis policies.
+  consumer), jwt-auth ES512, `store_in_ctx`.
