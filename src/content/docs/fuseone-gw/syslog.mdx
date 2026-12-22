@@ -226,6 +226,10 @@ upstream for sooner lines.
   give the server a TLS port.
 - **Errors.** APISIX drops a buffer it could not send without a word. fuseone-gw logs the
   error.
+- **Lines logged during a send.** When lines reach `flush_limit` while a send is under
+  way, fuseone-gw sends them right after it. APISIX leaves them in the buffer until the
+  next line is logged, which on a quiet route can be much later. Either way, lines that
+  gathered meanwhile travel together: a UDP datagram can hold several lines.
 - **Plugin metadata.** A `log_format` set in the plugin's metadata, for every route, is not
   used yet: set it on the route.
 
