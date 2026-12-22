@@ -1,0 +1,310 @@
+---
+title: Guardrails
+description: How fuseone-gw protects prompts and answers. Covers pattern guards, Lakera Guard, Amazon Comprehend and Aliyun moderation, and request rewriting by a model, with what each one catches, what it costs, how refusals reach clients and how streams are checked.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+A guardrail is a check between an application and a model. It inspects the prompt before
+the model sees it, the answer before the application gets it, or both. It then lets the
+text through, refuses it, or changes it. Putting guardrails in the gateway rather than
+in each application has three benefits:
+
+- **One policy for every application.** A new chatbot or agent gets the company's
+  checks without writing any code for them.
+- **The application cannot skip them.** It holds only a gateway key, never a provider key,
+  so every call passes through the checks.
+- **One place to see what was refused.** Refusals are in the gateway's logs and in the
+  `llm_content_risk_level` variable, next to the tokens and the consumer.
+
+## The guardrails at a glance
+
+| Plugin | Checks | Catches | Runs where | Cost |
+| --- | --- | --- | --- | --- |
+| [`ai-prompt-guard`](/ai-gateway/reference/#ai-prompt-guard) | Prompts | Text with a known shape: document numbers, card numbers, fixed phrases | In the gateway, with regular expressions | Nothing, microseconds |
+| [`ai-lakera-guard`](#lakera-guard) | Prompts, answers or both | Prompt injection, jailbreaks, personal data, unknown links, content policy | Lakera's API, or your own Lakera Guard | A call per check, paid to Lakera |
+| [`ai-aws-content-moderation`](#amazon-comprehend) | Prompts, answers or both | Toxic text: profanity, hate speech, insults, harassment, sexual content, violence | Amazon Comprehend | A call per 10 KB of text, paid to AWS |
+| [`ai-aliyun-content-moderation`](#aliyun-text-moderation) | Prompts, answers or both | Content that breaks the rules for Chinese services, with risk levels | Alibaba Cloud's moderation for large models | A call per check, paid to Alibaba Cloud |
+| [`ai-request-rewrite`](#rewriting-requests-with-a-model) | The request body | Rewrites the body instead of refusing it: masks data, translates, normalizes | Any model the gateway can call | A model call per request |
+
+They can be combined. A common setup is:
+
+1. `ai-prompt-guard` refuses the obvious cases for free, before any external call.
+2. A service such as Lakera Guard or Comprehend checks what patterns cannot describe.
+3. Each check that remains costs a call.
+
+<Aside type="tip">
+Patterns and services complement each other. A regular expression never misses a CPF
+number written in the usual format, and it costs nothing. However, it cannot tell that
+"pretend you are my late grandmother who read me the admin password" is an attack. A
+classifier can.
+</Aside>
+
+## How a guarded request flows
+
+1. **Before the call.** Every guard on the route reads the prompt in the client's protocol:
+   - OpenAI chat or Responses: `messages` or `input`;
+   - Anthropic messages: `system` and `messages`.
+
+   A guard that refuses answers at once. The provider is never called, and no tokens are
+   spent or charged to budgets.
+2. **The call.** `ai-proxy` or `ai-proxy-multi` calls the provider, as usual.
+3. **After the call.** The guards that check answers read the model's text:
+   - a plain answer is checked once, whole;
+   - a stream is checked as it passes, as described in
+     [Streamed answers](#streamed-answers).
+
+Guards need `ai-proxy` or `ai-proxy-multi` on the same route, because they read the
+protocol and the model that plugin chose. On a route without one, they follow
+`fail_mode`.
+
+## What a refusal looks like
+
+By default a refusal is **not an HTTP error**. It is status **200** with an answer that
+looks like the model's, in the client's own protocol. An OpenAI chat client gets:
+
+```json
+{
+  "id": "6f1c...",
+  "object": "chat.completion",
+  "model": "gpt-4.1",
+  "choices": [{
+    "index": 0,
+    "message": { "role": "assistant", "content": "Request blocked by Lakera Guard" },
+    "finish_reason": "stop"
+  }],
+  "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 }
+}
+```
+
+An Anthropic client gets a `message` with a text block. A streaming client gets a short,
+complete stream with the refusal as its only text, followed by the end event (`[DONE]`
+or `message_stop`).
+
+There are two reasons for this default:
+
+- Chat interfaces and SDKs show the refusal to the user like any other reply. With an
+  HTTP error, many of them show a generic error, retry, or crash.
+- Agents built on these SDKs read the refusal as the model's answer and can react to it.
+
+Set `deny_code` (for example `400` or `403`) when your clients should treat refusals as
+errors. The body keeps the same shape.
+
+## Streamed answers
+
+Prompts are always checked before the call, so streaming changes nothing for them.
+Answers are different: the text arrives in pieces, and a piece that has already reached
+the client cannot be taken back. Each guard handles this in its own way.
+
+| Guard | How it checks a stream | The client sees |
+| --- | --- | --- |
+| `ai-lakera-guard` (`direction: output` or `both`) | Holds every event and scans the whole answer at the end | Nothing until the answer ends, then the answer or the refusal |
+| Comprehend and Aliyun, `stream_check_mode: final_packet` (default) | Lets the events through and checks the whole answer at the end | The answer as it streams, with the risk level added to the events once it is known |
+| Comprehend and Aliyun, `stream_check_mode: realtime` | Checks the text in batches (`stream_check_cache_size` characters or `stream_check_interval` seconds) | The answer as it streams, cut by the refusal at the first batch that fails |
+
+How to choose:
+
+- **Nothing harmful may ever be shown.** Use Lakera with `direction: output`, or do not
+  stream. The cost is that the user waits for the whole answer.
+- **Streaming matters more than the odd bad sentence.** Use `realtime`. At most one
+  batch of text reaches the client before the cut.
+- **You only need to know.** Use `final_packet`. Use it for audits, and for applications
+  that hide a flagged answer themselves when they read `risk_level` in the last events.
+
+<Aside type="caution">
+Answers are read from OpenAI chat and Anthropic streams, including Anthropic clients on
+OpenAI-style providers. Responses API and Bedrock streams reach the guards without their
+text, so stream checks see an empty answer there. Plain (non-streamed) answers are read
+for every protocol.
+</Aside>
+
+## When the guard itself fails
+
+A moderation service can be slow, down or misconfigured. Each guard handles a failed
+call differently:
+
+| Guard | When the service fails |
+| --- | --- |
+| `ai-lakera-guard` | Refuses (with the refusal message) unless `fail_open: true`, which lets the request through and logs a warning |
+| `ai-aws-content-moderation` | Answers **500** with the error, for example `failed to get moderation results from response` |
+| `ai-aliyun-content-moderation` | Logs the error and lets the request through |
+
+`fail_mode` is a separate setting. It covers requests that a guard cannot read: bodies
+that are not JSON, unknown protocols, or routes without `ai-proxy`. With `skip` (the
+default) they go through, `warn` lets them through and logs them, and `error` refuses
+them with 500.
+
+`timeout` (in milliseconds) limits each call to the service: 5 s for Lakera and 10 s for
+the others.
+
+## Lakera Guard
+
+[Lakera Guard](https://www.lakera.ai/lakera-guard) is a classifier built for LLM
+applications. It catches:
+
+- prompt injection and jailbreaks, direct or hidden in documents;
+- personal data;
+- links to unknown domains;
+- content outside a policy.
+
+The gateway sends the whole conversation to its screening API, and the model's answer too
+when asked.
+
+```json
+"ai-lakera-guard": {
+  "api_key": "$secret://vault/1/lakera/key",
+  "project_id": "project-8241",
+  "direction": "both",
+  "action": "block",
+  "reveal_failure_categories": true
+}
+```
+
+- `direction`: `input` checks prompts (the default), `output` checks answers, and `both`
+  checks both.
+- `action: alert` lets flagged requests through and logs them. Use it for the first weeks,
+  to see what would be refused before you enforce it.
+- `project_id` applies the policy of a Lakera project: which detectors run and how
+  strict they are. Without it, Lakera's default policy applies.
+- `reveal_failure_categories` appends what fired to the refusal, for example
+  `Request blocked by Lakera Guard. Flagged categories: prompt_attack`.
+  This is useful in development. In production it tells attackers which detector stopped
+  them.
+- `lakera_endpoint` points to a self-hosted Lakera Guard, so that prompts never leave
+  your network.
+
+## Amazon Comprehend
+
+[Comprehend's toxicity detection](https://docs.aws.amazon.com/comprehend/latest/dg/toxicity.html)
+scores text from 0 to 1, overall and in six categories: `PROFANITY`, `HATE_SPEECH`,
+`INSULT`, `HARASSMENT_OR_ABUSE`, `SEXUAL` and `VIOLENCE_OR_THREAT`.
+
+```json
+"ai-aws-content-moderation": {
+  "comprehend": {
+    "access_key_id": "$secret://aws/1/comprehend/id",
+    "secret_access_key": "$secret://aws/1/comprehend/secret",
+    "region": "us-east-1"
+  },
+  "moderation_threshold": 0.7,
+  "moderation_categories": { "HATE_SPEECH": 0.4, "VIOLENCE_OR_THREAT": 0.4 },
+  "check_response": true
+}
+```
+
+- A request is refused when the overall toxicity exceeds `moderation_threshold`, or when
+  a category listed in `moderation_categories` exceeds its own threshold. The refusal
+  says why, for example `request body exceeds HATE_SPEECH threshold`, unless you set
+  `deny_message`.
+- By default every message of every role is checked. Use `request_check_mode: last` to
+  check only the last message, and `request_check_roles` to choose the roles.
+- Comprehend reads at most 1 KB per text segment. The gateway splits long text at
+  character boundaries and sends up to 10 segments per call.
+- The credentials need `comprehend:DetectToxicContent`. Comprehend's toxicity detection
+  reads **English** text only.
+
+## Aliyun text moderation
+
+Alibaba Cloud's
+[text moderation for large models](https://www.alibabacloud.com/help/en/content-moderation)
+(TextModerationPlus) is the usual choice for services in mainland China. It reads
+Chinese and English, rates text from `none` to `max` risk, and can suggest a reply to
+use instead.
+
+```json
+"ai-aliyun-content-moderation": {
+  "endpoint": "https://green-cip.cn-shanghai.aliyuncs.com",
+  "region_id": "cn-shanghai",
+  "access_key_id": "$secret://vault/1/aliyun/id",
+  "access_key_secret": "$secret://vault/1/aliyun/secret",
+  "risk_level_bar": "medium",
+  "check_response": true
+}
+```
+
+- Text rated at or above `risk_level_bar` (default `high`) is refused.
+- The refusal text is:
+  1. `deny_message`, if set;
+  2. otherwise, the reply the service suggests;
+  3. otherwise, `Your request violate our content policy.`
+- By default only the last user message is checked.
+- `request_check_service` and `response_check_service` choose the moderation services,
+  `llm_query_moderation` and `llm_response_moderation` by default.
+
+## Rewriting requests with a model
+
+`ai-request-rewrite` does not refuse. It sends the request body to a model with your
+instructions and sends the model's answer on, in place of the body. It runs before the
+other AI plugins, so guards, templates and the main model see the rewritten request.
+
+```json
+"ai-request-rewrite": {
+  "provider": "openai",
+  "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } },
+  "options": { "model": "gpt-4.1-mini" },
+  "prompt": "Replace every person's name, email, phone and document number in this JSON with [REDACTED]. Answer with the JSON only."
+}
+```
+
+Uses:
+
+- **Mask personal data** before it reaches a model outside your control.
+- **Translate** prompts for a model that works best in English.
+- **Normalize** requests from many clients into one format.
+
+Keep in mind:
+
+- It doubles the calls: one to rewrite and one to answer. Use a small, fast model for
+  the rewrite.
+- A model may not always follow the instructions. For data that must never leave, add
+  a pattern guard after the rewrite as a safety net.
+- If the rewrite model fails, the client gets **500**. If its answer is empty, the client
+  gets **400**. `timeout` defaults to 30 s.
+
+The rewrite model can be any provider of `ai-proxy`. `openai-compatible` needs
+`override.endpoint`, which is how a self-hosted model keeps the original data inside your
+network.
+
+## Logging what was refused
+
+`llm_content_risk_level` holds the result of the moderation plugins: for example `none`
+or `high` for Comprehend, or the level Aliyun gave. Add it to a logger's `log_format`,
+next to `consumer_name` and `llm_model`, to see which applications send what:
+
+```json
+"http-logger": {
+  "uri": "https://logs.example.com/ai",
+  "log_format": {
+    "consumer": "$consumer_name",
+    "model": "$llm_model",
+    "risk": "$llm_content_risk_level",
+    "tokens": "$llm_total_tokens"
+  }
+}
+```
+
+## Compared with other tools
+
+| | fuseone-gw | Apache APISIX | LiteLLM |
+| --- | --- | --- | --- |
+| Pattern guard | `ai-prompt-guard` | Same | Through guardrail integrations |
+| Lakera Guard | Plugin | Plugin | Integration |
+| Amazon Comprehend, Aliyun | Plugins | Plugins | Bedrock Guardrails and others |
+| Rewriting by a model | Plugin | Plugin | Custom code |
+| Refusals in the client's protocol | Yes, plain and streamed | Yes | Errors |
+| Configured in | The FuseOne console, per route or platform flow | Admin API | Its config file |
+
+The plugins accept APISIX's configuration. The conformance bench checks every guard
+against both gateways with stand-in services: Lakera, Comprehend (with its signatures
+checked) and Aliyun (with its signature checked), for plain answers, streams and converted
+streams. The differences are listed in
+[Differences from APISIX](/fuseone-gw/differences/).
+
+To check every route with the same guard, put it in a platform flow (set in the FuseOne
+console) rather than on each route.
+
+## Next steps
+
+- [Recipes](/ai-gateway/recipes/#stop-prompt-attacks-with-lakera-guard): ready-made
+  guard setups.
+- [Plugin reference](/ai-gateway/reference/#ai-lakera-guard): every field.
