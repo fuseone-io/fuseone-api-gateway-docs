@@ -1,6 +1,6 @@
 ---
 title: Response cache
-description: Keep upstream answers in the gateway and serve them again with proxy-cache, in memory or on disk; how freshness, keys, Vary, consumers and purging work.
+description: Keep upstream answers in the gateway and serve them again with proxy-cache and graphql-proxy-cache, in memory or on disk; how freshness, keys, Vary, consumers, GraphQL queries and purging work.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -218,6 +218,122 @@ data is fine, and `no-cache` on pull-to-refresh:
 { "proxy-cache": { "cache_key": ["$host", "$uri", "::", "$arg_q", "::", "$arg_page", "::", "$http_accept_language"] } }
 ```
 
+## GraphQL queries
+
+`proxy-cache` keys an answer by its URL. That does not work for GraphQL: every query goes
+to the same URL (`/graphql`), usually as a POST, and what the client asks for is in the
+body. `graphql-proxy-cache` is the cache made for it. It reads the query, checks that it is
+GraphQL, and keys the answer by the query itself.
+
+```json
+{ "graphql-proxy-cache": { "cache_strategy": "memory", "cache_zone": "memory_cache", "cache_ttl": 60 } }
+```
+
+### What happens to a request
+
+1. **Method.** GET and POST are accepted; anything else answers 405.
+2. **The query is read.**
+   - GET: from the `query` argument.
+   - POST: from the `query` field of an `application/json` body, or from the whole body
+     with `application/graphql`.
+   - Any other content type answers 400.
+3. **The query is parsed.** A body that is not GraphQL, or is empty, answers 400 with
+   `Invalid graphql request: ...`.
+4. **Mutations go through.** If the document holds a mutation, the request reaches the
+   upstream untouched with `Apisix-Cache-Status: BYPASS`: writes are never served from
+   the cache.
+5. **Queries are looked up.** The key is a digest of:
+   - the host;
+   - the route and its service;
+   - the consumer, or the client's address when there is none (with
+     `consumer_isolation`, the default);
+   - the plugin's configuration;
+   - the **whole request body** (or the query string, for GET).
+
+   The answer carries the key in `Apisix-Cache-Key`, and `Apisix-Cache-Status` says
+   MISS, HIT or EXPIRED.
+
+Because the whole body is in the key:
+
+- the same query with other `variables` is another entry, which is what you want;
+- the same query with other spacing or field order is also another entry. Send queries
+  the same way each time (a generated client does).
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `cache_strategy` | `disk` | `disk` or `memory`, as in proxy-cache |
+| `cache_zone` | `disk_cache_one` | a zone of `--proxy-cache` of that strategy (`memory_cache` for memory). A zone of the other kind is refused when the route is saved |
+| `cache_ttl` | `300` | seconds an answer is kept. On disk the upstream's `Cache-Control`, `Expires` and `X-Accel-Expires` decide first, as in proxy-cache |
+| `consumer_isolation` | `true` | each consumer (or client address) gets its own entries; turn it off only when the answers are the same for everyone |
+| `cache_set_cookie` | `false` | keep answers that set cookies |
+
+Only answers with status 200 are kept.
+
+### Purging an entry
+
+Entries are removed through an API you expose yourself with the `public-api` plugin. Put
+authentication on that route: without it, anyone could empty your cache.
+
+```bash
+# the route that serves the purge API, guarded by key-auth
+curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/gql-purge \
+  -H "X-API-KEY: $ADMIN_KEY" -d '{
+    "uri": "/apisix/plugin/graphql-proxy-cache/*",
+    "plugins": { "public-api": {}, "key-auth": {} }
+  }'
+
+# a cached answer gives its key...
+curl -si http://gw/graphql -H 'Content-Type: application/graphql' -d '{ products { id } }' \
+  | grep -i apisix-cache-key
+# Apisix-Cache-Key: 5d41402abc4b2a76b9719d911017c592
+
+# ...and PURGE removes it: /<strategy>/<route_id>/<key>
+curl -X PURGE -H 'apikey: ops-key' \
+  http://gw/apisix/plugin/graphql-proxy-cache/memory/graphql-route/5d41402abc4b2a76b9719d911017c592
+```
+
+| Answer | When |
+| --- | --- |
+| 200 | removed (`memory` answers 200 even when there was nothing to remove) |
+| 404 | `disk` entry not found, or no route with that id and graphql-proxy-cache |
+| 400 | strategy is neither `memory` nor `disk`, a part of the path is missing, or the route's plugin uses the other strategy |
+
+A purge reaches the instance that receives it. With several gateway instances, send it
+to each one, or keep the TTL short.
+
+### What the parser accepts
+
+The parser is a port of the one APISIX uses (graphql-lua's grammar), so both gateways
+accept and refuse the same documents. It knows less than the GraphQL specification:
+
+- `subscription`, `null` and block strings (`"""..."""`) are refused with 400.
+- Deep nesting is refused with 400: about 65 levels of selections or input objects,
+  96 of lists. APISIX's parser gives up there (LPeg's backtrack stack). Real queries are
+  far shallower, and `graphql-depth-limit` sets a stricter limit of your choice.
+
+<Aside type="caution" title="An APISIX parser weakness fuseone-gw does not have">
+graphql-lua matches a variable's list type twice at every level. A query like
+`query Q($v: [[[[...Int]]]])` therefore takes APISIX exponential time: 0.7 s at 20
+levels, four times longer every two more. That is a ~100-byte request that holds an nginx
+worker. fuseone-gw parses the same type once per level, so the time stays linear, with
+the same result.
+</Aside>
+
+### graphql-proxy-cache, proxy-cache or the client's cache
+
+| | graphql-proxy-cache | proxy-cache with POST | Client cache (Apollo, Relay) |
+| --- | --- | --- | --- |
+| Keyed by | the query and its variables | the URL only: every query collides | normalized objects |
+| Mutations | always sent on | cached like any POST | updates the cache |
+| Shared between clients | yes (per consumer by default) | yes | no |
+| Invalid queries | refused at the gateway (400) | sent on | not sent |
+
+Use proxy-cache for REST and persisted queries served by GET at their own URLs.
+graphql-proxy-cache is the right one for queries sent to `/graphql`. The client cache
+works alongside both: it saves the round trip, and the gateway saves the upstream's work.
+
 ## Pitfalls
 
 - **Each gateway instance has its own cache.** Behind a load balancer, three instances
@@ -240,4 +356,12 @@ data is fine, and `no-cache` on pull-to-refresh:
   disk entry for up to 60 seconds to an nginx worker that served it before.
 - On `memory`, the stored answer is the one the client got after every plugin's body
   filter (APISIX: after the filters of plugins with a higher priority than proxy-cache).
-- `graphql-proxy-cache` is not supported yet.
+- graphql-proxy-cache keys hold a digest of the plugin's configuration where APISIX puts
+  the route's version: editing another part of the route keeps the entries (APISIX starts
+  over), and the keys differ between the two gateways.
+- A graphql-proxy-cache zone of the other strategy is refused when the route is saved
+  (APISIX accepts it).
+- The GraphQL parser takes linear time on nested list types (APISIX: exponential), and
+  invalid JSON bodies are described in other words.
+- `public-api` serves only graphql-proxy-cache's purge API; APISIX's other plugin APIs
+  answer 404.
