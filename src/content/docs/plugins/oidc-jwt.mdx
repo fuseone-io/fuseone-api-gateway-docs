@@ -1,0 +1,112 @@
+---
+title: oidc-jwt
+description: Access tokens of Keycloak, Okta, Auth0, Entra ID or any OpenID Connect provider as application credentials.
+---
+
+`oidc-jwt` lets applications call your APIs with the access tokens their identity provider
+issues them, the way Gravitee's JWT plan does. Tokens are verified locally with the
+provider's public keys, so the provider is not called on each request. Presets know where
+Keycloak, Okta, Auth0 and Microsoft Entra ID put the client id, roles and scopes.
+
+:::caution[FuseOne Gateway only]
+`oidc-jwt` runs on fuseone-gw. Authentication phase, priority 2505.
+:::
+
+## How a request is checked
+
+1. The token is read from `Authorization: Bearer <token>`, else the `access_token` query argument.
+2. Its signature is verified with the provider's JWKS (named by the discovery document of
+   `issuer`, or given as `discovery`, `jwks_uri` or `public_key`). Keys are kept for
+   `jwks_cache_ttl` seconds and fetched again for an unknown `kid` (at most every 10 s);
+   if the provider cannot be reached, the keys fetched before keep being used.
+3. `iss` must be `issuer`, `aud` one of `audience` (when set; a token without `aud` is then
+   refused), `exp` and `nbf` must hold, with `clock_skew` seconds of tolerance. With the
+   Keycloak preset, `typ` must be `Bearer`: ID and refresh tokens are refused.
+4. The client claim names the application: its consumer has the credential
+   `{"oidc-jwt": {"client_id": "..."}}`.
+5. `required_roles`, `required_client_roles` (Keycloak) and `required_scopes` must all be
+   held, else **403**.
+6. `claims_to_headers` sends claims upstream. Client headers of those names are always
+   replaced or removed.
+
+Failures answer **401** `{"message": ...}` with `WWW-Authenticate: Bearer realm="oidc"`:
+`Missing JWT token in request`, `Invalid JWT token`, `JWT token expired` or
+`Invalid consumer`. When the keys cannot be had at all, **503**
+`Unable to verify the JWT token`.
+
+## Providers
+
+| `provider` | Client claim | Roles (`required_roles`) | Scopes | Token type |
+| --- | --- | --- | --- | --- |
+| `keycloak` | `azp`, else `aud`, else `client_id` | `realm_access.roles` | `scope` | `typ` = `Bearer` |
+| `okta` | `cid` | `groups` | `scp` (list) | |
+| `auth0` | `azp`, else `client_id` | `permissions` | `scope` | |
+| `entra` | `azp` (v2), else `appid` (v1) | `roles` | `scp` | |
+| `generic` (default) | `azp`, else `client_id`, else `aud` | set `roles_claim` | `scope` | |
+
+`client_id_claim`, `roles_claim` and `scopes_claim` override the preset. Claim paths are
+dotted (`realm_access.roles`); scopes may be a space-separated string or a list.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `provider` | `generic` | `keycloak`, `okta`, `auth0`, `entra` or `generic` |
+| `issuer` | | The provider's issuer (Keycloak: the realm URL). Entra multi-tenant: `https://login.microsoftonline.com/{tenantid}/v2.0` |
+| `discovery`, `jwks_uri`, `public_key` | | Where the keys come from, instead of the issuer's discovery document |
+| `algorithms` | `["RS256"]` | Allowed signature algorithms (RS, PS, ES, EdDSA; HMAC is refused) |
+| `audience` | | A string or a list; the token's `aud` must hold one |
+| `token_types` | Keycloak: `["Bearer"]` | Allowed `typ` claims |
+| `clock_skew` | `0` | Seconds of tolerance on `exp` and `nbf` |
+| `client_id_claim`, `roles_claim`, `scopes_claim` | the provider's | Claims read |
+| `consumer_required` | `true` | Refuse tokens whose client is no application |
+| `anonymous_consumer` | | Consumer used when the token is missing or refused |
+| `required_roles`, `required_scopes` | | All must be held |
+| `required_client_roles` | | Keycloak: `{"<client>": ["role"]}` from `resource_access` |
+| `allowed_tenants` | | Entra: tenants (`tid`) accepted |
+| `claims_to_headers` | | `{"X-User-ID": "sub", "X-Roles": "realm_access.roles"}`; lists are joined with commas |
+| `propagate_auth_header` | `true` | `false` removes the token before proxying |
+| `jwks_cache_ttl` | `300` | Seconds |
+| `timeout` | `3000` | Milliseconds, for discovery and JWKS |
+| `ssl_verify` | `true` | Verify the provider's certificate |
+| `realm` | `oidc` | Realm of `WWW-Authenticate` |
+
+## Examples
+
+Keycloak, with a realm role and a client role:
+
+```json
+{
+  "provider": "keycloak",
+  "issuer": "https://sso.example.com/realms/acme",
+  "required_roles": ["orders-reader"],
+  "required_client_roles": { "orders-api": ["read"] },
+  "claims_to_headers": { "X-User-ID": "sub" },
+  "propagate_auth_header": false
+}
+```
+
+Auth0 machine-to-machine tokens with RBAC permissions:
+
+```json
+{
+  "provider": "auth0",
+  "issuer": "https://acme.eu.auth0.com/",
+  "audience": "https://api.acme.com",
+  "required_roles": ["read:orders"]
+}
+```
+
+Entra ID, any of two tenants:
+
+```json
+{
+  "provider": "entra",
+  "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
+  "audience": "api://orders",
+  "allowed_tenants": ["<tenant 1>", "<tenant 2>"],
+  "required_roles": ["Orders.Read"]
+}
+```
+
+Revoked tokens stay valid until they expire: keep access token lifetimes short.

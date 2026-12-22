@@ -33,6 +33,7 @@ export const sidebar = [
       { label: "api-composition", slug: "plugins/api-composition" },
       { label: "GraphQL guards", slug: "plugins/graphql" },
       { label: "Tracing plugins", slug: "plugins/tracing" },
+      { label: "oidc-jwt", slug: "plugins/oidc-jwt" },
     ],
   },
   {
