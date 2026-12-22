@@ -1,0 +1,175 @@
+---
+title: Caching answers
+description: How ai-cache answers repeated and similar prompts from Redis without calling the model. Covers the exact and semantic layers, what makes two requests "the same", scoping per route, consumer or team, streams, and what to watch for.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Many prompts reach a model more than once:
+
+- the same FAQ question from different users;
+- an agent retrying a step;
+- a batch job that runs again.
+
+Each repeat costs the same tokens and the same seconds as the first call. `ai-cache`
+keeps the model's answers in Redis and answers a repeated prompt itself, in
+milliseconds, without calling the model.
+
+| | Without the cache | Exact hit | Semantic hit |
+| --- | --- | --- | --- |
+| Model call | Yes | No | No |
+| Tokens charged | Yes | No | No (one embeddings call) |
+| Latency | Seconds | A Redis lookup | One embeddings call and a vector search |
+
+## Two layers
+
+### Exact (L1)
+
+The exact layer matches requests that would get the same answer from the model:
+
+- **the client's request:** the same messages, the same parameters (`temperature`,
+  `tools`, `max_tokens`...) and the same protocol, streamed or not;
+- **the model that answers:** the same provider, model, options and overrides on the
+  instance the gateway picked.
+
+Any difference is a different entry: one more word, another temperature, or another
+model picked by `ai-proxy-multi`. This is always safe. The cached answer is one the
+model gave to exactly this request.
+
+### Semantic (L2)
+
+The semantic layer also matches prompts that ask the same thing in other words:
+
+```text
+"How do I reset my password?"      ─┐
+"I forgot my password, what now?"  ─┴─ similarity 0.96 → the same answer
+```
+
+How a semantic lookup works:
+
+1. The gateway embeds the last user message with an embeddings model (OpenAI or Azure
+   OpenAI).
+2. It searches Redis's vector index for the closest stored prompt.
+3. If the cosine similarity is at or above `similarity_threshold` (default 0.95), it
+   answers with that prompt's answer.
+4. It also copies the hit to the exact layer, so the next identical request is an exact
+   hit.
+
+The semantic layer runs only on exact misses.
+
+The search stays inside a **partition**. A stored answer can only match a request with
+the same scope, the same model and options, and the same context. The context is the
+conversation messages that are not compared by meaning, such as the system prompt and
+earlier turns. "Summarize this" in two different conversations therefore never matches.
+
+<Aside type="caution">
+A semantic hit gives a question someone else's answer. That is fine for "what are your
+opening hours?". It is wrong for "what is my balance?", or for questions that differ in
+one detail that matters ("refund for order 123" and "refund for order 124" are close in
+meaning). Use the semantic layer for general questions, keep the threshold high, and
+scope it per consumer when answers depend on who asks.
+</Aside>
+
+## Setting it up
+
+The exact layer needs any Redis:
+
+```json
+"ai-proxy": { "provider": "openai", "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } }, "options": { "model": "gpt-4.1-mini" } },
+"ai-cache": {
+  "redis_host": "redis.internal",
+  "redis_password": "$secret://vault/1/redis/password",
+  "exact": { "ttl": 3600 }
+}
+```
+
+The semantic layer needs Redis's vector search: Redis 8 (it is built in), Redis Stack, or a managed
+Redis with the search module.
+
+```json
+"ai-cache": {
+  "redis_host": "redis.internal",
+  "layers": ["exact", "semantic"],
+  "semantic": {
+    "similarity_threshold": 0.95,
+    "embedding": {
+      "openai": { "model": "text-embedding-3-small", "api_key": "$secret://vault/1/openai/key" }
+    },
+    "vector_search": { "redis": { "index": "ai-cache" } }
+  }
+}
+```
+
+The gateway creates the vector index the first time it needs it. Each embeddings model and
+dimension gets its own index, so changing the model does not mix incompatible vectors.
+
+## Who shares an answer
+
+By default, answers are shared by every request **on the same route**. `cache_key` changes
+the scope:
+
+| Setting | Effect |
+| --- | --- |
+| `share_across_routes: true` | Routes with the same model share answers |
+| `include_consumer: true` | Each consumer (application) gets only its own answers |
+| `include_vars: ["http_x_team"]` | One scope per value of a header, a query parameter or any variable |
+
+Scope per consumer when answers can hold personal data, or when one application's
+answers must not reach another.
+
+## What is stored, and when
+
+- **Plain answers and streams are both stored.** A stream is stored only when it ends
+  with its last event (`[DONE]`, `message_stop`...). A hit replays it as a stream, so
+  streaming clients work unchanged.
+- **Only good answers are stored:** a 200 from the instance picked for the request.
+  Errors, aborted streams and answers from a fallback instance are not stored.
+- **Answers larger than `max_cache_body_size`** (1 MiB by default) are not stored.
+- **Answers are stored as the client got them,** after the guardrails. A refused answer
+  is therefore stored as the refusal.
+- **Bedrock streams** use AWS's binary framing and are never stored.
+
+## Seeing it work
+
+Each answer carries headers (turn them off with `cache_headers: false`):
+
+```text
+X-AI-Cache-Status: HIT            # HIT, MISS or BYPASS
+X-AI-Cache-Age: 42                # seconds since the answer was stored
+X-AI-Cache-Similarity: 0.9731     # on semantic hits
+```
+
+On a hit, the model is not called. Budgets of `ai-rate-limiting` are not charged, and the
+`llm_*` token variables are empty.
+
+## Skipping the cache
+
+```json
+"bypass_on": [{ "header": "X-Cache", "equals": "skip" }]
+```
+
+A request with `X-Cache: skip` goes to the model, and its answer is not stored. This is
+useful for a "regenerate" button.
+
+## Failures
+
+The cache never breaks a request:
+
+- If Redis is down or slow (`redis_timeout`, 1 s by default), the request is a miss and
+  goes to the model.
+- If the embeddings call fails (`timeout`, 5 s by default), the semantic layer is skipped.
+
+Every failure is logged as a warning.
+
+## Compared with other tools
+
+| | fuseone-gw | Apache APISIX | LiteLLM |
+| --- | --- | --- | --- |
+| Exact cache | Redis | Redis | Redis, S3, memory, others |
+| Semantic cache | Redis vector search (Redis 8 or Redis Stack) | Same | Redis, Qdrant |
+| Streams | Stored and replayed | Same | Yes |
+| Scope | Route, consumer, any variable | Same | Per key, by namespace |
+
+The configuration is APISIX's, and the conformance bench checks misses, hits, streams,
+bypass, the size limit, Redis failures and semantic hits against both gateways. The exact
+keys are not byte-identical to APISIX's, so the two gateways do not share exact entries.

@@ -1,6 +1,6 @@
 ---
 title: Plugin reference
-description: Every field of ai-proxy, ai-proxy-multi, ai-rate-limiting, the prompt plugins and the guardrails, with the answers and errors they give.
+description: Every field of ai-proxy, ai-proxy-multi, ai-rate-limiting, the prompt plugins, the guardrails, ai-cache and ai-rag, with the answers and errors they give.
 ---
 
 This page lists every field of the AI plugins. Start with the
@@ -13,7 +13,9 @@ for a working setup.
 | `ai-prompt-template` | rewrite | 1071 | Builds the request from a named template and the client's values |
 | `ai-request-rewrite` | access | 1073 | Rewrites the request body with a model |
 | `ai-prompt-guard` | access | 1072 | Refuses prompts that match deny patterns or miss allow patterns |
+| `ai-rag` | access | 1060 | Adds documents found by Azure AI Search to the prompt |
 | `ai-proxy` | access | 1040 | Calls one provider |
+| `ai-cache` | access, log | 1035 | Answers repeated and similar prompts from Redis |
 | `ai-proxy-multi` | access | 1041 | Calls one of several providers, with balancing and fallback |
 | `ai-aws-content-moderation` | access, body | 1031 | Checks prompts and answers with Amazon Comprehend |
 | `ai-rate-limiting` | access, log | 1030 | Token budgets, checked before the call and charged after it |
@@ -664,6 +666,48 @@ through.
 | `fail_mode` | `skip` | Requests the guard cannot read: `skip`, `warn` or `error` (500) |
 | `timeout` | 10000 | Milliseconds per call |
 | `ssl_verify` | true | Check the service's certificate |
+
+## ai-cache
+
+See [Caching answers](/ai-gateway/caching/) for how it works.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `redis_host` | required | Redis server |
+| `redis_port`, `redis_username`, `redis_password`, `redis_database` | 6379, none, none, 0 | Connection |
+| `redis_timeout` | 1000 | Milliseconds per command |
+| `redis_ssl`, `redis_ssl_verify` | false, false | TLS to Redis |
+| `redis_keepalive_timeout`, `redis_keepalive_pool` | 10000, 100 | Kept connections |
+| `layers` | `["exact"]` | Add `"semantic"` for the semantic layer |
+| `exact.ttl` | 3600 | Seconds an exact entry is kept |
+| `cache_key.share_across_routes` | false | Share entries between routes |
+| `cache_key.include_consumer` | false | One scope per consumer |
+| `cache_key.include_vars` | `[]` | One scope per value of these variables |
+| `max_cache_body_size` | 1048576 | Largest answer stored, in bytes |
+| `cache_headers` | true | Send `X-AI-Cache-Status`, `X-AI-Cache-Age` and `X-AI-Cache-Similarity` |
+| `bypass_on` | | `[{"header": "...", "equals": "..."}]`: requests that skip the cache |
+| `fail_mode` | `skip` | On a route without `ai-proxy`: `skip`, `warn` or `error` (500) |
+| `semantic.similarity_threshold` | 0.95 | Lowest cosine similarity of a hit, 0 to 1 |
+| `semantic.top_k` | 1 | Neighbours searched |
+| `semantic.ttl` | 86400 | Seconds a semantic entry is kept |
+| `semantic.match.message_countback` | 1 | Last messages compared by meaning |
+| `semantic.match.ignore_system_prompts`, `ignore_assistant_prompts`, `ignore_tool_prompts` | true | Roles left out of the comparison (they go into the partition) |
+| `semantic.embedding.openai` | | `model` and `api_key` required; `endpoint`, `dimensions`, `timeout` (5000), `ssl_verify` |
+| `semantic.embedding.azure_openai` | | `endpoint` and `api_key` required; `dimensions`, `timeout`, `ssl_verify` |
+| `semantic.vector_search.redis.index` | `ai-cache` | Prefix of the vector indexes |
+
+## ai-rag
+
+See [Retrieval (RAG)](/ai-gateway/rag/) for how it works.
+
+| Field | Meaning |
+| --- | --- |
+| `embeddings_provider.azure_openai.endpoint`, `api_key` | Azure OpenAI embeddings deployment, full URL with `api-version` |
+| `vector_search_provider.azure_ai_search.endpoint`, `api_key` | Azure AI Search `docs/search` URL with `api-version` |
+| `ssl_verify` | Check the services' certificates (default true) |
+
+The client sends `ai_rag.embeddings` (with `input`) and `ai_rag.vector_search` (with
+`fields`). Without them the answer is **400**; service errors are relayed.
 
 ## Variables and metrics
 

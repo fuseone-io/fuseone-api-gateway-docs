@@ -1,0 +1,90 @@
+---
+title: Retrieval (RAG)
+description: How ai-rag adds documents from Azure AI Search to a prompt before the model answers, what the client sends, what the model gets, and when to do retrieval in the gateway or in the application.
+---
+
+Retrieval-augmented generation (RAG) answers questions from your own documents. It looks
+up the passages relevant to a question and gives them to the model along with the
+question. The model then answers from them instead of from memory.
+
+`ai-rag` does the lookup in the gateway, with Azure OpenAI for the embeddings and Azure AI
+Search for the vector search.
+
+## How it works
+
+The client adds an `ai_rag` object to a normal chat request:
+
+```json
+{
+  "model": "gpt-4.1",
+  "messages": [{ "role": "user", "content": "Does plan B cover dental care?" }],
+  "ai_rag": {
+    "embeddings": { "input": "Does plan B cover dental care?" },
+    "vector_search": { "fields": "contentVector" }
+  }
+}
+```
+
+1. `ai_rag.embeddings` is sent as-is to Azure OpenAI's embeddings endpoint. `input` is
+   required, and other fields such as `dimensions` go along with it.
+2. The vector it returns is sent to Azure AI Search as a vector query over
+   `ai_rag.vector_search.fields`, the index's vector field.
+3. Search's answer, the JSON with the documents found, is added to the conversation as a
+   **user message** after the client's messages.
+4. `ai_rag` is removed, and the request continues to the model.
+
+Configure the services on the route:
+
+```json
+"ai-rag": {
+  "embeddings_provider": {
+    "azure_openai": {
+      "endpoint": "https://my-oai.openai.azure.com/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-02-01",
+      "api_key": "$secret://vault/1/azure/openai"
+    }
+  },
+  "vector_search_provider": {
+    "azure_ai_search": {
+      "endpoint": "https://my-search.search.windows.net/indexes/handbook/docs/search?api-version=2024-07-01",
+      "api_key": "$secret://vault/1/azure/search"
+    }
+  }
+},
+"ai-proxy": { "provider": "openai", "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } } }
+```
+
+The gateway sends only the vector query, so how many documents come back and which of
+their fields are returned follow the index: Search's defaults, and the fields marked as
+retrievable. The gateway adds Search's whole answer to the prompt, so keep only the
+fields the model should read retrievable, and leave the vectors out.
+
+## Errors
+
+| Situation | Answer |
+| --- | --- |
+| No `ai_rag` in the body | **400** |
+| `ai_rag` without `embeddings.input` or `vector_search.fields` | **400** |
+| Azure OpenAI or Azure AI Search answers with an error | That status and body, unchanged |
+| A service cannot be reached | **500** with the error |
+
+## In the gateway or in the application?
+
+| Retrieval in the gateway (`ai-rag`) | Retrieval in the application |
+| --- | --- |
+| One setup for every client, keys only in the gateway | Each application holds the search keys |
+| Clients send one extra field | Any retrieval logic: re-ranking, several indexes, filters per user |
+| Azure AI Search and Azure OpenAI only | Any vector database |
+
+Use `ai-rag` when many simple clients ask questions about the same knowledge base. Keep
+retrieval in the application when it needs per-user permissions on documents, or several
+sources.
+
+## With other plugins
+
+- `ai-prompt-template`, `ai-prompt-decorator` and `ai-prompt-guard` run before `ai-rag`.
+  They see the client's request, without the documents.
+- The guardrails that check prompts with a service (Lakera Guard, Comprehend, Aliyun)
+  run after it. They check the documents too.
+- `ai-cache` runs after it, so the same question with the same documents is a cache hit.
+  The retrieval calls are still made on a hit.
+- The added documents count as prompt tokens in `ai-rate-limiting` budgets.
