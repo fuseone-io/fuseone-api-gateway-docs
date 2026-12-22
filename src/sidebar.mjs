@@ -66,6 +66,7 @@ export const sidebar = [
       { label: "Health checks and retries", slug: "fuseone-gw/health-checks" },
       { label: "Response cache", slug: "fuseone-gw/response-cache" },
       { label: "gRPC", slug: "fuseone-gw/grpc" },
+      { label: "gRPC-Web", slug: "fuseone-gw/grpc-web" },
       { label: "gRPC transcoding", slug: "fuseone-gw/grpc-transcode" },
       { label: "Plugin support", slug: "fuseone-gw/plugins" },
       { label: "Differences from APISIX", slug: "fuseone-gw/differences" },

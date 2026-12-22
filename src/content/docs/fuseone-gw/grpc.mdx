@@ -145,12 +145,11 @@ no default read timeout yet, so a quiet stream stays open until one side ends it
 keepalive messages either way.
 </Aside>
 
-To call unary methods from plain HTTP and JSON clients, see
-[gRPC transcoding](/fuseone-gw/grpc-transcode/).
+Browsers call gRPC services through [gRPC-Web](/fuseone-gw/grpc-web/). To call unary
+methods from plain HTTP and JSON clients, see [gRPC transcoding](/fuseone-gw/grpc-transcode/).
 
 ## What is not supported yet
 
-- **grpc-web**: browsers calling gRPC services.
 - **gRPC mirrors** in `proxy-mirror`: a route that mirrors to a gRPC host answers 503.
 
 ## Differences from APISIX
