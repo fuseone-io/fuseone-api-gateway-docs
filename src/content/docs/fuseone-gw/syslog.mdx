@@ -1,0 +1,235 @@
+---
+title: Syslog logging
+description: Send a log line per request, or per TCP connection and UDP session, to a syslog server (rsyslog, syslog-ng, a SIEM) with fuseone-gw's syslog plugin; the RFC 5424 line it writes, the buffer that holds lines until flush_limit, TCP, UDP and TLS, how it compares with nginx, APISIX, Kong, HAProxy and Envoy, and how to use it on HTTP and stream routes.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+**Syslog** is the oldest common way to ship logs on Unix: a program writes a line with a
+priority, a time, a host and a message to a syslog server, over UDP or TCP. Nearly every
+log pipeline can receive it: rsyslog and syslog-ng on a Linux host, Graylog, Splunk,
+QRadar, Wazuh and most other SIEMs, Fluent Bit and Vector.
+
+The `syslog` plugin sends one line per request on an HTTP route, or one line per
+connection on a [stream route](/fuseone-gw/stream-proxy/). Use it when the place that
+keeps your logs already speaks syslog and nothing else. When you can choose, a logger
+that sends JSON in batches over HTTP (`http-logger`), or a dedicated backend
+(`elasticsearch-logger`, `kafka-logger`, `clickhouse-logger`), is simpler to operate.
+
+## The line
+
+Each entry becomes one [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424) line:
+
+```text
+<46>1 2026-12-22T20:40:18.625Z api.example.com apisix 1 - - {"route_id":"orders",...}
+```
+
+| Part | Value |
+|---|---|
+| `<46>` | The priority: facility `syslog` (5) × 8 + severity `info` (6). Always this value. |
+| `1` | The RFC 5424 version. |
+| time | When the request or connection was logged, in UTC with milliseconds. |
+| host | The request's `Host`, in lowercase and without its port, as nginx's `$host`. A stream connection has none: `-`. |
+| `apisix` | The APP-NAME. It stays `apisix`, so that the filters and queries written for APISIX keep matching. |
+| `1` | The PROCID: the gateway's process id. |
+| `- -` | No MSGID and no structured data. |
+| message | The entry as JSON, followed by a newline. |
+
+On HTTP routes the entry is the same as the other loggers': the full entry (request,
+response, upstream, latencies, consumer...) or the fields of `log_format`, with
+`log_format_extra`, `include_req_body`, `include_resp_body` and `match` as on
+`http-logger`. On stream routes it is the `log_format` only (see
+[below](#on-stream-routes)).
+
+## The buffer: why lines do not arrive
+
+This is the part that surprises people. The plugin keeps the lines in a **buffer** and
+sends it only when it would reach `flush_limit` bytes, **4096 by default**. A route that
+logs a few short lines sends nothing until about 4 KB of them have gathered, and with
+little traffic that can take minutes. There is no timer that sends a buffer that is
+not full.
+
+```text
+request ─▶ batch processor ─▶ socket logger buffer ─▶ syslog server
+           (batch_max_size,    (sends when the buffer
+            inactive_timeout)   reaches flush_limit)
+```
+
+Two stages hold the lines:
+
+1. **The batch processor**, shared by all loggers. It gathers the lines of a route and
+   hands them over when it holds `batch_max_size` of them (1000 by default), or when
+   nothing came for `inactive_timeout` seconds (5), or after `buffer_duration` (60).
+2. **The socket logger**, from lua-resty-logger-socket. It adds each batch to its
+   buffer. When the buffer would reach `flush_limit`, it sends the buffer whole. When it
+   would pass `drop_limit` (1 MiB by default), the batch is dropped and the buffer is sent.
+
+To send each request as it comes, set both stages to one:
+
+```json
+{
+  "syslog": {
+    "host": "logs.internal",
+    "port": 514,
+    "flush_limit": 1,
+    "batch_max_size": 1
+  }
+}
+```
+
+With `flush_limit: 1`, every batch fills the buffer, so every batch is sent at once. With
+`batch_max_size: 1`, every request is its own batch.
+
+<Aside type="caution" title="Lines still in the buffer are lost on shutdown">
+A buffer that has not reached `flush_limit` when the gateway stops is lost. With the
+default 4096 and little traffic, that can be many minutes of logs. Lower `flush_limit`
+when every line matters.
+</Aside>
+
+## TCP, UDP and TLS
+
+| `sock_type` | How lines travel |
+|---|---|
+| `tcp` (default) | One connection, opened at the first send and kept open for the next ones. A connection that fails is replaced. |
+| `udp` | One datagram per send: the whole buffer. Keep `flush_limit` well under 65 507 bytes, the largest datagram. A datagram larger than the network's packets (about 1 400 bytes) travels in fragments, and is lost when one fragment is. |
+
+A send that fails is tried four times, 100 ms apart, with a new connection each time. A
+buffer that could not be sent is dropped, and the gateway logs the error.
+
+`tls: true` sends the lines over TLS (RFC 5425 transport). The gateway checks the server's
+certificate against `host` and the system's certificate authorities. Use it when logs cross
+a network you do not trust: syslog lines carry client addresses, paths and, with
+`include_req_body`, request bodies.
+
+## Fields
+
+| Field | Default | Meaning |
+|---|---|---|
+| `host` | (required) | The syslog server's name or address. |
+| `port` | (required) | Its port: usually 514 for UDP and TCP, 6514 for TLS. |
+| `sock_type` | `tcp` | `tcp` or `udp`. |
+| `tls` | `false` | TLS to the server, certificate verified. |
+| `flush_limit` | 4096 | Bytes the buffer holds before it is sent. At least 1. |
+| `drop_limit` | 1048576 | Bytes past which a batch is dropped. Must be larger than `flush_limit`, or nothing is ever sent. |
+| `timeout` | 3000 | Milliseconds to connect and to send. |
+| `pool_size` | 5 | Accepted for APISIX's configurations; the gateway keeps one connection. |
+| `log_format` | | The entry's fields: `{"client": "$remote_addr", "status": "$status"}`. Values starting with `$` are variables; objects nest. |
+| `batch_max_size`, `inactive_timeout`, `buffer_duration`, `max_retry_count`, `retry_delay`, `name` | | The batch processor, as on the other loggers. |
+
+On HTTP routes, `log_format_extra`, `include_req_body`, `include_req_body_expr`,
+`include_resp_body`, `include_resp_body_expr`, `max_req_body_bytes`,
+`max_resp_body_bytes` and `match` work as on `http-logger`.
+
+## On HTTP routes
+
+```json
+{
+  "uri": "/orders/*",
+  "upstream_id": "orders",
+  "plugins": {
+    "syslog": {
+      "host": "10.0.0.50",
+      "port": 514,
+      "sock_type": "udp",
+      "flush_limit": 1,
+      "batch_max_size": 1,
+      "log_format": {
+        "client": "$remote_addr",
+        "method": "$request_method",
+        "uri": "$uri",
+        "status": "$status",
+        "upstream": "$upstream_addr",
+        "time": "$request_time"
+      }
+    }
+  }
+}
+```
+
+Without `log_format`, the line carries the full entry, the same as `http-logger`'s.
+
+## On stream routes
+
+On a stream route, the plugin logs each TCP connection, and each UDP session, when it ends.
+A connection has no default entry, so **only routes with a `log_format` log anything**:
+
+```json
+{
+  "server_port": 5432,
+  "upstream_id": "postgres",
+  "plugins": {
+    "syslog": {
+      "host": "10.0.0.50",
+      "port": 514,
+      "sock_type": "udp",
+      "flush_limit": 1,
+      "batch_max_size": 1,
+      "log_format": {
+        "client": "$remote_addr",
+        "status": "$status",
+        "upstream": "$upstream_addr",
+        "sent": "$bytes_sent",
+        "received": "$bytes_received",
+        "duration": "$session_time"
+      }
+    }
+  }
+}
+```
+
+The variables are nginx's stream variables, and their values are all text, as nginx
+gives them:
+
+| Variable | Value |
+|---|---|
+| `status` | `200` for a connection proxied, `502` when no node could be reached, `001` for a connection a plugin refused (APISIX closes those with `ngx.exit(1)`, which nginx logs as status 1). |
+| `bytes_sent`, `bytes_received` | Bytes sent to the client, and received from it. |
+| `upstream_bytes_sent`, `upstream_bytes_received` | The same toward the node. Absent when no node was reached. |
+| `upstream_addr` | The node's address, or the addresses tried, separated by `, `. |
+| `upstream_connect_time` | Seconds to connect to the node (`0.001`). |
+| `session_time` | Seconds the connection lasted (`12.304`). |
+| `protocol` | `TCP` or `UDP`. |
+| `remote_addr`, `remote_port`, `server_addr`, `server_port` | The client's and the gateway's address and port. |
+| `msec`, `time_iso8601`, `time_local` | When the connection ended. |
+| `route_id`, `service_id`, `mqtt_client_id` | The route, its service, and the client id that `mqtt-proxy` read. |
+
+HTTP variables (`uri`, `host`, `http_*`...) have no value on a stream route: the field is
+left out of the entry.
+
+<Aside type="note" title="UDP sessions are logged when they end">
+A UDP session ends after the idle timeout: by default 10 minutes after its last datagram.
+Its line arrives then, with the bytes of the whole session. Lower `timeout.read` on the
+upstream for sooner lines.
+</Aside>
+
+## How it compares
+
+| | Syslog from the gateway | Transport | Buffering |
+|---|---|---|---|
+| **fuseone-gw** | `syslog` plugin per route, HTTP and stream | UDP, TCP (kept open), TLS | batch processor, then a buffer sent at `flush_limit` |
+| **APISIX** | the same plugin | UDP, TCP; its `tls` is ignored (see below) | the same, but one buffer per nginx worker |
+| **nginx** | `access_log syslog:server=...` per server or location | UDP only | none: a datagram per line |
+| **Kong** | `syslog` plugin | the local syslog daemon only; forwarding is that daemon's job | none |
+| **HAProxy** | `log` directive, per frontend | UDP, TCP, a local socket | a ring buffer for TCP |
+| **Envoy** | access log sinks: file, gRPC, OpenTelemetry, Fluentd | no syslog sink; a collector translates | per sink |
+
+## Differences from APISIX
+
+- **One buffer, not one per worker.** APISIX's nginx workers each keep their own
+  buffer, so with several workers a line waits until its worker's buffer reaches
+  `flush_limit`. fuseone-gw keeps one buffer per route configuration: lines are sent
+  sooner, and in the order they were logged.
+- **TLS.** APISIX hands `tls` to lua-resty-logger-socket, which reads a field named
+  `ssl`: APISIX always sends in the clear, whatever `tls` says. fuseone-gw sends over TLS
+  when `tls` is true, and checks the certificate. A server that expects plain syslog on a
+  route with `tls: true` worked with APISIX and fails with fuseone-gw: remove `tls`, or
+  give the server a TLS port.
+- **Errors.** APISIX drops a buffer it could not send without a word. fuseone-gw logs the
+  error.
+- **Plugin metadata.** A `log_format` set in the plugin's metadata, for every route, is not
+  used yet: set it on the route.
+
+The conformance bench sends the same requests and connections through APISIX and
+fuseone-gw, to a syslog server that records each line, and compares them: a custom format
+over UDP, the full entry over TCP on one kept connection, two short lines held in the buffer,
+a stream connection proxied and one refused.
