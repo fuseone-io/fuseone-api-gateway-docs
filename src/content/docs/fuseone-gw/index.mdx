@@ -21,6 +21,7 @@ plane, without etcd.
   configs, global rules and plugin metadata.
 - The APISIX plugins FuseOne uses, and every [FuseOne plugin](/plugins/). See
   [Plugin support](/fuseone-gw/plugins/).
+- Upstream [health checks and retries](/fuseone-gw/health-checks/), active and passive.
 - TLS with SNI certificates and post-quantum key exchange. See
   [TLS and post-quantum](/fuseone-gw/tls/).
 - The [AI gateway](/ai-gateway/): LLM providers with fallback, token budgets and prompt
@@ -31,7 +32,7 @@ plane, without etcd.
 - The same plugin execution order as APISIX 3.21.
 
 A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **690 of 690 cases behave identically**. Where fuseone-gw differs on
+headers and bodies: **705 of 705 cases behave identically**. Where fuseone-gw differs on
 purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
 
 ## What is missing

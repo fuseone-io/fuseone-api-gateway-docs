@@ -1,0 +1,202 @@
+---
+title: Health checks and retries
+description: How fuseone-gw finds failing upstream nodes and LLM providers, stops sending them traffic, and retries a failed request on another node.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+An upstream with several nodes spreads traffic across all of them. If one node fails,
+for example because a process crashed, a disk is full or a deploy went wrong, the
+gateway keeps sending it a share of the requests until something tells it to stop.
+Health checks are that something. Retries cover the requests that reach a broken node
+before the health check notices it.
+
+fuseone-gw implements APISIX's health checks: the same fields, the same defaults and the
+same counting rules. The conformance bench runs the same failure scenarios against
+both gateways and gets the same answers.
+
+## The three mechanisms
+
+| Mechanism | What it does | When it helps |
+| --- | --- | --- |
+| **Active checks** | The gateway calls each node on its own, at a fixed interval, for example `GET /health` every 5 seconds | Finds a dead node before any client hits it, and notices when it comes back |
+| **Passive checks** | The gateway counts the statuses that real clients got from each node | Finds a node that answers its health path but fails real traffic. Costs nothing |
+| **Retries** | A request whose connection to a node fails goes to another node | The client never sees the failure while the checks are still counting |
+
+Passive checks only mark a node down. They never bring it back, because a node that
+gets no traffic produces no statuses. That is why the schema requires `active` whenever
+`passive` is set: the active check is what restores the node.
+
+## A complete example
+
+```json
+{
+  "id": "orders",
+  "type": "roundrobin",
+  "nodes": { "10.0.1.11:8080": 1, "10.0.1.12:8080": 1, "10.0.1.13:8080": 1 },
+  "retries": 2,
+  "retry_timeout": 5,
+  "checks": {
+    "active": {
+      "type": "http",
+      "http_path": "/health",
+      "timeout": 2,
+      "healthy":   { "interval": 5, "successes": 2 },
+      "unhealthy": { "interval": 2, "http_failures": 3, "tcp_failures": 2, "timeouts": 3 }
+    },
+    "passive": {
+      "healthy":   { "successes": 5 },
+      "unhealthy": { "http_statuses": [500, 502, 503], "http_failures": 5, "tcp_failures": 2 }
+    }
+  }
+}
+```
+
+With this configuration:
+
+1. Every 5 seconds, the gateway sends `GET /health` to each healthy node. Every 2 seconds
+   it probes the unhealthy nodes, so a node that recovers is found quickly.
+2. Three probes in a row that answer 500, 502, 503 or 504 mark a node **unhealthy**.
+   So do two refused connections or three timeouts.
+3. Five 500, 502 or 503 answers to clients also mark it unhealthy, without waiting for
+   the next probe.
+4. An unhealthy node gets no traffic. Two successful probes make it **healthy** again.
+5. If the connection to a node fails during a request, the request goes to a node not
+   tried yet, up to 2 more nodes and within 5 seconds.
+
+## Active checks
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `type` | `http` | `http`, `https` or `tcp`. A `tcp` probe only opens a connection |
+| `http_path` | `/` | Path of the probe request |
+| `host` | the node | `Host` header of the probe. When the upstream rewrites the host (`pass_host: rewrite`), the `upstream_host` is used. When the node is a domain name, the domain is used |
+| `port` | the node's port | Probe a different port, for example a separate management port |
+| `req_headers` | none | Extra headers, as a list of `"Name: value"` strings |
+| `timeout` | `1` | Seconds before a probe counts as a timeout |
+| `concurrency` | `10` | Probes sent at the same time |
+| `https_verify_certificate` | `true` | Verify the node's certificate on `https` probes |
+| `healthy.interval` | none | Seconds between probes of a healthy node |
+| `healthy.http_statuses` | `[200, 302]` | Statuses that count as a success |
+| `healthy.successes` | `2` | Successes in a row that mark the node healthy |
+| `unhealthy.interval` | none | Seconds between probes of an unhealthy node |
+| `unhealthy.http_statuses` | `[429, 404, 500, 501, 502, 503, 504, 505]` | Statuses that count as an HTTP failure |
+| `unhealthy.http_failures` | `5` | HTTP failures that mark the node unhealthy |
+| `unhealthy.tcp_failures` | `2` | Refused or reset connections (and failed TLS handshakes) |
+| `unhealthy.timeouts` | `3` | Probes that timed out |
+
+<Aside type="caution" title="Set both intervals">
+When `healthy` or `unhealthy` is left out entirely, its interval is 0, and those nodes
+are **never probed**. Leave out `unhealthy` and a node that goes down is never probed
+again, so it never comes back. This is APISIX's behaviour, kept for compatibility.
+Setting either object, even as `{}`, gives an interval of 1 second.
+</Aside>
+
+A probe answer that is not HTTP at all counts as an HTTP failure.
+
+## Passive checks
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `healthy.http_statuses` | 200–208, 226, 300–308 | Client statuses that count as a success |
+| `healthy.successes` | `5` | Successes that mark the node healthy |
+| `unhealthy.http_statuses` | `[429, 500, 503]` | Client statuses that count as a failure |
+| `unhealthy.http_failures` | `5` | Failures that mark the node unhealthy |
+| `unhealthy.tcp_failures` | `2` | Failed connections |
+| `unhealthy.timeouts` | `7` | Timeouts |
+
+A counter set to `0` turns that rule off. The status counted is the one the client got,
+after every plugin ran.
+
+## How a node changes state
+
+Each node has one of four states. Only the first two receive traffic:
+
+| State | Gets traffic | Reached when |
+| --- | --- | --- |
+| healthy | yes | the success counter reaches its limit |
+| mostly healthy | yes | a healthy node fails once: a warning, not yet a verdict |
+| mostly unhealthy | no | an unhealthy node succeeds once |
+| unhealthy | no | any failure counter reaches its limit |
+
+A success resets the failure counters, and a failure resets the success counter. Limits
+count events in a row, not totals over time.
+
+**When every node is unhealthy, all of them are used again.** Sending traffic to nodes
+that may be down is better than answering 502 to everyone when the health check itself
+is wrong, for example a wrong `http_path` or a firewall in front of the probe. Watch
+for that: a check that marks every node unhealthy looks the same as no check at all.
+
+Each change of state is logged as a warning:
+
+```
+health check: 10.0.1.12:8080 is now Unhealthy
+```
+
+## Retries
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `retries` | number of nodes − 1 | How many more nodes a request may try |
+| `retry_timeout` | none | Seconds, counted from the first try, after which no retry is made: the request ends with 502 |
+
+A retry happens when the connection to a node fails: refused, timed out or a failed TLS
+handshake. The next node is picked by the same balancer, skipping nodes already tried
+and unhealthy ones. Each failure is also counted against the node, so retries feed the
+health check even without `checks.passive`.
+
+`retries: 0` turns retries off. With one node, a retry goes to the same node again.
+
+<Aside type="note" title="Why only connection failures">
+When a connection fails, the node never got the request, so sending it to another node
+is always safe. A node that accepted the request and then failed may already have run it:
+retrying a `POST` that created an order would create it twice. nginx, under APISIX, also
+retries read errors and timeouts of idempotent requests; fuseone-gw does not yet.
+</Aside>
+
+## LLM providers
+
+`ai-proxy-multi` instances take the same `checks`. The probe goes to the provider's host,
+with the instance's auth headers and query parameters, so it can call an authenticated
+endpoint:
+
+```json
+{
+  "name": "local-llama",
+  "provider": "openai-compatible",
+  "auth": { "header": { "Authorization": "Bearer local" } },
+  "override": { "endpoint": "http://vllm.internal:8000/v1/chat/completions" },
+  "checks": {
+    "active": {
+      "http_path": "/v1/models",
+      "healthy": { "interval": 10 },
+      "unhealthy": { "interval": 3 }
+    }
+  }
+}
+```
+
+An unhealthy instance is skipped, so its requests go to the next instance by priority
+and weight, without waiting for a failure and a fallback. When every instance is
+unhealthy, all of them are tried. Passive checks have no effect on instances: the
+`fallback_strategy` already handles failed answers.
+
+Health checks are most useful on providers you run yourself (vLLM, Ollama, TGI). Cloud
+providers rarely go fully down, and probing them often may count against your quota.
+
+## In the console
+
+In the API flow editor, the upstream panel has an **Active Health Check** and a
+**Passive Health Check** switch, with the path, intervals and thresholds. The passive
+switch stays disabled until the active check is on. **Retries** and **Retry Timeout**
+are in the same panel.
+
+## Differences from APISIX
+
+- Checkers start when the configuration loads. APISIX starts one in each nginx worker at
+  that worker's first request. Here, one checker runs for each upstream; there is no
+  separate count for each worker.
+- A node given as a domain name is resolved at each probe. APISIX turns it into one node
+  per address.
+- Changing `checks` starts the counts again from scratch.
+- No control API (`/v1/healthcheck`); changes of state are in the logs.
