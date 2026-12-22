@@ -44,7 +44,10 @@ differences it keeps on purpose, and the features it does not support yet.
   connection (nginx keeps it until the mirror answers). Bodies over 1 MiB are not
   copied, and at most 1024 copies are in flight. The copy carries the headers sent
   upstream, `X-Forwarded-*` included. HTTPS mirrors verify the certificate (nginx's
-  `proxy_ssl_verify` is off). gRPC mirrors are not supported (route answers 503).
+  `proxy_ssl_verify` is off). Copies carry `Accept: */*` when the request had no
+  Accept header (the HTTP client's default). On gRPC routes, copies go to `grpc://` and
+  `grpcs://` hosts over HTTP/2, as APISIX's: same path and query, the request's
+  headers, the mirror's address as `:authority`.
 - grpc-transcode: each route's `pb_option` applies over the defaults alone (APISIX's
   leak into other routes through shared protobuf state); map fields are mapped on their
   own (APISIX's can receive the entries of the field mapped before them); a request that
