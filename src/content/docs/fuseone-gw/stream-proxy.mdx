@@ -56,7 +56,7 @@ by connection, not by query.
 
 | | Ports for TCP proxying | Change of ports | Matching |
 |---|---|---|---|
-| **fuseone-gw** | opened while a stream route names them, within a range the operator allows | none: the next configuration revision opens or closes them | port, gateway address, client address |
+| **fuseone-gw** | opened while a stream route names them, within a range the operator allows | none: the next configuration revision opens or closes them | port, gateway address, client address, SNI |
 | **APISIX** | the `stream_proxy.tcp` list in `config.yaml` | edit `config.yaml`, then reload or restart APISIX | port, gateway address, client address, SNI |
 | **nginx** (`stream`) | `listen` directives | edit the configuration and reload | one `server` per port |
 | **HAProxy** (`mode tcp`) | `bind` lines | edit the configuration and reload | per frontend; ACLs on the client and on the TLS SNI |
@@ -85,6 +85,8 @@ fuseone-gw --control-plane https://cp:7443 ... \
 | `--stream-ports` | `FUSEONE_GW_STREAM_PORTS` | Ports stream routes may open: ranges and single ports, comma separated. |
 | `--stream-bind` | `FUSEONE_GW_STREAM_BIND` | Address those ports are opened on. Default `0.0.0.0`. |
 | `--stream-listen` | `FUSEONE_GW_STREAM_LISTEN` | Listeners always open (`0.0.0.0:9000,...`). They also take the stream routes that name no port. |
+| `--stream-tls-ports` | `FUSEONE_GW_STREAM_TLS_PORTS` | Ports that terminate TLS (see [TLS on stream ports](#tls-on-stream-ports)). |
+| `--stream-passthrough-ports` | `FUSEONE_GW_STREAM_PASSTHROUGH_PORTS` | Ports that route TLS by server name and pass it through encrypted. |
 
 Then:
 
@@ -152,13 +154,15 @@ Then `psql -h gateway -p 9100` reaches one of the two databases.
 | `remote_addr` | The client's address, an IP or a CIDR. |
 | `upstream` / `upstream_id` / `service_id` | Where the connection goes. A service gives its upstream and its plugins. |
 | `plugins` | `ip-restriction` and `limit-conn`. |
-| `sni`, `tls_passthrough` | Routes for TLS connections by server name: not supported yet (see below). |
+| `sni` / `snis` | Server names the route takes, on TLS ports: exact (`db.example.com`) or wildcard (`*.example.com`, `*`). |
+| `tls_passthrough` | On a port that both terminates and passes TLS through, the connection goes on still encrypted. |
 | `protocol` | xRPC (Redis, Dubbo): not supported. |
 
 ## How a connection is handled
 
 1. **Matching.** The routes are tried in configuration order. The first whose
-   `server_port`, `server_addr` and `remote_addr` the connection meets takes it. A
+   `server_port`, `server_addr` and `remote_addr` the connection meets takes it. On TLS
+   ports, routes with a server name are tried before the others (see below). A
    connection that no route takes is closed.
 2. **Plugins.** The route's plugins (the service's, overridden by the route's) run once.
    A refusal closes the connection.
@@ -204,6 +208,71 @@ timed out. Node host names are resolved, and the answer is cached for `--dns-ttl
 A route with any other plugin is refused (its connections are closed), and the gateway logs
 a warning: it does not run a route without the plugins it was configured with.
 
+## TLS on stream ports
+
+Many TCP services speak TLS: PostgreSQL and MySQL with SSL, Redis with TLS, MQTT over TLS
+(8883), SMTPS, LDAPS. The gateway can handle TLS on a stream port in two ways, chosen per
+port by the operator, as APISIX's `stream_proxy` listeners (`tls`, `tls_passthrough`).
+
+```text
+terminate:   client ══TLS══▶ fuseone-gw ──TCP (or TLS again)──▶ node
+                              certificate for the SNI, from the console
+
+passthrough: client ══════════TLS (untouched)═════════════════▶ node
+                     fuseone-gw reads the SNI in the ClientHello
+```
+
+| | Terminate (`--stream-tls-ports`) | Pass through (`--stream-passthrough-ports`) |
+|---|---|---|
+| Certificate | the gateway's, from the console's certificates, by SNI | the node's |
+| The gateway sees | the decrypted bytes | encrypted bytes, and the server name |
+| To the node | plain TCP, or TLS again with `scheme: tls` | the client's TLS, untouched |
+| Client certificates | not yet | end to end, checked by the node |
+| Use it to | give TLS to a service without it, centralize certificates | route TLS services by name without holding their keys |
+
+A port in **both** lists does each, by route: a route with `tls_passthrough: true` gets the
+encrypted bytes, the others are terminated. One public port (443, 8883) can so serve
+services whose certificates the gateway holds and others that keep their own.
+
+```bash
+fuseone-gw ... --stream-ports 9100-9199 \
+  --stream-tls-ports 9443 --stream-passthrough-ports 9444,9443
+```
+
+```json
+{"server_port": 9443, "sni": "db.example.com", "upstream": {"nodes": {"pg:5432": 1}}}
+{"server_port": 9443, "snis": ["mqtt.example.com"], "tls_passthrough": true,
+ "upstream": {"nodes": {"broker:8883": 1}}}
+```
+
+### Routing by server name
+
+On a TLS port the route is chosen by the server name the client asks for (SNI), then by
+address:
+
+1. Routes whose `sni` or `snis` holds the exact name.
+2. Wildcard routes, the longest first. `*.example.com` takes `db.example.com` and
+   `a.b.example.com` (unlike certificates, any depth), and `*` takes every name.
+3. Routes without a server name.
+
+Within each step the routes are tried in configuration order, with their `server_port`,
+`server_addr` and `remote_addr`. A client that sends no server name is routed, and gets a
+certificate, by `--tls-fallback-sni`, as APISIX's `fallback_sni`. A route with a server
+name on a plain port never matches, and the gateway warns of it.
+
+When terminating, an unknown server name without a certificate fails the handshake. A
+client that does not speak TLS on a TLS port is closed. On a passthrough port, a client
+that does not speak TLS goes to the routes without a server name, its bytes untouched. The
+gateway waits up to 30 seconds for the ClientHello (nginx's `preread_timeout`) and 60 for a
+handshake.
+
+<Aside type="caution" title="Server-speaks-first protocols">
+A passthrough or TLS port waits for the client to speak first. Protocols where the server
+greets the client before TLS starts (SMTP with STARTTLS, PostgreSQL's SSL request) need a
+plain port, or their TLS-from-the-start variant (SMTPS on 465, PostgreSQL 17's
+`sslnegotiation=direct`).
+</Aside>
+
 ## Monitoring
 
 | Metric | Meaning |
@@ -211,6 +280,10 @@ a warning: it does not run a route without the plugins it was configured with.
 | `fuseone_gw_stream_connections_total{route, result}` | Connections handled. `result`: `proxied`, `idle_timeout`, `refused` (a plugin), `upstream_error` (no node answered), `error` (a route that cannot be served), `no_route` (with an empty `route`). |
 | `fuseone_gw_stream_active_connections` | Connections being proxied now. |
 | `fuseone_gw_stream_route_ports` | Ports open for stream routes, not counting `--stream-listen`. |
+| `fuseone_gw_tls_handshakes_total` | Handshakes, stream ports included, by version and key exchange group. |
+
+A connection closed because TLS failed (no ClientHello in time, a failed handshake) is
+counted with `result="tls_error"`.
 
 The log says when a port opens or closes, why a port is outside the range or cannot be
 opened, and when no node of a route's upstream answers.
@@ -218,9 +291,7 @@ opened, and when no node of a route's upstream answers.
 ## What is not supported yet
 
 - **UDP** (DNS, syslog, QUIC...).
-- **TLS on the gateway's side**: terminating TLS on a stream port with the console's
-  certificates and choosing the route by SNI (`sni`), and routing still-encrypted
-  connections by SNI (`tls_passthrough`). Such routes are left out, with a warning.
+- Client certificates (mTLS) on terminating ports.
 - The stream plugins `traffic-split`, `syslog`, `mqtt-proxy` and `prometheus`.
 - **xRPC** (`protocol`: Redis and Dubbo proxies that read the protocol).
 - The PROXY protocol, to pass the client's address to the node.
@@ -237,6 +308,9 @@ opened, and when no node of a route's upstream answers.
   connections and close them, rather than leaving them to a broader route.
 - **Verified TLS**: upstream certificates are verified unless `tls.verify: false`, as on
   HTTP upstreams. APISIX does not verify by default.
+- **Server names on plain ports.** APISIX takes its `fallback_sni` as the server name of
+  every connection that has none, plain ones included, so a route named after it matches
+  plain connections. fuseone-gw matches routes with a server name on TLS ports only.
 
 The conformance bench runs APISIX with its stream proxy and fuseone-gw side by side, with
 the same stream routes, against a line echo. Both behave the same on:
@@ -247,4 +321,8 @@ the same stream routes, against a line echo. Both behave the same on:
 - `limit-conn`;
 - a retry past a dead node;
 - a service's upstream and plugins;
-- a client that no route takes.
+- a client that no route takes;
+- TLS terminated by server name, an unknown name and none (the fallback), a plain client on
+  a TLS port;
+- TLS passed through to a TLS node, and a plain client on a passthrough port;
+- a port that does both, by route.

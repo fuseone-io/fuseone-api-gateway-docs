@@ -38,13 +38,12 @@ plane, without etcd.
 - The same plugin execution order as APISIX 3.21.
 
 A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **1370 of 1370 cases behave identically**. Where fuseone-gw differs on
+headers and bodies: **1379 of 1379 cases behave identically**. Where fuseone-gw differs on
 purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
 
 ## What is missing
 
-- Stream proxy: UDP, TLS termination and SNI routing on stream ports, TLS passthrough,
-  and the stream plugins `traffic-split`, `syslog` and `mqtt-proxy`.
+- Stream proxy: UDP, and the stream plugins `traffic-split`, `syslog` and `mqtt-proxy`.
 - Production hardening, a published image and a Helm chart.
 
 ## Try it
