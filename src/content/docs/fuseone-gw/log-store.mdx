@@ -1,0 +1,184 @@
+---
+title: Log store
+description: fuseone-gw's own log engine. Each request and each stream connection is written as Parquet in your bucket (S3, MinIO, RustFS, R2, GCS, Azure Blob or a directory), with no database and no collector. What it is, how it keeps records safe, what the files hold, how it compares with ELK, Loki, ClickHouse and log plugins, and how to turn it on.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+The **log store** is the gateway's own engine for access logs. It writes a record of each
+request, and of each TCP connection or UDP session on a [stream route](/fuseone-gw/stream-proxy/),
+to an object storage bucket that you choose. The records are stored as
+[Parquet](https://parquet.apache.org/) files. Nothing else is needed: no database, no
+collector, no agent, and no separate log service.
+
+<Aside type="note" title="Stage 1 of the engine">
+  This page covers **writing**. Reading comes next. The gateway binary will get a query role,
+  `fuseone-gw logs serve`, which searches the same bucket by time, route, status, consumer,
+  trace id and text, and the console will get a Logs page that uses it. The bucket is the
+  only place the logs live, so reading does not need a database either. Until then, any tool
+  that reads Parquet can query the files ([see below](#reading-the-files-today)).
+</Aside>
+
+## Why a bucket
+
+Access logs are written once, read rarely, and kept for a long time. Object storage is the
+cheapest place to keep data like that. Parquet is a column format: it compresses logs well
+(often 10 to 20 times), and a reader can skip the files, row groups and pages that cannot
+match a query. You pay for storage and nothing else, and you keep the logs in your own
+account, in an open format that many tools can read.
+
+| | Log store | ELK / OpenSearch | Grafana Loki | ClickHouse | Log plugins (`http-logger`, `kafka-logger`...) |
+|---|---|---|---|---|---|
+| What you run | the gateway | a cluster with disks | Loki, plus a bucket | a server or cluster | the plugin, plus whatever receives the logs |
+| Where logs live | your bucket, as Parquet | the cluster's indices | the bucket, as Loki chunks | ClickHouse tables | wherever the receiver puts them |
+| Cost of keeping a year | object storage | disks and nodes | object storage, plus the index | disks | depends on the receiver |
+| Search | by time, route, status, consumer, trace, text (next stage) | full text on every field | by labels, then grep | SQL | depends on the receiver |
+| Open format | yes (Parquet) | no | no | its own | depends |
+| Survives the backend being down | yes: a local log, uploaded later | no: the shipper buffers or drops | the shipper buffers | no | the plugin's batch queue only |
+
+The log store does not replace the [log plugins](/fuseone-gw/plugins/). They send entries
+per route to a system you already run, such as Kafka, Elasticsearch, ClickHouse or a SIEM.
+The log store keeps a record of every request on every route, and you choose it once for
+each gateway. You can use both at the same time.
+
+## Turning it on
+
+```sh
+fuseone-gw --control-plane ... \
+  --log-store s3://my-logs/gateway \
+  --log-store-wal-dir /var/lib/fuseone-gw/wal \
+  --log-store-environment prod
+```
+
+| Flag | Environment variable | Default | |
+|---|---|---|---|
+| `--log-store` | `FUSEONE_GW_LOG_STORE` | | The bucket, as a URL (see below). |
+| `--log-store-wal-dir` | `FUSEONE_GW_LOG_STORE_WAL_DIR` | required | A local directory for the write-ahead log. Keep it on a disk that survives restarts, such as a volume. |
+| `--log-store-environment` | `FUSEONE_GW_LOG_STORE_ENVIRONMENT` | `default` | The environment folder the files go in. |
+| `--log-store-data-plane` | `FUSEONE_GW_LOG_STORE_DATA_PLANE` | host name | This data plane's name, written into each file's metadata. |
+| `--log-store-flush-secs` | `FUSEONE_GW_LOG_STORE_FLUSH_SECS` | `60` | The longest a record waits before it is uploaded. |
+| `--log-store-flush-mb` | `FUSEONE_GW_LOG_STORE_FLUSH_MB` | `64` | The amount of pending data, in MB, that starts an upload before the interval ends. |
+| `--log-store-max-pending-mb` | `FUSEONE_GW_LOG_STORE_MAX_PENDING_MB` | `1024` | The most data that can wait for upload while the bucket cannot be reached. After that, new records are dropped and counted. |
+
+### Buckets
+
+| URL | Storage | Credentials |
+|---|---|---|
+| `s3://bucket/prefix` | Amazon S3 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`, or the instance's or pod's role |
+| `s3://bucket/prefix` with `AWS_ENDPOINT` | S3-compatible storage: MinIO, RustFS, Cloudflare R2, Ceph, Wasabi... | the same variables; add `AWS_ALLOW_HTTP=true` for a plain-HTTP endpoint |
+| `gs://bucket/prefix` | Google Cloud Storage | `GOOGLE_SERVICE_ACCOUNT` (a key file's path), or the workload identity |
+| `az://container/prefix` | Azure Blob Storage | `AZURE_STORAGE_ACCOUNT_NAME` and `AZURE_STORAGE_ACCOUNT_KEY`, or a managed identity |
+| `/var/log/gw` or `file:///var/log/gw` | a local directory (development, or a mounted volume) | none |
+
+For example, with MinIO:
+
+```sh
+export AWS_ACCESS_KEY_ID=gateway AWS_SECRET_ACCESS_KEY=... AWS_REGION=us-east-1
+export AWS_ENDPOINT=http://minio:9000 AWS_ALLOW_HTTP=true
+fuseone-gw ... --log-store s3://logs/gateway --log-store-wal-dir /data/wal
+```
+
+The gateway only writes to the bucket (`PutObject`). Give it a key that can write the
+prefix and nothing more.
+
+## How records are kept
+
+1. The proxy finishes a request and hands its record to a queue. It never waits for the
+   queue, so a slow disk or bucket does not slow down traffic. If the queue is full, the
+   record is dropped and counted.
+2. A thread of its own appends each record to the **write-ahead log**, a set of segment
+   files in `--log-store-wal-dir`. Every record has a checksum. The thread syncs the log to
+   disk once for each group of records, so at most a few hundred milliseconds of records
+   are not yet on disk.
+3. When the flush interval ends, or the flush size is reached, the thread writes one
+   Parquet file per UTC hour of the pending records and uploads it.
+4. Only after **every** file of that flush is uploaded does the log move its checkpoint
+   past those records and delete the segments it no longer needs.
+
+What this means in practice:
+
+- **The bucket is down.** Uploads fail and are retried after 1 s, then 2 s, then 4 s, and so
+  on, up to every 60 s. Records keep going into the log meanwhile, and are uploaded once
+  the bucket comes back. Records are only dropped after `--log-store-max-pending-mb`.
+- **The gateway crashes.** Records that were synced to disk are still in the log. The next
+  start reads them back and uploads them.
+- **A crash between an upload and the checkpoint.** Each file is named after the log's
+  instance id and the position of its first record. The next start rebuilds the same
+  records and uploads them to the **same name**, which replaces the earlier file. A record
+  never appears in two files.
+- **Shutdown** (`SIGTERM`). Pending records are uploaded before the gateway stops.
+
+<Aside type="caution">
+  The write-ahead log directory belongs to a single gateway process. Do not share it between
+  replicas. On Kubernetes, give each pod its own volume, for example with a StatefulSet.
+  An `emptyDir` also works: it keeps records across container restarts, but not when the
+  pod is rescheduled to another node.
+</Aside>
+
+## The files
+
+```text
+{prefix}/logs/{environment}/{yyyy}/{mm}/{dd}/{hh}/{instance}-{segment}-{offset}.parquet
+```
+
+The folders are in UTC. A reader that wants one hour of logs lists that hour's folder and
+nothing else. Each file holds one data plane's records for that hour, from one flush:
+
+- rows sorted by time;
+- zstd compression;
+- statistics on every page, so a reader can skip pages by time, status or latency;
+- bloom filters on `trace_id`, `route_id`, `consumer` and `client_ip`, so a lookup by a
+  value can skip the files and row groups that do not hold it;
+- metadata: `fuseone.signal=access_logs`, `fuseone.schema_version`, `fuseone.environment`,
+  `fuseone.data_plane`, `fuseone.instance` and the range of the log it came from.
+
+| Column | Type | |
+|---|---|---|
+| `timestamp` | timestamp (ns, UTC) | When the request or connection started. |
+| `id` | 16 bytes | A [ULID](https://github.com/ulid/spec): the time in milliseconds, then random bits. |
+| `kind` | string | `http` or `stream`. |
+| `route_id`, `service_id` | string | The route and service that matched. |
+| `consumer` | string | The consumer an auth plugin identified. |
+| `method`, `host`, `uri` | string | The request's method, host, and path with its query, as the client sent them. For a stream connection, `host` is the TLS server name, if there is one. |
+| `status` | uint16 | The response status. For a stream connection it is nginx's: 200, 502 when no node answered, or 1 when a plugin refused it. |
+| `client_ip`, `protocol` | string | The client's address (after `real-ip`), and `HTTP/1.1`, `HTTP/2`, `TCP` or `UDP`. |
+| `upstream_addr`, `upstream_status` | string, uint16 | The node that answered, and its status. |
+| `latency_ms`, `upstream_latency_ms` | double | Time to the end of the response (or of the connection), and time until the upstream's response ended. |
+| `request_bytes`, `response_bytes` | uint64 | Bytes received from the client and bytes sent to it. |
+| `user_agent` | string | |
+| `trace_id`, `span_id` | 16 and 8 bytes | From the [opentelemetry](/fuseone-gw/plugins/) plugin's span, or else from the request's `traceparent` header. |
+
+Request and response bodies are not kept.
+
+## Reading the files today
+
+Until `fuseone-gw logs serve` arrives, any Parquet reader can query the bucket. For example,
+with [DuckDB](https://duckdb.org/):
+
+```sql
+INSTALL httpfs; LOAD httpfs;
+CREATE SECRET (TYPE s3, KEY_ID '...', SECRET '...', REGION 'us-east-1');
+
+SELECT timestamp, route_id, status, latency_ms, uri
+FROM read_parquet('s3://my-logs/gateway/logs/prod/2026/12/22/*/*.parquet')
+WHERE status >= 500
+ORDER BY timestamp DESC
+LIMIT 50;
+```
+
+For MinIO or RustFS, add `ENDPOINT 'minio:9000', URL_STYLE 'path', USE_SSL false` to the
+secret. Trino, Spark, Athena, BigQuery external tables, Polars and pandas also read the
+files directly.
+
+## Metrics
+
+| Metric | |
+|---|---|
+| `fuseone_gw_logstore_records_total{result}` | Records by result: `accepted`; `dropped` (the queue or the pending limit was full); `error` (the write-ahead log failed). |
+| `fuseone_gw_logstore_uploads_total{result}` | Flushes by result: `ok` or `error`. |
+| `fuseone_gw_logstore_upload_bytes_total` | Bytes of Parquet uploaded. |
+| `fuseone_gw_logstore_pending_records` | Records in the log that are waiting for upload. |
+
+An alert on `increase(fuseone_gw_logstore_uploads_total{result="error"}[10m]) > 0`
+catches a bucket that cannot be reached. An alert on
+`fuseone_gw_logstore_records_total{result="dropped"}` catches lost records.
