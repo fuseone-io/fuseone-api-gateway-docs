@@ -130,7 +130,9 @@ the prefix.
    disk, and only then answers the data plane. Once a data plane has an answer, it forgets
    the batch.
 4. When the flush interval ends, or the flush size is reached, the log store writes one
-   Parquet file per UTC hour of the pending records and uploads it.
+   Parquet file per UTC hour of the pending records and uploads it. Uploads run on a
+   thread of their own, one at a time, so batches keep being answered while the bucket
+   is slow or down.
 5. Only after **every** file of that flush is uploaded does the log move its checkpoint
    past those records and delete the segments it no longer needs.
 
@@ -325,10 +327,30 @@ dropped by id.
 | Queries | `logs serve` | replicas: every pod reads the whole bucket |
 | Compaction | `logs serve`, or `logs compact` | replicas: the hour leases spread the work |
 
-A rough guide: 10,000 requests per second is about 36 million records per hour, which is
-1 to 3 GB of Parquet. Two log store pods take that comfortably, and one compactor merges
-it. With more traffic, add pods. The data planes reach them through one Service, and
-each batch goes to whichever pod the Service picks.
+With more traffic, add pods. The data planes reach them through one Service, and each
+batch goes to whichever pod the Service picks.
+
+### Sizing
+
+Rules of thumb from the [bench](#performance):
+
+- **Pods.** One log store core takes 90,000 to 130,000 records a second. Plan for about
+  half of that, and run at least two pods for availability.
+- **Bucket.** A record is about 55 bytes of Parquet, about 4.7 GB a day for every 1,000
+  requests a second.
+- **Write-ahead log.** It has to hold what arrives while the bucket cannot be reached:
+  about 490 bytes a record. `--max-pending-mb` (1 GB per environment by default) and the
+  volume should cover the outage you want to ride out.
+- **`--flush-secs`.** Lower it for fresher logs: a record shows up in queries up to
+  `--flush-secs` after its request. Each pod writes `3600 / flush-secs` files per hour,
+  which the compactor merges later.
+
+| Requests per second | Log store pods (1 core each) | Parquet per day | Write-ahead log per pod for a 10-minute bucket outage |
+|---:|---:|---:|---:|
+| 1,000 | 2 | ~5 GB | ~150 MB (the defaults are enough) |
+| 10,000 | 2 | ~47 GB | ~1.5 GB: `--max-pending-mb 2048`, a 5 GiB volume |
+| 50,000 | 2 to 3 | ~235 GB | ~3.7 GB with 4 pods: `--max-pending-mb 4096`, 10 GiB |
+| 100,000 | 3 to 4 | ~470 GB | ~4.9 GB with 6 pods: `--max-pending-mb 6144`, 15 GiB |
 
 Fewer writers also means fewer small files. Each pod writes one file per hour per flush,
 however many data planes send to it, so the compactor has less to merge than if every data
@@ -363,6 +385,45 @@ and the query token in the console's log engine.
 The pods run as a non-root user with a read-only root file system and no capabilities. On
 OpenShift, set `logstore.podSecurityContext: {}` so the restricted SCC picks the user and
 the `fsGroup`.
+
+## Performance
+
+Measured with the bench in
+[`gateway/bench/logstore`](https://github.com/fuseone-io/fuseone-api-gateway/tree/main/gateway/bench/logstore),
+on a Ryzen 5 3600X with one physical core per service and RustFS as the S3 bucket.
+
+**What it costs a data plane.** With one gateway core saturated, sending its records
+costs 11.5% of its requests per second: from 34,180 to 30,239, with p99 going from 3.8 to
+4.1 ms. That is about 3.8 µs of CPU per request, to build the record, queue it, serialize
+and compress it. Below saturation it shows up as CPU, not as latency.
+
+**What one log store pod takes.** 90,000 to 130,000 records a second on one core, in
+batches of 5,000. Records were in the bucket 3 to 8 seconds after the load ended.
+
+**Queries over a day of 10 million records** (544 MB of Parquet):
+
+| Query, whole day | Time |
+|---|---:|
+| one trace id | 0.2 s (bloom filters skip 215 of 216 row groups) |
+| route and status 5xx, newest 100 | 0.4 s |
+| one consumer, newest 100 | 0.4 s |
+| latency of 60 ms or more, newest 100 | 0.4 s |
+| newest 100, no filter | 0.5 to 0.7 s |
+| rare text in the URI | 10 s (reads every row: about a million a second) |
+
+Searches by field are fast at any range. A text search that matches few records reads
+the whole range, so narrow the time range or add a field filter.
+
+**Failures.** At 5,000 requests a second:
+
+- **Bucket down for 90 seconds.** 355,000 records waited in the write-ahead log, and the
+  data planes kept getting answers.
+- **Log store killed three times with SIGKILL.** The data planes held their batches until
+  it was back.
+- **Two replicas taking records side by side.** Each one read the records the other took.
+
+In all three cases every request was in the bucket, with nothing dropped and nothing
+duplicated.
 
 ## Reading the files with other tools
 
