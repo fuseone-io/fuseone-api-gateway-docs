@@ -513,6 +513,11 @@ own log pipeline, use [`syslog`](#a-log-line-per-connection-syslog).
   HTTP upstreams. APISIX does not verify by default.
 - **`syslog`** keeps one buffer per route configuration (APISIX: one per nginx worker),
   and honors `tls` (APISIX ignores it). See [Syslog logging](/fuseone-gw/syslog/#differences-from-apisix).
+- **Order of routes on the same port.** When two routes take the same connection, the
+  first wins. fuseone-gw goes by route id (the order of the file with `--config`).
+  APISIX goes by the order it loaded the routes in: id order when it starts, with routes
+  created later added at the end, so it can choose differently until it restarts. Give
+  overlapping routes distinct `remote_addr` or `server_addr` to make the choice explicit.
 - **Server names on plain ports.** APISIX takes its `fallback_sni` as the server name of
   every connection that has none, plain ones included, so a route named after it matches
   plain connections. fuseone-gw matches routes with a server name on TLS ports only.
