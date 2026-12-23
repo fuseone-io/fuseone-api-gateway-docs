@@ -1,6 +1,6 @@
 ---
 title: Log store
-description: fuseone-gw's own log engine. Each request and each stream connection is written as Parquet in your bucket (S3, MinIO, RustFS, R2, GCS, Azure Blob or a directory), with no database and no collector. What it is, how it keeps records safe, what the files hold, how it compares with ELK, Loki, ClickHouse and log plugins, and how to turn it on.
+description: fuseone-gw's own log engine. Each request and each stream connection is written as Parquet in your bucket (S3, MinIO, RustFS, R2, GCS, Azure Blob or a directory), then searched and compacted straight from the bucket, with no database and no collector. What it is, how it keeps records safe, what the files hold, how it reads and compacts, how it scales, how it compares with ELK, Loki, ClickHouse and log plugins, and how to run it.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -11,13 +11,13 @@ to an object storage bucket that you choose. The records are stored as
 [Parquet](https://parquet.apache.org/) files. Nothing else is needed: no database, no
 collector, no agent, and no separate log service.
 
-<Aside type="note" title="Stage 1 of the engine">
-  This page covers **writing**. Reading comes next. The gateway binary will get a query role,
-  `fuseone-gw logs serve`, which searches the same bucket by time, route, status, consumer,
-  trace id and text, and the console will get a Logs page that uses it. The bucket is the
-  only place the logs live, so reading does not need a database either. Until then, any tool
-  that reads Parquet can query the files ([see below](#reading-the-files-today)).
-</Aside>
+It has two parts, and both come from the same binary:
+
+- **Writing.** Each data plane writes its own records into the bucket (`--log-store`).
+- **Reading and compacting.** A separate process, `fuseone-gw logs`, searches the same bucket
+  over HTTP and merges small files into large ones. The console's Logs page uses it.
+
+The bucket is the only place the logs live. Neither part needs a database.
 
 ## Why a bucket
 
@@ -32,7 +32,7 @@ account, in an open format that many tools can read.
 | What you run | the gateway | a cluster with disks | Loki, plus a bucket | a server or cluster | the plugin, plus whatever receives the logs |
 | Where logs live | your bucket, as Parquet | the cluster's indices | the bucket, as Loki chunks | ClickHouse tables | wherever the receiver puts them |
 | Cost of keeping a year | object storage | disks and nodes | object storage, plus the index | disks | depends on the receiver |
-| Search | by time, route, status, consumer, trace, text (next stage) | full text on every field | by labels, then grep | SQL | depends on the receiver |
+| Search | by time, route, status, consumer, trace, text | full text on every field | by labels, then grep | SQL | depends on the receiver |
 | Open format | yes (Parquet) | no | no | its own | depends |
 | Survives the backend being down | yes: a local log, uploaded later | no: the shipper buffers or drops | the shipper buffers | no | the plugin's batch queue only |
 
@@ -78,8 +78,9 @@ export AWS_ENDPOINT=http://minio:9000 AWS_ALLOW_HTTP=true
 fuseone-gw ... --log-store s3://logs/gateway --log-store-wal-dir /data/wal
 ```
 
-The gateway only writes to the bucket (`PutObject`). Give it a key that can write the
-prefix and nothing more.
+Data planes only write to the bucket (`PutObject`), so give them a key that can write
+the prefix and nothing more. The `fuseone-gw logs` process also needs to list, read and
+delete under the prefix.
 
 ## How records are kept
 
@@ -150,25 +151,162 @@ nothing else. Each file holds one data plane's records for that hour, from one f
 
 Request and response bodies are not kept.
 
-## Reading the files today
+## Reading: `fuseone-gw logs serve`
 
-Until `fuseone-gw logs serve` arrives, any Parquet reader can query the bucket. For example,
-with [DuckDB](https://duckdb.org/):
+```sh
+fuseone-gw logs serve --store s3://my-logs/gateway --token "$LOGS_TOKEN" --environment prod
+```
+
+The process reads the bucket with the same credentials variables as the data planes. It
+only needs to read, list, write and delete under the prefix. It answers on
+`--listen` (default `0.0.0.0:9095`):
+
+```text
+GET /v1/logs?from=2026-12-22T09:00:00Z&to=2026-12-22T10:00:00Z&route_id=orders&status=5xx&limit=50
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "records": [
+    {"id": "01MAG2RZHFW6XT74AZA4Y4H7W1", "time": "2026-12-22T09:59:58.175Z",
+     "route_id": "orders", "status": 503, "method": "POST", "uri": "/orders",
+     "consumer": "alice", "latency_ms": 31.2, "trace_id": "4bf92f35...", "...": "..."}
+  ],
+  "next_cursor": "1797929998175164672.01MAG2RZHFW6XT74AZA4Y4H7W1",
+  "scanned": {"hours": 1, "files": 3, "row_groups": 3, "row_groups_skipped": 2, "rows": 8192}
+}
+```
+
+| Parameter | |
+|---|---|
+| `environment` | The environment folder. The default is `--environment`. |
+| `from`, `to` | RFC 3339 (`2026-12-22T09:00:00Z`, `...-03:00`), a date (`2026-12-22`), or Unix milliseconds. The default is the last hour. A range can be at most `--max-range-hours` wide (168 by default). |
+| `route_id`, `service_id`, `consumer`, `client_ip`, `trace_id`, `method`, `host`, `kind` | Exact values. |
+| `status` | `503`, `5xx`, or `500-599`. |
+| `min_latency_ms` | Only requests at least this slow. |
+| `q` | Case-insensitive text in the URI, host, user agent, upstream, route, consumer or client address. |
+| `limit` | The page size: 100 by default, at most 1000. |
+| `cursor` | The `next_cursor` of the previous page. The response has no `next_cursor` when there are no more pages. |
+
+Records come newest first. `GET /v1/environments` lists the environments found in the
+bucket, and `GET /healthz` needs no token.
+
+### How a query reads the bucket
+
+1. It lists only the hour folders in the range, starting with the most recent.
+2. In each hour folder, the compactor's manifest says which files to read (see below).
+3. For each file, it fetches the footer (one ranged request). From there it skips every
+   row group whose time or status statistics fall outside the query, and every row group
+   whose bloom filter says the `route_id`, `consumer`, `client_ip` or `trace_id` you asked
+   for is not in it.
+4. It fetches only the row groups that are left, up to 8 files at a time, and filters
+   them row by row.
+
+`scanned` in the response shows what that cost. A query for one trace id over a day reads
+footers and blooms, plus the few row groups that hold the trace.
+
+## Compaction
+
+A data plane uploads a file per hour every flush: with a 60-second flush, that is up to
+60 small files per data plane per hour. The compactor merges them, so a query opens a
+handful of large files instead of hundreds of small ones. It runs inside
+`logs serve` by default (`--no-compact` turns it off), or on its own with
+`fuseone-gw logs compact`.
+
+Every `--compact-interval-secs` (300), for each hour of the last `--compact-lookback-hours`
+(48) that ended at least `--compact-settle-mins` (60) ago, the compactor does this:
+
+1. It takes the hour's **lease**: a `_lease.json` object, written only if absent. When a
+   lease expires, the next compactor takes it over with a conditional update on its ETag.
+   Several compactors share the hours this way, with no database and no coordinator.
+2. It merges the files smaller than `--compact-target-mb` (128) into new `c-*.parquet`
+   files. Every input is already sorted, so the merge reads one batch of each at a time and
+   writes rows in time order, dropping duplicates. It cuts a new output each time one
+   reaches the target size.
+3. It writes the hour's **manifest**, `_compacted.json`, which names the outputs and the
+   files they replace. Queries switch over at that moment: they read the outputs the
+   manifest names, and ignore the files it replaced.
+4. After `--compact-delete-after-mins` (10), when queries that started earlier have
+   finished, it deletes the replaced files. It also deletes outputs that no manifest names,
+   which a compactor left behind when it stopped before writing its manifest.
+
+Late records are merged too. If a data plane was cut off from the bucket and uploads an
+hour's records after it was compacted, the files land next to the outputs and the next
+pass merges them. If a data plane sends a file again after it was compacted, which happens
+after a crash, the new version of that file is read and merged, and records seen twice are
+dropped by id.
+
+## Scaling
+
+| Part | Runs | Scales with |
+|---|---|---|
+| Writing | inside each data plane | the gateway: each data plane writes its own files and coordinates with no one |
+| Queries | `logs serve`, stateless | replicas behind a Service |
+| Compaction | in `logs serve`, or `logs compact` | replicas: the hour leases spread the work |
+
+A rough guide: 10,000 requests per second is about 36 million records per hour, which is
+1 to 3 GB of Parquet. One compactor merges that comfortably. With more data, add replicas:
+the hours and environments are shared out through the leases.
+
+On Kubernetes, for example:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fuseone-gw-logs
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: fuseone-gw-logs}
+  template:
+    metadata:
+      labels: {app: fuseone-gw-logs}
+    spec:
+      containers:
+        - name: logs
+          image: fuseone-gw:latest  # built from gateway/Dockerfile
+          args: ["logs", "serve", "--environment", "prod"]
+          env:
+            - {name: FUSEONE_GW_LOG_STORE, value: "s3://my-logs/gateway"}
+            - {name: FUSEONE_GW_METRICS_LISTEN, value: "0.0.0.0:9091"}
+            - name: FUSEONE_GW_LOGS_TOKEN
+              valueFrom: {secretKeyRef: {name: fuseone-gw-logs, key: token}}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: fuseone-gw-logs, key: access-key}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: fuseone-gw-logs, key: secret-key}}
+            - {name: AWS_REGION, value: us-east-1}
+          ports:
+            - {name: api, containerPort: 9095}
+            - {name: metrics, containerPort: 9091}
+          readinessProbe:
+            httpGet: {path: /healthz, port: api}
+```
+
+## Reading the files with other tools
+
+The files are plain Parquet, so any Parquet reader can query the bucket too. Read the
+compacted outputs and the files that are not yet compacted, but not the files the
+manifest has replaced. While both exist, you would count those records twice. For a
+quick look, [DuckDB](https://duckdb.org/) works well:
 
 ```sql
 INSTALL httpfs; LOAD httpfs;
 CREATE SECRET (TYPE s3, KEY_ID '...', SECRET '...', REGION 'us-east-1');
 
-SELECT timestamp, route_id, status, latency_ms, uri
+SELECT DISTINCT ON (id) timestamp, route_id, status, latency_ms, uri
 FROM read_parquet('s3://my-logs/gateway/logs/prod/2026/12/22/*/*.parquet')
 WHERE status >= 500
 ORDER BY timestamp DESC
 LIMIT 50;
 ```
 
-For MinIO or RustFS, add `ENDPOINT 'minio:9000', URL_STYLE 'path', USE_SSL false` to the
-secret. Trino, Spark, Athena, BigQuery external tables, Polars and pandas also read the
-files directly.
+`DISTINCT ON (id)` drops a record that is in both a replaced file and its output, during
+the 10 minutes before the replaced file is deleted. For MinIO or RustFS, add
+`ENDPOINT 'minio:9000', URL_STYLE 'path', USE_SSL false` to the secret. Trino, Spark,
+Athena, BigQuery external tables, Polars and pandas also read the files directly.
 
 ## Metrics
 
@@ -178,6 +316,9 @@ files directly.
 | `fuseone_gw_logstore_uploads_total{result}` | Flushes by result: `ok` or `error`. |
 | `fuseone_gw_logstore_upload_bytes_total` | Bytes of Parquet uploaded. |
 | `fuseone_gw_logstore_pending_records` | Records in the log that are waiting for upload. |
+| `fuseone_gw_logstore_compactions_total{result}` | Compaction passes (`fuseone-gw logs`), by result: `ok` or `error`. |
+| `fuseone_gw_logstore_compacted_files_total` | Small files merged. |
+| `fuseone_gw_logstore_deleted_files_total` | Replaced files deleted. |
 
 An alert on `increase(fuseone_gw_logstore_uploads_total{result="error"}[10m]) > 0`
 catches a bucket that cannot be reached. An alert on
