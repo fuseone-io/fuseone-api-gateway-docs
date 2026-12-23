@@ -139,10 +139,10 @@ gRPC upstreams take the same settings as HTTP ones:
   the whole call, so a stream that keeps sending stays open.
 
 <Aside type="caution" title="Long, quiet streams">
-APISIX's nginx closes a call whose service has been silent for 60 seconds. fuseone-gw has
-no default read timeout yet, so a quiet stream stays open until one side ends it. Set
-`timeout.read` on the upstream if you want a limit, and have long-lived streams send
-keepalive messages either way.
+A call whose service has been silent for 60 seconds is closed, as APISIX's nginx does,
+when the upstream sets no `timeout`. Change that default for every upstream with
+`--upstream-timeout-secs`, or set `timeout.read` on the upstream for a longer limit, and
+have long-lived streams send keepalive messages either way.
 </Aside>
 
 Browsers call gRPC services through [gRPC-Web](/fuseone-gw/grpc-web/). To call unary
@@ -169,6 +169,5 @@ is served as usual and sends no copy: nginx cannot send those either.
 
 ## Differences from APISIX
 
-- No default read timeout (APISIX: 60 seconds), see above.
 - When a plugin refuses a call, its JSON body is labeled `application/json`; APISIX labels
   it `text/plain`. gRPC clients see the same code either way.
