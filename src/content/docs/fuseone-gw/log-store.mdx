@@ -206,6 +206,35 @@ bucket, and `GET /healthz` needs no token.
 `scanned` in the response shows what that cost. A query for one trace id over a day reads
 footers and blooms, plus the few row groups that hold the trace.
 
+## In the console
+
+The console's **Logs** page (under Observability) searches the log store of the environment
+you are in. Each environment is set up once, by someone with `environments:write`:
+
+1. Open **Settings → Environments** and click the log engine button (the list icon) of the
+   environment.
+2. Pick **API Gateway log store** as the engine.
+3. Fill in:
+   - **Log store URL**: the address of `logs serve` (its `--listen`), as the console's
+     backend reaches it, for example `http://fuseone-gw-logs:9095`.
+   - **Token**: the `--token` of `logs serve`. It is kept encrypted and never shown again.
+     Leave the field empty to keep the saved one.
+   - **Log store environment**: the `--log-store-environment` of the data planes. Leave it
+     empty when it is the environment's slug.
+4. Click **Test connection**. It lists the environments found in the bucket. Then save.
+
+On the Logs page you can:
+
+- pick a time range (15 minutes to 7 days);
+- filter by status class, route, consumer, client IP, trace id, or text in the URI, host
+  or user agent;
+- open a record to see all its fields, and click its route, consumer or trace to filter by it.
+
+The page loads 100 records at a time, newest first, and shows how much of the bucket each
+search read. Reading the logs needs the `logs:read` permission, which the built-in `editor`
+and `viewer` roles have. The console's backend only forwards the search to `logs serve`: no
+log ever goes through the console's database.
+
 ## Compaction
 
 A data plane uploads a file per hour every flush: with a 60-second flush, that is up to
