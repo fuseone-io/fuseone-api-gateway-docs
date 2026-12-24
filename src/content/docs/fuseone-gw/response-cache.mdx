@@ -180,8 +180,10 @@ FUSEONE_GW_PROXY_CACHE='{
 
 - A zone with `disk_path`, `cache_levels` and `disk_size` is on disk; any other is in
   memory. A route's `cache_strategy` must match its zone's kind.
-- `memory_size` bounds a memory zone; for a disk zone it bounds the number of keys (about
-  8,000 per MB, as nginx).
+- `memory_size` bounds a memory zone. For a disk zone it sets how many files the zone
+  keeps, about 8,000 per MB as in nginx: `50m` keeps up to 409,600 files. It is a count,
+  not a bound on memory. The gateway's index of a disk zone takes about 190 bytes of heap
+  per file with the default `cache_levels`, so a full `50m` zone uses around 75 MB.
 - `cache_ttl` is how long a disk entry stays fresh when the upstream says nothing.
 - Without the option, the gateway has APISIX's default zones: `disk_cache_one` (on disk,
   `/tmp/disk_cache_one`, 1 GB) and `memory_cache` (50 MB).
