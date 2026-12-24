@@ -152,7 +152,8 @@ What this means in practice:
 - **The log store crashes.** Every batch it answered is on disk. The next start reads the
   logs back and uploads them.
 - **An answer is lost.** The data plane sends the batch again, and the log store keeps it
-  twice. Every record has a unique id, so queries and compaction drop the copy.
+  twice. The two copies are the same record, so queries and compaction keep one (see
+  [Which records are the same](#which-records-are-the-same)).
 - **A crash between an upload and the checkpoint.** Each file is named after the log's
   instance id and the positions of its first record and of the end of the log it was cut
   from. The next start rebuilds the records and uploads them again. If more records came
@@ -225,7 +226,7 @@ Authorization: Bearer <token>
      "route_id": "orders", "status": 503, "method": "POST", "uri": "/orders",
      "consumer": "alice", "latency_ms": 31.2, "trace_id": "4bf92f35...", "...": "..."}
   ],
-  "next_cursor": "1797929998175164672.01MAG2RZHFW6XT74AZA4Y4H7W1",
+  "next_cursor": "1797929998175164672.01MAG2RZHFW6XT74AZA4Y4H7W1.9f330ffceeddbbaa",
   "scanned": {"hours": 1, "files": 3, "row_groups": 3, "row_groups_skipped": 2, "rows": 8192}
 }
 ```
@@ -243,6 +244,25 @@ Authorization: Bearer <token>
 
 Records come newest first. `GET /v1/environments` lists the environments found in the
 bucket, and `GET /healthz` needs no token.
+
+### Which records are the same
+
+A record is identified by its start time, its id and a digest of all its other fields.
+The cursor carries all three: `{time_ns}.{id}.{digest}`. Treat it as opaque and pass it
+back as it came.
+
+- **Copies that are identical**, such as a batch sent again, are one record. A page shows
+  it once, and the compactor writes it once.
+- **Copies with the same time and id but different fields** are separate records. They
+  appear next to each other, ordered by their digest, so two rows can show the same id.
+  In practice this only happens when something other than a data plane writes files into the
+  bucket.
+- **The same id at another time** is another record.
+
+Because no copy is chosen over another, what a query returns does not depend on its
+filters, on which row groups it skipped, on the order of the files, or on whether the
+compactor has run. A cursor from an older version, `{time_ns}.{id}`, still works: the page
+starts before every record with that time and id.
 
 A record shows up in queries once it is uploaded, so up to `--flush-secs` (60 by default)
 after its request. Lower it for fresher logs, at the cost of more small files for the
@@ -312,7 +332,7 @@ Every `--compact-interval-secs` (300), for each hour of the last `--compact-look
    A compactor that runs past its lease publishes nothing.
 2. It merges the files smaller than `--compact-target-mb` (128) into new `c-*.parquet`
    files. Every input is already sorted, so the merge reads one batch of each at a time and
-   writes rows in time order, dropping duplicates. It cuts a new output each time one
+   writes rows in time order, writing identical copies of a record once. It cuts a new output each time one
    reaches the target size.
 3. It writes the hour's **manifest**, `_compacted.json`, which names the outputs and the
    files they replace. Queries switch over at that moment: they read the outputs the
