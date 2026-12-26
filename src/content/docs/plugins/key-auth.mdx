@@ -44,8 +44,8 @@ Refusals answer **401** with `WWW-Authenticate: apikey realm="key"` and a JSON b
 | Key held by no consumer | `{"message":"Invalid API key in request"}` |
 | `anonymous_consumer` names no consumer | `{"message":"Invalid user authorization"}` |
 
-With `anonymous_consumer`, a missing or unknown key does not answer 401: the request goes
-on as that consumer.
+With a valid `anonymous_consumer`, a missing or unknown key preserves an earlier
+verified identity or continues as the named anonymous consumer.
 
 ## Configuration
 

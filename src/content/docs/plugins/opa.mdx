@@ -46,7 +46,7 @@ It sends `POST <host>/v1/data/<policy>` with this input:
     },
     "route": {},
     "service": {},
-    "consumer": {}
+    "consumer": { "username": "acme", "consumer_name": "acme", "labels": { "tier": "gold" } }
   }
 }
 ```
@@ -56,8 +56,10 @@ It sends `POST <host>/v1/data/<policy>` with this input:
   `x-consumer-custom-id`) of the identified consumer. Client values of these consumer
   headers are dropped.
 - `route`, `service` and `consumer` are present only with `with_route`, `with_service`
-  and `with_consumer`. `route` and `service` are the resources as written; `consumer` is
-  the consumer as written plus `consumer_name`.
+  and `with_consumer`, when the corresponding resource exists. `route` and `service`
+  are the resources as written. `consumer` contains `username` and `consumer_name`,
+  plus `desc`, `group_id`, `labels`, `create_time` and `update_time` when present.
+  This also applies to a configured anonymous consumer.
 
 The policy answers `{"result": {...}}`:
 
@@ -85,7 +87,7 @@ On an allowed request, each header of `send_headers_upstream` is set from the po
 | `policy` | required | Path of the decision under `/v1/data/`, such as `gateway/authz/decide` |
 | `with_route` | `false` | Send the route in `input.route` |
 | `with_service` | `false` | Send the route's service in `input.service` |
-| `with_consumer` | `false` | Send the identified consumer in `input.consumer` |
+| `with_consumer` | `false` | Send consumer metadata in `input.consumer` |
 | `send_headers_upstream` | | Headers of an allowing decision set on the proxied request; not empty when given |
 | `timeout` | `3000` | Milliseconds per call, 1 to 60000 |
 | `ssl_verify` | `true` | Verify OPA's TLS certificate |
@@ -159,9 +161,15 @@ curl -i https://api.example.com/orders
   client headers for identity.
 
 :::caution
-`with_consumer` sends the consumer as it is written, including its plugins and therefore
-its credentials (API keys, secrets). Enable it only when OPA is trusted with them, and
-keep OPA's decision logs from storing the input.
+Before upgrading, migrate policies that use `input.consumer.plugins`. The gateway now
+omits this field. For example, set a non-sensitive consumer label named `tier` and
+check `input.consumer.labels.tier`, or use `input.consumer.group_id`. Deploy the new
+policy first. Test its allow and deny decisions with missing attributes and without a
+consumer.
+
+Keep credentials out of labels and descriptions. Request headers, query parameters,
+routes and services can still carry sensitive data. Limit what you send and what OPA
+records in its decision logs.
 :::
 
 ## Limits and differences

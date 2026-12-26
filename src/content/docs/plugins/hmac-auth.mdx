@@ -55,8 +55,8 @@ Refusals answer **401** with `WWW-Authenticate: hmac realm="hmac"`. The body say
 `client request can't be validated` and, for a missing or malformed `Authorization`
 header, why. Other reasons (unknown key, bad algorithm, clock skew, missing signed
 header, bad signature or digest) are logged at warn, not sent to the client. A body over
-`max_req_body_size` answers **413**. With `anonymous_consumer`, 401 cases go on as that
-consumer instead.
+`max_req_body_size` answers **413**. With a valid `anonymous_consumer`, 401 cases preserve an earlier
+verified identity or continue as the named anonymous consumer.
 
 ## Configuration
 

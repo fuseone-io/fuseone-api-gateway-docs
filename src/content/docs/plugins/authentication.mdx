@@ -87,8 +87,9 @@ consumer plugin next to them if you need one.
 ### Anonymous consumer
 
 `key-auth`, `basic-auth`, `jwt-auth`, `hmac-auth` and `oidc-jwt` take an
-`anonymous_consumer`. When the credential is missing or wrong, the request goes on as
-that consumer instead of answering 401. Give the anonymous consumer a strict
+`anonymous_consumer`. For failures eligible for fallback, the request continues with
+the earlier verified identity if one exists, or as the named anonymous consumer.
+Give the anonymous consumer a strict
 `limit-count` to offer a free tier, and the identified consumers a bigger one. A name
 that matches no consumer answers 401 `Invalid user authorization`.
 
@@ -103,17 +104,17 @@ all of them:
 | rewrite | openid-connect (2599), ldap-auth (2540), hmac-auth (2530), basic-auth (2520), jwt-auth (2510), oidc-jwt (2505), key-auth (2500) |
 | access | client-cert (2620), hmac-signature (2540), consumer-restriction (2400), forward-auth (2002), opa (2001), authz-keycloak (2000) |
 
-Every plugin on the route must pass. The first one that refuses answers, and the
-request goes no further. Two auth plugins on a route therefore mean **both**
-credentials, not either one. When both identify a consumer, the one that runs last
-(lowest priority) wins.
+Every plugin on the route must allow the request to continue. Two required auth
+plugins require both credentials. If several plugins authenticate successfully, the
+last verified identity wins. A fallback preserves a verified identity. If only
+fallbacks apply, the last one wins. Each configured fallback must refer to an
+existing consumer when used.
 
 :::caution
 `multi-auth` (one of several credentials) is not supported: a route with it answers
 503. To accept either an API key or a JWT, use two routes that match the same path
-and tell the requests apart with `vars` (for example on `http_apikey`). Do not put
-`anonymous_consumer` on two stacked auth plugins: the later plugin's failure replaces
-the consumer the earlier one found.
+and tell the requests apart with `vars` (for example on `http_apikey`). Giving every
+plugin a fallback can also admit requests with no valid credentials.
 :::
 
 Typical combinations:
