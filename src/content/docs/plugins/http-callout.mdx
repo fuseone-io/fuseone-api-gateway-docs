@@ -96,9 +96,10 @@ plugin: `$.a.b`; `a[*]` takes the first element of the array `a`.
 
 ### Cache and background calls
 
-With `cache_ttl` above `0`, answers with a `2xx` status are kept for that many seconds,
-keyed by method and URL (after substitution) only, and shared by every route of the
-gateway process (512 entries; the closest to expiry makes room).
+With `cache_ttl` above `0`, each gateway process can keep up to 512 successful
+(`2xx`) answers across its routes. The entry closest to expiry makes room when full.
+The key includes the route ID, method, URL, effective headers and body after template
+expansion. A change to `cache_ttl` or `ssl_verify` starts a separate cache scope.
 
 `fire_and_forget` sends the call in the background and goes on at once; the answer is
 not read. In the `request` phase its headers are sent without substitution, as the Lua
@@ -228,9 +229,11 @@ Check an answer before it leaves: refuse to send it when a data-loss service fla
 - **Fail closed on security decisions.** For an authorization or fraud check use
   `exit_on_error: true` (and an `error_condition`), so a service that is down does not
   approve everyone. The default ignores every failure.
-- **Keep `cache_ttl` at `0` for personalized answers.** Routes share cached answers
-  by method and URL. The cache ignores headers and bodies. Enable it only when every
-  request sharing that key can use the same answer. Keep credentials out of URLs.
+- **Keep `cache_ttl` at `0` for personalized answers** unless you have verified that
+  all requests making the same call on a route can share the answer for the full TTL.
+  Only fields sent to the service contribute to the request part of the key. Keep
+  credentials out of URLs. Leave caching off for decisions that must reflect changes
+  immediately.
 - **Do not build `uri` from values a client controls** without validating them: the SSRF
   check only refuses private IPv4 literals, not host names that resolve to them.
 - **Prefer `variables` to `extract`** when the value is only for other plugins: it does
