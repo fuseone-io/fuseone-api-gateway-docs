@@ -10,9 +10,11 @@ install or mount: add a policy to an API flow in the console, or set the plugin 
 service, consumer, consumer group, plugin config or global rule, and the control plane
 streams it to the data planes of that environment.
 
-The [plugin matrix](/fuseone-gw/plugins/) lists every plugin the gateway runs. A plugin
-that is not on it is refused: the console does not offer it, a deploy that enables it is
-refused with `422 UNSUPPORTED_PLUGIN`, and a route that still holds one answers `503`.
+The [plugin matrix](/fuseone-gw/plugins/) lists the implementations and compatibility
+settings. Remove or disable unsupported policies before deployment. Builds with
+plugin validation reject unsupported active policies in API flows with
+`422 UNSUPPORTED_PLUGIN`. If an active, unknown plugin reaches the gateway, the
+affected route answers `503`.
 
 ## Categories
 

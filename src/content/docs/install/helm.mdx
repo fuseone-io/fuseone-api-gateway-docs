@@ -59,24 +59,33 @@ the backend's database (`DATABASE_URL`, or `--database-url`) once its migrations
 2. Install with the gateway off, so the backend can create the database first:
 
    ```bash
+   DB_PASS=$(openssl rand -hex 24)
+   JWT_SECRET=$(openssl rand -hex 32)
+   GATEWAY_CONFIG_KEY=$(openssl rand -hex 32)
    helm install fuseone charts/fuseone -n fuseone \
      -f charts/fuseone/values-fuseone-gw.yaml \
      --set gateway.enabled=false \
      --set controlPlane.pki.existingSecret=fuseone-cp-pki \
-     --set backend.secrets.jwtSecret=$(openssl rand -hex 32) \
-     --set backend.secrets.gatewayConfigKey=$(openssl rand -hex 32) \
+     --set-string backend.secrets.jwtSecret="$JWT_SECRET" \
+     --set-string backend.secrets.gatewayConfigKey="$GATEWAY_CONFIG_KEY" \
      --set-string backend.secrets.dbPassword="$DB_PASS"
    ```
 
-   Keep the `gatewayConfigKey` you generated, in a secret manager: it seals certificate
-   keys and secret credentials in PostgreSQL, the control plane uses the same one, and
-   every upgrade must pass the same value.
+   Store the three generated values in your secret manager before closing this shell.
+   Reuse them for upgrades. The backend and control plane need the same
+   `gatewayConfigKey` to read sealed keys and credentials in PostgreSQL.
 
-3. Issue the certificate of the `default` environment's data planes, and store it in a
-   Secret:
+3. Wait for the backend to finish its migrations. Start a port forward in a second
+   terminal and wait until it reports that it is forwarding.
 
    ```bash
-   kubectl -n fuseone port-forward svc/fuseone-postgresql 5432:5432 &
+   kubectl -n fuseone port-forward svc/fuseone-postgresql 5432:5432
+   ```
+
+   In the original shell with `DB_PASS` set, issue the certificate for the `default`
+   environment and create the Secret. Stop the port forward when done.
+
+   ```bash
    DATABASE_URL="postgres://gateway:$DB_PASS@localhost:5432/fuseone_gateway?sslmode=disable" \
      ./control-plane dp issue --dir pki --env default --name default-gw --out dp/
 

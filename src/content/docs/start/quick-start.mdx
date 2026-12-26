@@ -83,9 +83,10 @@ data plane. For anything reachable from a network, follow the
 
 ## Your first route
 
-In the console, open **APIs** and create one: a path, an upstream and the plugins you
-want. When you save it, the backend writes it to PostgreSQL and the control plane streams
-it to the gateway in a moment. Then call it on port 9081:
+In the console, select the environment served by your data plane and open **APIs**.
+Create an API with a path, an upstream and the plugins you want. Choose **Create & Deploy**.
+Saving alone leaves a draft. If you already saved the API, deploy it to that environment.
+Once the data plane receives the new revision, try the route on port 9081.
 
 ```bash
 curl -i http://localhost:9081/your/route

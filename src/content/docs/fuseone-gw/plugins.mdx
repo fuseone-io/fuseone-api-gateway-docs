@@ -8,10 +8,9 @@ consumer, a consumer group, a plugin config or a [platform flow](/fuseone-gw/#pl
 Plugins that also exist in Apache APISIX keep its configuration format; **FuseOne** marks
 the plugins FuseOne wrote.
 
-A route that names a plugin not on this page answers **503**: the gateway never serves a
-route without the policies it asked for. The console's plugin forms and JSON editor read
-each plugin's JSON Schema from the gateway's build, so they list exactly the fields the
-gateway reads.
+A route that reaches the gateway with an active, unknown plugin answers **503**.
+The console has custom forms for some plugins and uses gateway schemas for others.
+See the compatibility notes below for settings the gateway accepts and ignores.
 
 ## Authentication
 

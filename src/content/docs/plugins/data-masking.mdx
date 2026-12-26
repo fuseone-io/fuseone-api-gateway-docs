@@ -129,7 +129,8 @@ Stable pseudonyms for an analytics export, on JSON and on a vendor type:
 - Keep `enabled_for_debug` off on any route the public can reach: anyone who sends the
   header sees the data unmasked. Turn it on only on internal routes, and protect them.
 - Make sure the upstream answers uncompressed or gzip on masked routes. Other encodings
-  (Brotli, zstd, deflate) are not decoded, so the body is not masked. If needed, set
+  (Brotli, zstd, deflate) can leave the body **unmasked** and still encoded even though
+  the plugin has removed `Content-Encoding`. Verify the upstream response. If needed, set
   `Accept-Encoding: gzip` toward the upstream with [`proxy-rewrite`](/plugins/proxy-rewrite/).
 - `hash` is unsalted SHA-256: values with few possibilities (CPFs, phone numbers) can be
   recovered by trying them all. Use it for joining records, not for secrecy.

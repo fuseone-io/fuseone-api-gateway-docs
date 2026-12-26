@@ -378,8 +378,15 @@ fuseone-gw ... --stream-ports 9100-9199 \
   --stream-tls-ports 9443 --stream-passthrough-ports 9444,9443
 ```
 
+Define the two stream routes separately. The first terminates TLS.
+
 ```json
 {"server_port": 9443, "sni": "db.example.com", "upstream": {"nodes": {"pg:5432": 1}}}
+```
+
+The second passes TLS through to the broker.
+
+```json
 {"server_port": 9443, "snis": ["mqtt.example.com"], "tls_passthrough": true,
  "upstream": {"nodes": {"broker:8883": 1}}}
 ```

@@ -139,7 +139,10 @@ connection: it counts as a network failure. Host names are not resolved for this
 
 ## Examples
 
-Look up the customer's tier and pass it upstream, refusing unknown customers:
+Look up the customer's tier and pass it upstream. A CRM 404 returns 403 to the caller.
+This example assumes a trusted intermediary sets the customer ID and token and strips
+client-supplied values. Keep caching off because the answer can depend on the token.
+Network errors still let the request continue, so use this for enrichment only.
 
 ```json
 {
@@ -150,7 +153,7 @@ Look up the customer's tier and pass it upstream, refusing unknown customers:
     "exit_on_status": [404],
     "error_status": 403,
     "error_message": "Unknown customer",
-    "cache_ttl": 60
+    "cache_ttl": 0
   }
 }
 ```
@@ -225,9 +228,9 @@ Check an answer before it leaves: refuse to send it when a data-loss service fla
 - **Fail closed on security decisions.** For an authorization or fraud check use
   `exit_on_error: true` (and an `error_condition`), so a service that is down does not
   approve everyone. The default ignores every failure.
-- **Do not cache per-user answers by header.** The cache key is the method and URL only.
-  If the answer depends on a header (a token), put the distinguishing value in the URL or
-  keep `cache_ttl` at `0`.
+- **Keep `cache_ttl` at `0` for personalized answers.** Routes share cached answers
+  by method and URL. The cache ignores headers and bodies. Enable it only when every
+  request sharing that key can use the same answer. Keep credentials out of URLs.
 - **Do not build `uri` from values a client controls** without validating them: the SSRF
   check only refuses private IPv4 literals, not host names that resolve to them.
 - **Prefer `variables` to `extract`** when the value is only for other plugins: it does

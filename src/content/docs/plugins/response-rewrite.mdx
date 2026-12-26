@@ -52,8 +52,9 @@ rest is cut), then:
 
 - `body` replaces it; or
 - `filters` run in order on it, each one on the previous one's result. A gzip answer is
-  decoded first and sent plain. An answer in another encoding (`br`, `deflate`) is passed
-  through unfiltered, with a warning in the gateway's log.
+  decoded first and sent plain. For other encodings such as `br` and `deflate`, the
+  bytes remain encoded and unfiltered, but the header filter has already removed
+  `Content-Encoding`. Clients may be unable to read the result.
 
 If [gzip](/plugins/gzip/) is on the route too, the rewritten body is compressed after
 every plugin's body filter, as nginx does.
@@ -117,7 +118,7 @@ Hide the upstream's identity and tell the client which consumer was served:
 }
 ```
 
-Rewrite internal hostnames in HTML or JSON bodies, compressed or not:
+Rewrite internal hostnames in plain or gzip-compressed HTML or JSON bodies.
 
 ```json
 {
@@ -148,9 +149,8 @@ Rewrite internal hostnames in HTML or JSON bodies, compressed or not:
 
 ## Limits and differences
 
-- Only gzip bodies are decoded for `filters`; other encodings are passed through
-  unfiltered (APISIX also decodes Brotli when its library is installed). Do not use
-  `filters` on routes whose upstream sends `br` or `deflate` answers.
+- For `filters`, configure the upstream to send plain or gzip responses only.
+  Otherwise the client may receive encoded bytes without a `Content-Encoding` header.
 - Regular expressions use Rust's `regex` engine: linear time, no lookaround and no
   backreferences. Without the `u` option, `\w` and other classes are ASCII, as in PCRE.
 - `body` is sent as written: it does not resolve `$var`.

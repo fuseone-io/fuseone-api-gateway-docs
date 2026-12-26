@@ -3,19 +3,12 @@ title: Architecture
 description: The data plane, the control plane and how configuration flows between them.
 ---
 
+import { Image } from "astro:assets";
+import architecture from "../../../assets/architecture.svg";
+
 FuseOne separates the path that serves requests from the path that changes configuration.
 
-```
-Admin Console ─┐
-               ├─► Backend :8080 ──► PostgreSQL ──NOTIFY──► control plane :9443
-Dev Portal ────┘        ▲                                         ║
-                        │ traces, debug logs                      ║ gRPC, mTLS
-                        │                                         ▼
-clients ───────────────────────────► fuseone-gw × N ──────────► upstreams
-                                       │  :9080 HTTP, :9443 HTTPS, stream ports
-                                       ├─► :9091 metrics ──► Prometheus, Backend
-                                       └─► access logs ──► log store :9095 ──► bucket
-```
+<Image src={architecture} alt="FuseOne API Gateway architecture: clients, the fuseone-gw data plane, upstreams, and the control plane fed by PostgreSQL" />
 
 ## Data plane
 
