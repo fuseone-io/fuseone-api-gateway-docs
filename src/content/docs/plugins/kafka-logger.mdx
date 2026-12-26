@@ -13,7 +13,7 @@ configuration format of the APISIX plugin of the same name.
   warehouse; Flink or Spark jobs).
 - Decouple the gateway from slow log storage: Kafka absorbs bursts, consumers catch up.
 - Several consumers of the same access log: security analytics, billing, a data lake.
-- Keep the raw request (`meta_format: origin`) for replay or forensics.
+- Keep a filtered request record with `meta_format: origin` for diagnostics.
 
 Pick [`http-logger`](/plugins/http-logger/) when there is no Kafka in between. To expose Kafka
 topics as APIs (the opposite direction), see the [event gateway](/event-gateway/).
@@ -37,9 +37,10 @@ entries.
 - **Security.** `sasl_config` on a broker enables SASL (the first broker's settings are used
   for all). `tls` enables TLS; with `tls.verify: true` the broker's certificate is checked
   against the public web PKI roots built into the gateway.
-- **`meta_format: origin`.** Instead of the JSON entry, the message holds the raw request:
-  request line, headers (as the plugins left them) and, with `include_req_body`, the body.
-  `log_format`, `log_format_extra` and `match` do not apply: every request is sent.
+- **`meta_format: origin`.** The message contains the filtered request line and
+  headers, plus the captured body if `include_req_body` is enabled. The `match`
+  conditions apply. This format ignores `log_format` and `log_format_extra`.
+  See [which fields are filtered](/plugins/logging/#keep-secrets-and-bodies-out-of-the-logs).
 - **Errors.** A missing topic, a broker error or `timeout` fails the batch, which is retried
   `max_retry_count` times. The topic must exist: the plugin does not create it.
 
@@ -58,7 +59,7 @@ entries.
 | `key` | | Message key, also used to pick the partition |
 | `timeout` | `3` | Seconds to send a batch (at least 1) |
 | `meta_refresh_interval` | `30` | Seconds between reads of the topic's metadata (at least 1) |
-| `meta_format` | `default` | `default` (the JSON entry) or `origin` (the raw HTTP request) |
+| `meta_format` | `default` | `default` (the JSON entry) or `origin` (the filtered HTTP request) |
 | `tls` | | Object; when present, the connection uses TLS |
 | `tls.verify` | `false` | Verify the broker's certificate |
 | `required_acks` | `1` | `1` or `-1`. Accepted; messages are always written with all in-sync replicas |

@@ -81,11 +81,11 @@ keys of the JSON a logger sends come out in alphabetical order):
 
 | Field | Meaning |
 | --- | --- |
-| `request.url` | Scheme, `Host`, the listener's port and the URI as the client sent it |
-| `request.uri` | Path and query string as the client sent them (before any rewrite) |
+| `request.url` | Scheme, `Host`, the listener's port and the logged URI |
+| `request.uri` | Request path and query before upstream rewrites, with hidden arguments removed |
 | `request.method` | HTTP method |
-| `request.headers` | The request headers **as sent upstream**: the client's, with the plugins' changes, without the proxy's `X-Forwarded-For` and `X-Real-IP`. Names in lowercase; a repeated header is an array |
-| `request.querystring` | The query arguments as an object; a repeated argument is an array, an argument without `=` is `true` |
+| `request.headers` | Filtered request headers after plugin changes. Proxied requests omit `X-Forwarded-For` and `X-Real-IP`. Repeated headers appear as arrays under lowercase names |
+| `request.querystring` | The remaining query arguments as an object; a repeated argument is an array, an argument without `=` is `true` |
 | `request.size` | Bytes of the request: line, headers and body |
 | `request.body` | The request body, with `include_req_body` |
 | `response.status` | Status sent to the client |
@@ -205,17 +205,22 @@ How it behaves:
 
 ## Keep secrets and bodies out of the logs
 
-The full entry is generous: it has every request header and the whole URL. Before you turn
-a logger on for a route, decide what may leave the gateway.
+The full entry can contain sensitive values. Decide which fields may leave the
+gateway before enabling a logger.
 
-- **Credentials in headers.** `request.headers` holds `Authorization`, `Cookie`, `apikey`
-  and any other credential header the upstream receives. Set `hide_credentials: true` on
-  [`key-auth`](/plugins/key-auth/), [`basic-auth`](/plugins/basic-auth/) or [`jwt-auth`](/plugins/jwt-auth/): the credential is removed before the request goes
-  upstream, so it is not in `request.headers` either.
-- **Credentials in the URL.** `request.url`, `request.uri` and `request.querystring` are the
-  URL the client sent, before any plugin removed or rewrote an argument. A key sent as
-  `?apikey=...` is logged even with `hide_credentials`. Ask clients to send keys in headers,
-  or use `log_format` without the query string.
+- **Authentication fields.** Enable `hide_credentials` in
+  [key-auth](/plugins/key-auth/), [basic-auth](/plugins/basic-auth/) or
+  [jwt-auth](/plugins/jwt-auth/) as appropriate. When the authentication plugin
+  hides a field, the loggers omit it from the request headers, query fields and
+  corresponding variables. This includes a JWT read from a cookie. Other
+  cookies and headers may still contain personal data or credentials.
+- **Query arguments.** Hidden arguments are omitted from `request.url`,
+  `request.uri`, `request.querystring`, the logged request line and the log store
+  URI. Prefer headers for API keys. Browser history and other proxies may
+  still record the original URL.
+- **Scope.** A request may be logged even when the gateway refuses it.
+  A plugin that never runs cannot mark credentials for removal. Review extra
+  headers, copied values, response fields and bodies separately.
 - **Use `log_format` as an allow list.** A custom entry contains only the fields you name.
   It is the reliable way to keep tokens, cookies and personal data out: new headers added
   later do not appear by surprise.
