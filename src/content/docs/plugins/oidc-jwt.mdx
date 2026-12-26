@@ -64,8 +64,9 @@ Consumer of an application:
 | A role, client role or scope missing | 403 `{"message":"Insufficient permissions"}` |
 | The provider's keys cannot be had at all | 503 `{"message":"Unable to verify the JWT token"}` |
 
-401 answers carry `WWW-Authenticate: Bearer realm="oidc"`. With `anonymous_consumer`, the
-401 cases go on as that consumer instead.
+401 answers carry `WWW-Authenticate: Bearer realm="oidc"`. With a valid
+`anonymous_consumer`, eligible failures preserve an earlier verified identity or
+continue as the named anonymous consumer.
 
 ## Providers
 
@@ -206,9 +207,10 @@ Users' tokens of any client, checked for a scope, without consumers:
   narrow a route to some applications.
 
 :::caution
-With `anonymous_consumer`, a request without a valid token goes on without
-`claims_to_headers` being applied, so headers of those names that the client sent reach
-the upstream. Do not trust them on such routes, or remove them with `proxy-rewrite`.
+When `oidc-jwt` falls back, it clears all header names reserved in
+`claims_to_headers`, including values set by earlier plugins. This applies even
+when the request keeps an identity verified by another plugin. Use distinct names
+for headers owned by different identity providers.
 :::
 
 ## Observability

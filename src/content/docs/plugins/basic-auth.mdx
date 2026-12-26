@@ -46,7 +46,8 @@ their login prompt:
 | Not Basic, or not valid base64 `user:password` | `{"message":"Invalid authorization in request"}` |
 | Unknown user or wrong password | `{"message":"Invalid user authorization"}` |
 
-With `anonymous_consumer`, these cases go on as that consumer instead.
+With a valid `anonymous_consumer`, these cases preserve an earlier verified identity
+or continue as the named anonymous consumer.
 
 ## Configuration
 

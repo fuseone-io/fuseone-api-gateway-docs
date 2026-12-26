@@ -66,7 +66,8 @@ Refusals answer **401** with `WWW-Authenticate: Bearer realm="jwt"`:
 | Key claim held by no consumer | `{"message":"Invalid user key in JWT token"}` |
 | Wrong algorithm, bad signature, expired, not yet valid, a required claim missing | `{"message":"failed to verify jwt"}` |
 
-With `anonymous_consumer`, these cases go on as that consumer instead.
+With a valid `anonymous_consumer`, these cases preserve an earlier verified identity
+or continue as the named anonymous consumer.
 
 ## Configuration
 
