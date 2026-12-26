@@ -28,8 +28,9 @@ JSON array of entries, or as a single JSON object when `batch_max_size` is `1`. 
 added.
 
 - **tcp-logger** opens one connection per batch, writes the batch and closes the connection.
-  With `tls: true`, it performs a TLS handshake first; `tls_options` is the server name sent
-  in the handshake (SNI). The server's certificate is **not verified**.
+  With `tls: true`, it performs a TLS handshake first. Enable `ssl_verify` to check
+  the certificate chain and server name. For verification, the expected name is
+  `tls_options` when set, or `host` otherwise.
 - **udp-logger** sends each batch as one datagram from a new socket. Nothing tells the
   gateway whether the datagram arrived.
 
@@ -44,8 +45,9 @@ is retried `max_retry_count` times. The client never sees it.
 | --- | --- | --- |
 | `host` | required | Host name or IP of the receiver |
 | `port` | required | TCP port (0 to 65535) |
-| `tls` | `false` | Use TLS on the connection (certificate not verified) |
-| `tls_options` | | Server name sent in the TLS handshake (SNI) |
+| `tls` | `false` | Use TLS on the connection |
+| `ssl_verify` | `false` | With TLS enabled, verify the chain against public roots and check the server name |
+| `tls_options` | | Server name for SNI and certificate verification |
 | `timeout` | `1000` | Milliseconds to connect and to write (at least 1) |
 
 ### udp-logger
@@ -71,10 +73,11 @@ Send each request as its own JSON object to Fluent Bit's TCP input, over TLS:
 {
   "plugins": {
     "tcp-logger": {
-      "host": "fluent-bit.logging.svc",
+      "host": "logs.example.com",
       "port": 5170,
       "tls": true,
-      "tls_options": "fluent-bit.logging.svc",
+      "ssl_verify": true,
+      "tls_options": "logs.example.com",
       "batch_max_size": 1,
       "max_retry_count": 2
     }
@@ -121,9 +124,8 @@ A small entry per request over UDP, short enough to stay well inside one datagra
 - Keep UDP batches small. A batch is one datagram: a batch larger than the network allows
   (about 64 KB, often much less across networks) fails to send. A `log_format` with a few
   fields and `batch_max_size: 1` is the safe choice.
-- Since `tcp-logger`'s TLS does not verify the certificate, send it over a private network,
-  or prefer [`http-logger`](/plugins/http-logger/) with `ssl_verify: true` when the logs cross
-  untrusted networks.
+- Enable both `tls` and `ssl_verify` on TCP connections. When connecting to an IP
+  address, set `tls_options` to the DNS name on the collector's certificate.
 - Keep credentials out of the entries (see
   [Keep secrets and bodies out of the logs](/plugins/logging/#keep-secrets-and-bodies-out-of-the-logs)).
 

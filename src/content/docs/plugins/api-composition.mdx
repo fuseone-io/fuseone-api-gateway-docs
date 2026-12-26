@@ -87,6 +87,7 @@ compactly, else it is sent as text. The status is `response_status` and the cont
 
 | Field | Default | Description |
 | --- | --- | --- |
+| `ssl_verify` | `true` | Verify the server name and the certificate chain against public roots for **all** HTTPS steps |
 | `steps` | required | Non-empty list of calls |
 | `steps[].id` | required | Name of the step (not empty); its answer is stored under it |
 | `steps[].uri` | required | URL to call (not empty); a template |
@@ -169,15 +170,23 @@ without `reviews` when that service could not be reached.
 - **Authenticate the route.** Steps may forward the client's credentials
   (`$http_authorization`); put an authentication plugin on the route so only known
   consumers reach the services.
-- **Call only services you trust, over networks you control.** TLS certificates of the
-  services are not verified.
+- Leave `ssl_verify` enabled. Use a certificate valid for the host in the step URL.
 
-:::caution
-Like [http-callout](/plugins/http-callout/), the plugin refuses URLs whose host is a
-private IPv4 literal, but does not resolve host names first, and it does not verify the
-TLS certificates of the services it calls. Do not build step URLs from values a client
-controls without validating them.
+:::caution[Upgrading routes with HTTPS steps]
+Before upgrading, check each service that uses a self-signed certificate or a private
+CA. The client now checks certificates by default using its own public roots. Changing
+`SSL_CERT_FILE` in the gateway container does not configure this client.
+
+A certificate error follows the step's `on_error` setting. The default, `skip`, can
+produce a successful response with missing data. `fallback` supplies the configured
+value and `abort` returns 502. Check the response body as well as the status.
+Setting `ssl_verify: false` disables verification for every HTTPS step in the same
+composition, including steps that send credentials.
 :::
+
+Like [http-callout](/plugins/http-callout/), the plugin refuses URLs whose host is a
+private IPv4 literal, but does not resolve host names first. Validate client input
+before using it in a step URL.
 
 ## Limits and differences
 

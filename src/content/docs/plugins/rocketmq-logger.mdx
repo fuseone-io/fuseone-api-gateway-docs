@@ -32,7 +32,8 @@ RocketMQ message**: the entry alone when `batch_max_size` is `1`, otherwise a JS
   `tag`.
 - **ACL.** With `access_key`, requests are signed (HMAC-SHA1) with `secret_key`, as RocketMQ's
   ACL expects.
-- **TLS.** With `use_tls`, connections use TLS; the certificate is not verified.
+- **TLS.** Enable both `use_tls` and `ssl_verify` to verify certificates on connections
+  to the nameservers and to brokers returned by discovery.
 - **Errors.** A nameserver or broker error, a topic with no writable queue, a message of
   4 MiB or more, or `timeout` fails the batch, which is retried `max_retry_count` times.
 - **`meta_format: origin`.** The message holds the raw request (request line, headers and,
@@ -50,7 +51,8 @@ RocketMQ message**: the entry alone when `batch_max_size` is `1`, otherwise a JS
 | `access_key` | `""` | ACL access key; signing is on when set |
 | `secret_key` | `""` | ACL secret key |
 | `timeout` | `3` | Seconds for each request (at least 1) |
-| `use_tls` | `false` | Use TLS (certificate not verified) |
+| `use_tls` | `false` | Use TLS for nameserver and broker connections |
+| `ssl_verify` | `false` | With TLS enabled, check the certificate chain against public roots and the server identity against the address used for each connection |
 | `meta_format` | `default` | `default` (the JSON entry) or `origin` (the raw HTTP request) |
 
 Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
@@ -68,7 +70,9 @@ One message per request, tagged by environment, with ACL credentials from the en
 {
   "plugins": {
     "rocketmq-logger": {
-      "nameserver_list": ["rocketmq-ns-1.internal:9876", "rocketmq-ns-2.internal:9876"],
+      "nameserver_list": ["ns1.example.com:9876", "ns2.example.com:9876"],
+      "use_tls": true,
+      "ssl_verify": true,
       "topic": "gateway_access_log",
       "tag": "production",
       "access_key": "gateway",
@@ -105,7 +109,8 @@ Keep the raw requests of a webhook route, bodies included, for replay:
   simplest for consumers.
 - With `meta_format: origin`, the message has every request header, credentials included:
   restrict who can read the topic.
-- `use_tls` does not verify the broker's certificate; keep the brokers on a private network.
+- Check the nameserver list and each broker's advertised address. When discovery
+  returns an IP address, the broker certificate must include that IP address.
 
 ## Observability
 
