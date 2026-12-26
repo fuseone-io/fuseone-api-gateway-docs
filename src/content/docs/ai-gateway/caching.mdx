@@ -21,6 +21,17 @@ milliseconds, without calling the model.
 | Tokens charged | Yes | No | No (one embeddings call) |
 | Latency | Seconds | A Redis lookup | One embeddings call and a vector search |
 
+## When to use it
+
+- FAQ and support assistants, where many users ask the same general questions.
+- Agents and batch jobs that send identical requests again. The exact layer is always
+  safe for these.
+- Expensive or slow models, where every hit saves a full call.
+- Not for personal answers ("what is my balance?") with the semantic layer, and not for
+  requests with images, files or tool calls, which the semantic layer skips anyway.
+- To cache ordinary HTTP APIs rather than model answers, use the
+  [response cache](/fuseone-gw/response-cache/) instead.
+
 ## Two layers
 
 ### Exact (L1)
@@ -47,8 +58,10 @@ The semantic layer also matches prompts that ask the same thing in other words:
 
 How a semantic lookup works:
 
-1. The gateway embeds the last user message with an embeddings model (OpenAI or Azure
-   OpenAI).
+1. For OpenAI chat requests made only of text (no images, files or tool calls), the
+   gateway embeds the last `match.message_countback` messages (1 by default) that are not
+   system, assistant or tool messages, with an embeddings model (OpenAI or Azure OpenAI).
+   Other requests use the exact layer only.
 2. It searches Redis's vector index for the closest stored prompt.
 3. If the cosine similarity is at or above `similarity_threshold` (default 0.95), it
    answers with that prompt's answer.
@@ -58,7 +71,8 @@ How a semantic lookup works:
 The semantic layer runs only on exact misses.
 
 The search stays inside a **partition**. A stored answer can only match a request with
-the same scope, the same model and options, and the same context. The context is the
+the same scope, the same request parameters (`temperature`, `tools`..., streamed or not),
+the same model and options, and the same context. The context is the
 conversation messages that are not compared by meaning, such as the system prompt and
 earlier turns. "Summarize this" in two different conversations therefore never matches.
 
@@ -110,12 +124,12 @@ the scope:
 
 | Setting | Effect |
 | --- | --- |
-| `share_across_routes: true` | Routes with the same model share answers |
+| `share_across_routes: true` | Routes with the same provider, model, options and overrides share answers |
 | `include_consumer: true` | Each consumer (application) gets only its own answers |
 | `include_vars: ["http_x_team"]` | One scope per value of a header, a query parameter or any variable |
 
 Scope per consumer when answers can hold personal data, or when one application's
-answers must not reach another.
+answers must not reach another. Requests without a consumer all share one scope.
 
 ## What is stored, and when
 
@@ -127,7 +141,8 @@ answers must not reach another.
 - **Answers larger than `max_cache_body_size`** (1 MiB by default) are not stored.
 - **Answers are stored as the client got them,** after the guardrails. A refused answer
   is therefore stored as the refusal.
-- **Bedrock streams** use AWS's binary framing and are never stored.
+- **Bedrock streams** use AWS's binary framing: they skip the cache
+  (`X-AI-Cache-Status: BYPASS`) and are never stored. Plain Bedrock answers are cached.
 
 ## Seeing it work
 
@@ -135,12 +150,13 @@ Each answer carries headers (turn them off with `cache_headers: false`):
 
 ```text
 X-AI-Cache-Status: HIT            # HIT, MISS or BYPASS
-X-AI-Cache-Age: 42                # seconds since the answer was stored
+X-AI-Cache-Age: 42                # on hits: seconds since the answer was stored
 X-AI-Cache-Similarity: 0.9731     # on semantic hits
 ```
 
-On a hit, the model is not called. Budgets of `ai-rate-limiting` are not charged, and the
-`llm_*` token variables are empty.
+On a hit, the model is not called. Budgets of `ai-rate-limiting` are neither checked nor
+charged, and the `llm_*` token variables are `0`. A hit's `Content-Type` is
+`text/event-stream` for a stored stream and `application/json` otherwise.
 
 ## Skipping the cache
 
@@ -157,19 +173,38 @@ The cache never breaks a request:
 
 - If Redis is down or slow (`redis_timeout`, 1 s by default), the request is a miss and
   goes to the model.
+  When the exact lookup fails, the semantic layer is skipped too.
 - If the embeddings call fails (`timeout`, 5 s by default), the semantic layer is skipped.
+- If the request body cannot be read as JSON, the cache is skipped (`BYPASS`).
+- On a route without `ai-proxy` or `ai-proxy-multi`, `fail_mode` decides: `skip` and
+  `warn` pass the request on (`BYPASS`), `error` answers **500**.
 
 Every failure is logged as a warning.
 
+## Good practices
+
+- **Start with the exact layer only.** Add `"semantic"` when the logs show
+  near-duplicates, and keep `similarity_threshold` at 0.95 or higher.
+- **Scope by consumer** (`cache_key.include_consumer`) when answers can contain personal
+  or per-application data.
+- **Match TTLs to how long an answer stays true.** A semantic hit also writes an exact
+  entry, with `exact.ttl`.
+- **Give each knowledge domain its own `vector_search.redis.index` prefix.** Exact entries
+  are under a fixed `ai-cache:l1:` prefix; separate them with `cache_key` instead.
+- **Offer a way out.** Put a `bypass_on` header behind a "regenerate" button, and watch
+  `X-AI-Cache-Status` (or log it) to measure the hit rate.
+- **Protect Redis.** Cached answers are prompt data: use TLS (`redis_ssl`,
+  `redis_ssl_verify: true`) and a `$secret://` reference for `redis_password`.
+
 ## Compared with other tools
 
-| | fuseone-gw | Apache APISIX | LiteLLM |
-| --- | --- | --- | --- |
-| Exact cache | Redis | Redis | Redis, S3, memory, others |
-| Semantic cache | Redis vector search (Redis 8 or Redis Stack) | Same | Redis, Qdrant |
-| Streams | Stored and replayed | Same | Yes |
-| Scope | Route, consumer, any variable | Same | Per key, by namespace |
+| | fuseone-gw | LiteLLM |
+| --- | --- | --- |
+| Exact cache | Redis | Redis, S3, memory, others |
+| Semantic cache | Redis vector search (Redis 8 or Redis Stack) | Redis, Qdrant |
+| Streams | Stored and replayed | Yes |
+| Scope | Route, consumer, any variable | Per key, by namespace |
 
-The configuration is APISIX's, and the conformance bench checks misses, hits, streams,
-bypass, the size limit, Redis failures and semantic hits against both gateways. The exact
-keys are not byte-identical to APISIX's, so the two gateways do not share exact entries.
+The plugin keeps the configuration format of the APISIX plugin of the same name. The
+conformance bench checks misses, hits, streams, bypass, the size limit, Redis failures
+and semantic hits against a reference gateway.

@@ -1,0 +1,250 @@
+---
+title: script
+description: Run your own JavaScript (QuickJS) on the request, the answer's headers, its body and after it, for the logic no setting expresses.
+---
+
+`script` runs JavaScript you write inside the gateway, on QuickJS (QuickJS-ng). The
+script declares a function per phase it wants (`request`, `response`, `body`, `log`);
+each gets `r`, a view of the request and its answer, through which it reads the gateway's
+variables, changes headers, the path or the status, keeps variables for other plugins, or
+answers in the upstream's place. Scripts have no I/O, are bounded in time and memory, and
+fail closed.
+
+## When to use it
+
+- **Conditions across several inputs.** Refuse a request when a header, a query argument
+  and the consumer do not agree, with a message that says why.
+- **Computed values.** Derive a header from other headers, a cookie or a variable an
+  [http-callout](/plugins/http-callout/) kept (`r.var("ctx_tier")`).
+- **Routing decisions.** Pick the upstream path from the tenant or a feature flag
+  (`r.setPath`).
+- **Reshaping JSON answers.** Drop internal keys, rename fields or wrap the payload, with
+  `JSON.parse` and `JSON.stringify` rather than a regular expression.
+- **Answer policies.** Turn an upstream `5xx` into a friendlier error, or add
+  `Retry-After` to it.
+- **Custom log lines** for one route, written on the gateway's log.
+
+Prefer a declarative plugin when one does the job: [proxy-rewrite](/plugins/proxy-rewrite/)
+for fixed paths and headers, [response-rewrite](/plugins/response-rewrite/) for status,
+headers and regex edits, [data-masking](/plugins/data-masking/) for JSON fields,
+[request-validation](/plugins/request-validation/) for JSON Schemas. They are checked when
+the route is saved, have forms in the console, and cost less per request. See
+[Transformation and integration](/plugins/transformation/#script-or-a-declarative-plugin).
+
+## How it works
+
+### Phases
+
+The script defines, at its top level, a function for each phase it runs in. Phases
+without a function are skipped.
+
+```js
+function request(r) {
+  if (r.header("x-tenant") === undefined) return r.respond(400, { error: "tenant" });
+  r.setHeader("x-route", r.routeId);
+  r.setVar("tier", r.consumer === "acme" ? "gold" : "free"); // $ctx_tier
+}
+function response(r) { if (r.status >= 500) r.setHeader("retry-after", "5"); }
+function body(r, text) { const o = JSON.parse(text); delete o.internal; return JSON.stringify(o); }
+function log(r) { if (r.status >= 400) r.log("refused", r.path, r.status); }
+```
+
+| Phase | Runs | Can |
+| --- | --- | --- |
+| `request(r)` | Before proxying, in the access phase | Read the request (its body with `read_request_body`); `setHeader`, `removeHeader` (request headers), `setPath`, `setVar`, `respond` |
+| `response(r)` | Once the upstream (or a plugin) answered, before the answer goes out | Read `status` and `responseHeader`; `setHeader`, `removeHeader` (response headers), `setStatus`, `setVar`, `respond` (replaces the answer) |
+| `body(r, text)` | On the whole answer body (a gzip answer decoded and sent plain), up to `max_body_size` | Return the new body as a string; returning nothing keeps it. `setVar` applies; the status and headers were already sent |
+| `log(r)` | After the answer was sent | Read everything; `r.log` |
+
+A script that answers with `respond` in `request` skips its own `response` and `body`.
+Other plugins' response phases still run on that answer.
+
+Declare the phase functions with `function name(r) {...}` (or assign
+`globalThis.request = ...`). A `const request = ...` at the top level is not seen.
+
+### The `r` object
+
+Reading. Every value is a string, or `undefined` when unset; `status` is a number.
+
+| Member | Value |
+| --- | --- |
+| `r.method` | Request method |
+| `r.path` | Request path, as the client sent it (before any rewrite) |
+| `r.query` | Raw query string, without `?` |
+| `r.host` | Host the request was sent to |
+| `r.clientIp` | Client address (after real-ip, when configured) |
+| `r.routeId`, `r.serviceId` | Ids of the route and its service |
+| `r.consumer` | Consumer name, once an authentication plugin identified it |
+| `r.status` | Answer status (`response`, `body`, `log`) |
+| `r.body` | Request body, when `read_request_body` is on (or another plugin read it) |
+| `r.phase` | `"request"`, `"response"`, `"body"` or `"log"` |
+| `r.var(name)` | Any gateway variable: `remote_addr`, `uri`, `request_uri`, `scheme`, `arg_<n>`, `http_<h>`, `cookie_<n>`, `uri_param_<n>`, `consumer_group_id`, `ctx_<name>`, and in the answer's phases `upstream_status`, `upstream_http_<h>`, `sent_http_<h>` |
+| `r.arg(name)` | Query argument |
+| `r.cookie(name)` | Cookie |
+| `r.header(name)` | Request header (any case, `-` or `_`) |
+| `r.responseHeader(name)` | Answer header, as the earlier plugins left it |
+
+Changing. Changes are recorded and applied once the function returns.
+
+| Method | Effect |
+| --- | --- |
+| `r.setHeader(name, value)` | Sets a header (replacing its values): the request's in `request`, the answer's in `response` |
+| `r.removeHeader(name)` | Removes a header, same rule |
+| `r.setPath(path)` | Path sent upstream (`request` only). The client's query is kept, unless `path` contains `?` |
+| `r.setStatus(code)` | Answer status (`response` only), `100` to `599` |
+| `r.setVar(name, value)` | Keeps `$ctx_<name>` for later plugins and phases (loggers, response-rewrite headers, the script's own later phases) |
+| `r.respond(status, body, headers)` | Answers: in `request` instead of the upstream, in `response` in place of its answer. A string body is sent as is; anything else as JSON with `content-type: application/json`. `headers` is an object of extra headers |
+| `r.log(...args)` | Writes the arguments, joined by spaces, at info on the `fuseone_gw::script` log target, with the route id |
+
+A method used in a phase where it has no meaning is ignored (`setPath` in `response` and
+`setStatus` in `request` log a warning). A status outside `100` to `599` in `setStatus` or
+`respond` is ignored.
+
+### Engine and limits
+
+Each worker thread compiles the script once, on its first request, and keeps the engine
+for the next ones. Top-level variables live on between calls on the same thread, but are
+never shared between threads nor kept across configuration changes: do not keep state in
+them.
+
+- **Time.** One call may run `timeout_ms`; past it the call is stopped. The top-level code
+  runs once when an engine loads, with up to 1 second.
+- **Memory.** The engine's heap is limited to `memory_limit_mb`, plus a 512 KiB stack.
+- An engine stopped by the time or memory limit is dropped, and the next call gets a fresh
+  one.
+- **No I/O.** There is no `fetch`, `XMLHttpRequest`, `require`, `setTimeout`, `std` or
+  `os`: no network, files, timers or modules. The standard built-ins (`JSON`, `Math`,
+  `RegExp`, `Date`, `Map`...) are there. The code runs in strict mode.
+
+To call a service, put an [http-callout](/plugins/http-callout/) before the script and
+read what it kept with `r.var("ctx_<name>")`.
+
+### Errors
+
+The script is compiled when the gateway builds the route's plugins. A syntax error, top-level code that throws
+or does not finish within a second, or a source without any of the four phase functions
+is a configuration error: the route answers `503`.
+
+At run time, a thrown error, a timeout or the memory limit:
+
+- with `on_error: "fail"` (the default): answers `500` with
+  `{"message":"script failed"}`. In `response`, that answer replaces the upstream's. In
+  `body`, where the status was already sent, the body becomes that message. The error
+  itself is logged, never sent to the client;
+- with `on_error: "continue"`: the request goes on as if the script had not run.
+
+Errors in `log` have no effect on the client.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `source` | required | The script |
+| `timeout_ms` | `10` | Time of one call in milliseconds, `1` to `1000` |
+| `memory_limit_mb` | `16` | Engine heap in MiB, `1` to `256` |
+| `max_body_size` | `1048576` | Bytes of the answer the `body` phase holds (the rest is cut), and of the request body read with `read_request_body`; `1` to `10485760` |
+| `read_request_body` | `false` | Read the request body before the plugins run, for `r.body` in `request` |
+| `on_error` | `fail` | `fail` (answer `500`) or `continue` |
+
+## Examples
+
+Require a tenant header and route each tenant to its own path prefix:
+
+```json
+{
+  "script": {
+    "source": "function request(r) {\n  const t = r.header('x-tenant');\n  if (!t || !/^[a-z0-9-]{1,32}$/.test(t)) return r.respond(400, { error: 'missing or invalid X-Tenant' });\n  r.setPath('/tenants/' + t + r.path);\n  r.setHeader('X-Tenant', t);\n}"
+  }
+}
+```
+
+```console
+$ curl -si http://gw.example.com/orders
+HTTP/1.1 400 Bad Request
+content-type: application/json
+
+{"error":"missing or invalid X-Tenant"}
+```
+
+Strip internal fields from JSON answers, and copy the status into a header:
+
+```json
+{
+  "script": {
+    "source": "function response(r) {\n  r.setHeader('X-Upstream-Status', String(r.status));\n}\nfunction body(r, text) {\n  if (!(r.responseHeader('content-type') || '').startsWith('application/json')) return;\n  const doc = JSON.parse(text);\n  delete doc.internal_id;\n  delete doc.debug;\n  return JSON.stringify(doc);\n}",
+    "max_body_size": 262144,
+    "timeout_ms": 20
+  }
+}
+```
+
+Use a risk score from an [http-callout](/plugins/http-callout/) to decide, with logic a
+condition cannot express:
+
+```json
+{
+  "http-callout": {
+    "uri": "https://risk.example.com/score?client=$consumer_name",
+    "variables": [{ "name": "risk", "source": "$.score" }]
+  },
+  "script": {
+    "source": "function request(r) {\n  const risk = Number(r.var('ctx_risk') || 0);\n  const amount = Number(r.arg('amount') || 0);\n  if (risk > 0.8 || (risk > 0.5 && amount > 1000)) return r.respond(403, { error: 'review required' });\n  r.setHeader('X-Risk', String(risk));\n}"
+  }
+}
+```
+
+Validate a field of a JSON request body:
+
+```json
+{
+  "script": {
+    "read_request_body": true,
+    "max_body_size": 65536,
+    "source": "function request(r) {\n  let doc;\n  try { doc = JSON.parse(r.body || ''); } catch (e) { return r.respond(400, { error: 'invalid JSON' }); }\n  if (!(doc.amount > 0)) return r.respond(422, { error: 'amount must be positive' });\n}"
+  }
+}
+```
+
+## Good practices
+
+- **Keep scripts short and single-purpose.** One script per concern is easier to review
+  than a router written in JavaScript. Keep the source in version control and paste it
+  into the route.
+- **Leave `on_error` at `fail` for checks.** A security check that fails open lets
+  everyone through when it breaks. Use `continue` only for cosmetic changes (a header, a
+  log line).
+- **Watch the budgets.** The default 10 ms is generous for header logic (a few
+  microseconds). Raise `timeout_ms` only for body rewrites of large answers, and lower
+  `max_body_size` to the answers you expect: the `body` phase holds the whole body and
+  the client waits for it.
+- **Guard `JSON.parse`.** An upstream error page is often HTML: check the content type or
+  use `try`/`catch`, or the script fails and, with `fail`, the client gets a `500`.
+- **Set your own `content-type` with a string body.** `r.respond(200, obj)` already sends
+  `application/json`; pass a string body when you give `content-type` yourself.
+- **Validate what goes into paths and headers.** Values read from the request are the
+  client's; check them before `setPath` or `setHeader`.
+- **Do not keep state in globals.** It is per thread and lost on reloads and on engine
+  restarts; use a rate-limit plugin or an external service for counters.
+
+## Observability
+
+- `fuseone_gw_script_total{route,phase,outcome}`: calls by outcome, `ok`, `responded`,
+  `error`, `timeout` or `memory`.
+- `fuseone_gw_script_duration_seconds{route,phase}`: time of each call.
+- Errors are logged at warn on the `fuseone_gw::script` target, with the route, the phase
+  and the error (the message and stack of a thrown exception); `r.log` writes at info on
+  the same target.
+
+In release builds a call costs about 2 µs empty, 6.5 µs reading three variables and
+setting a header, 7.5 µs answering JSON, and 63 µs rewriting a 1.2 KB JSON body (most of
+it QuickJS's JSON parse and stringify).
+
+## Limits and differences
+
+- `script` is FuseOne's own plugin (fuseone-gw only), after Gravitee's Groovy and
+  JavaScript policies. There is no Lua: it is the way to run custom logic on a route.
+- The `body` phase sees the body as text (invalid UTF-8 is replaced). Only gzip is
+  decoded: an answer in another encoding (`br`, `deflate`) is not given to `body`. Do not
+  declare `body` on routes whose upstream sends those encodings.
+- `r.path` is the client's path: a rewrite by [proxy-rewrite](/plugins/proxy-rewrite/) or
+  `setPath` changes what goes upstream, not `r.path`.

@@ -1,0 +1,199 @@
+---
+title: client-ip-allowlist
+description: Bind each OAuth2 client or consumer to the source IPs and networks it may call from.
+---
+
+`client-ip-allowlist` checks that each client calls from its own addresses: `app-a` only
+from `10.0.0.1` and `200.10.0.0/24`, `app-b` only from `172.16.0.0/12`. A stolen token or
+secret is then useless from anywhere else. It is FuseOne's own plugin, after FuseOne's
+Gravitee client IP allowlist policy, and runs on fuseone-gw only.
+
+## When to use it
+
+- Partners call your API from fixed egress addresses and you want their credentials bound
+  to those addresses.
+- Machine-to-machine OAuth2 clients (`client_credentials`) that should only ever call
+  from your data center or a cloud NAT.
+- Protect the authorization server itself: refuse token requests for a client from
+  addresses it does not own (`token_request`), so a leaked client secret cannot mint
+  tokens elsewhere.
+- Per-tenant network restrictions, with the tenant id taken from a variable an earlier
+  plugin set.
+
+Use [`ip-restriction`](/plugins/access-restrictions/) when the same addresses apply to
+every caller of a route, and [`consumer-restriction`](/plugins/consumer-restriction/)
+when the rule is which consumers may call, not from where.
+
+## How it works
+
+The plugin runs in the access phase at priority 2410: after the authentication plugins
+(rewrite phase) have named the caller, before `consumer-restriction` (2400).
+
+1. It reads the client id from `client_id_source`:
+   - `oauth` (default): the client id [`oidc-jwt`](/plugins/oidc-jwt/) took from the
+     token it validated (`$ctx_oauth_client_id`). Needs `oidc-jwt` on the route;
+   - `consumer`: the username of the consumer an auth plugin identified;
+   - `var`: the variable named by `client_id_var` (`http_x_client_id`, `ctx_tenant`...);
+   - `token_request`: the token request itself, on an authorization server's token
+     endpoint (see [Token requests](#token-requests)).
+2. It takes the client's address: the connection's, the client named by
+   `--real-ip-header` on trusted proxies, or what [`real-ip`](/plugins/real-ip/) set. An
+   IPv4-mapped address (`::ffff:10.0.0.1`) matches IPv4 rules. Nothing is resolved by DNS.
+3. A registered client whose address is in its rule passes. A registered client from
+   another address is refused. An unregistered client is refused, unless
+   `unknown_client_action` is `allow`.
+
+The client id and the address are left in `$ctx_client_ip_allowlist_client_id` and
+`$ctx_client_ip_allowlist_client_ip` for later plugins and the logs.
+
+Refusals answer `{"message": ..., "error_key": ...}`:
+
+| `error_key` | Status | When |
+| --- | --- | --- |
+| `CLIENT_IP_ALLOWLIST_FORBIDDEN` | `rejected_code` | A registered client from an address outside its rule |
+| `CLIENT_IP_ALLOWLIST_UNKNOWN_CLIENT` | `rejected_code` | An unregistered client, with `deny` |
+| `CLIENT_IP_ALLOWLIST_CLIENT_ID_MISMATCH` | `rejected_code` | A token request naming two different clients |
+| `CLIENT_IP_ALLOWLIST_NO_CLIENT_ID` | `401` | No client id (with `oauth`: no `oidc-jwt` before it) |
+| `CLIENT_IP_ALLOWLIST_UNSUPPORTED_GRANT` | `400` | A token request without a supported grant |
+| `CLIENT_IP_ALLOWLIST_INVALID_REQUEST` | `400` | An ambiguous token request |
+| `CLIENT_IP_ALLOWLIST_BODY_TOO_LARGE` | `413` | A token request over `max_body_size` |
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"message":"Your IP address is not allowed for this client","error_key":"CLIENT_IP_ALLOWLIST_FORBIDDEN"}
+```
+
+### Token requests
+
+With `client_id_source: token_request`, the plugin goes on the route of the token
+endpoint (Keycloak: `/realms/<realm>/protocol/openid-connect/token`), and only there.
+It reads the body (up to `max_body_size`) and finds the client in
+`Authorization: Basic`, the form's `client_id`, and the `iss` and `sub` of a
+`client_assertion` (the server still checks the assertion's signature). The request
+passes only when the authorization server cannot read it as another client:
+
+- Supported grants: `client_credentials`, `authorization_code`, `refresh_token`,
+  `password`, token exchange, device code and CIBA. Any other grant, or none, answers
+  400.
+- Basic, form and assertion naming different clients: `CLIENT_ID_MISMATCH`.
+- Refused with 400 as ambiguous: a Basic client id containing `%` or `+`, a Basic value
+  without `:` or not base64, more than one `Authorization` header, a repeated
+  `client_id`, `client_assertion` or `grant_type`, a bad `%` escape, an unreadable
+  assertion, or a client parameter (`client_id`, `client_secret`, `client_assertion*`,
+  `grant_type`) in the query string. Encoded field names count (`client%5Fid` is
+  `client_id`).
+- `OPTIONS` (the CORS preflight) goes on unchecked.
+
+Because every request without a supported grant answers 400, do not put this mode on a
+route that also serves introspection, revocation or logout.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `client_id_source` | `oauth` | `oauth`, `consumer`, `var` or `token_request` |
+| `client_id_var` | | The variable to read with `var` (a leading `$` is dropped). Required with `var`, refused otherwise |
+| `rules` | required | `[{"client_id": "...", "ips": ...}]` |
+| `rules[].client_id` | required | The client id or consumer name. Trimmed; must not be empty |
+| `rules[].ips` | required | Addresses and CIDR networks, IPv4 or IPv6: a list, or one string separated by commas, semicolons or spaces |
+| `unknown_client_action` | `deny` | `deny`: only registered clients pass. `allow`: the rules bind only the clients they name |
+| `rejected_code` | `403` | Status for forbidden, unknown and mismatched clients, `400` to `599` |
+| `max_body_size` | `16384` | `token_request` only: the largest body read, `1` to `1048576`; larger bodies answer 413 |
+
+Rows with the same `client_id` add up. A registered client with no address is refused
+everything. An entry that is not an address or network refuses the whole configuration
+(the route answers 503). Request ids are compared exactly: case matters and they are not
+trimmed. Unknown fields are refused.
+
+## Examples
+
+Partners' OAuth2 clients, tokens validated by `oidc-jwt`, each bound to its networks:
+
+```json
+{
+  "plugins": {
+    "oidc-jwt": { "provider": "keycloak", "issuer": "https://sso.example.com/realms/partners" },
+    "client-ip-allowlist": {
+      "client_id_source": "oauth",
+      "rules": [
+        { "client_id": "acme-billing", "ips": "198.51.100.10, 198.51.100.11" },
+        { "client_id": "globex-sync", "ips": ["203.0.113.0/24", "2001:db8:42::/48"] }
+      ],
+      "unknown_client_action": "deny"
+    }
+  }
+}
+```
+
+The token endpoint of a Keycloak realm, so client secrets only work from the clients' own
+networks; clients without a rule keep working:
+
+```json
+{
+  "uri": "/realms/partners/protocol/openid-connect/token",
+  "methods": ["POST", "OPTIONS"],
+  "plugins": {
+    "client-ip-allowlist": {
+      "client_id_source": "token_request",
+      "rules": [{ "client_id": "acme-billing", "ips": "198.51.100.0/28" }],
+      "unknown_client_action": "allow",
+      "max_body_size": 8192
+    }
+  }
+}
+```
+
+```bash
+curl -i https://sso.example.com/realms/partners/protocol/openid-connect/token \
+  -u acme-billing:secret -d grant_type=client_credentials   # from 192.0.2.50
+# HTTP/1.1 403 Forbidden
+# {"message":"Your IP address is not allowed for this client","error_key":"CLIENT_IP_ALLOWLIST_FORBIDDEN"}
+```
+
+Consumers authenticated by `key-auth`, with the office network from a shared
+[list](/plugins/security/#waf-and-named-lists):
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "client-ip-allowlist": {
+      "client_id_source": "consumer",
+      "rules": [{ "client_id": "reporting-job", "ips": ["$list://datacenter"] }]
+    }
+  }
+}
+```
+
+## Good practices
+
+- Behind a load balancer, set `--trusted-addresses` and `--real-ip-header` on the
+  gateway, or put [`real-ip`](/plugins/real-ip/) on the route. Never point
+  `client_id_source: var` or your rules at a forwarded header the client can write.
+- Protect both ends: `token_request` on the token endpoint and `oauth` on the APIs. A
+  token obtained legitimately cannot then be replayed from elsewhere.
+- Start with `unknown_client_action: allow` while you collect every client's addresses,
+  then switch to `deny`.
+- Keep addresses in `ip` lists when several routes share them.
+- Combine with [`client-cert`](/plugins/client-cert/) or tokens bound to a certificate
+  for partners whose addresses change.
+
+## Observability
+
+- `fuseone_gw_client_ip_allowlist_total{route, outcome}`, with `outcome` one of `ok`,
+  `unknown_allowed`, `preflight`, `forbidden`, `unknown_client`, `mismatch`,
+  `no_client_id`, `unsupported_grant`, `invalid_request` or `too_large`.
+- Each refusal is logged at `warn` under the target `fuseone_gw::client_ip_allowlist`,
+  with the route, error key, client id (when known) and address.
+- `$ctx_client_ip_allowlist_client_id` and `$ctx_client_ip_allowlist_client_ip` for log
+  formats.
+
+## Limits and differences
+
+- fuseone-gw only: there is no APISIX plugin with this name.
+- Gravitee's policy ignored entries it could not read and logged them; this plugin
+  refuses the configuration instead.
+- The rules are compiled once per configuration: a request costs a map lookup and a few
+  comparisons.

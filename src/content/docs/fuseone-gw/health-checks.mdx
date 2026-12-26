@@ -11,9 +11,10 @@ gateway keeps sending it a share of the requests until something tells it to sto
 Health checks are that something. Retries cover the requests that reach a broken node
 before the health check notices it.
 
-fuseone-gw implements APISIX's health checks: the same fields, the same defaults and the
-same counting rules. The conformance bench runs the same failure scenarios against
-both gateways and gets the same answers.
+Health checks keep the configuration format of APISIX's: the same fields, the same
+defaults and the same counting rules, so upstreams moved from APISIX keep their checks.
+The conformance bench runs the same failure scenarios against both gateways and gets the
+same answers.
 
 ## The three mechanisms
 
@@ -199,4 +200,6 @@ are in the same panel.
 - A node given as a domain name is resolved at each probe. APISIX turns it into one node
   per address.
 - Changing `checks` starts the counts again from scratch.
-- No control API (`/v1/healthcheck`); changes of state are in the logs.
+- No control API (`/v1/healthcheck`). Each change of health is logged as a warning, and
+  each data plane reports its nodes' health to the control plane (on a change, and every
+  30 seconds); the console shows it under **Monitoring**.

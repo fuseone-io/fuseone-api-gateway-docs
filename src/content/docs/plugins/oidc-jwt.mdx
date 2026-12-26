@@ -3,36 +3,69 @@ title: oidc-jwt
 description: Access tokens of Keycloak, Okta, Auth0, Entra ID or any OpenID Connect provider as application credentials.
 ---
 
-`oidc-jwt` lets applications call your APIs with the access tokens their identity provider
-issues them, the way Gravitee's JWT plan does. Tokens are verified locally with the
-provider's public keys, so the provider is not called on each request. Presets know where
-Keycloak, Okta, Auth0 and Microsoft Entra ID put the client id, roles and scopes.
+`oidc-jwt` lets applications call your APIs with the access tokens their identity
+provider issues them, the way Gravitee's JWT plan does. Tokens are verified in the
+gateway with the provider's public keys, so the provider is not called on each request.
+The token's OAuth2 client names a [consumer](/plugins/authentication/#consumers).
+Presets know where Keycloak, Okta, Auth0 and Microsoft Entra ID put the client id, roles
+and scopes. This is a FuseOne plugin; APISIX has no plugin of this name.
 
-:::caution[FuseOne Gateway only]
-`oidc-jwt` runs on fuseone-gw. Authentication phase, priority 2505.
-:::
+## When to use it
 
-## How a request is checked
+- Machine-to-machine APIs whose clients get tokens with the client credentials grant,
+  each OAuth2 client a consumer with its own limits and plugins.
+- APIs that require realm roles, Keycloak client roles, Okta groups, Auth0 permissions
+  or Entra app roles, and scopes.
+- Multi-tenant Entra ID apps that accept tokens from a list of tenants.
+- Sending the user or client identity upstream as headers (`claims_to_headers`).
+- Per-client source IP allowlists with [client-ip-allowlist](/plugins/client-ip-allowlist/),
+  which reads the token's client.
 
-1. The token is read from `Authorization: Bearer <token>`, else the `access_token` query argument.
-2. Its signature is verified with the provider's JWKS (named by the discovery document of
-   `issuer`, or given as `discovery`, `jwks_uri` or `public_key`). Keys are kept for
-   `jwks_cache_ttl` seconds and fetched again for an unknown `kid` (at most every 10 s);
-   if the provider cannot be reached, the keys fetched before keep being used.
-3. `iss` must be `issuer`, `aud` one of `audience` (when set; a token without `aud` is then
-   refused), `exp` and `nbf` must hold, with `clock_skew` seconds of tolerance. With the
-   Keycloak preset, `typ` must be `Bearer`: ID and refresh tokens are refused.
+Pick [openid-connect](/plugins/openid-connect/) for opaque tokens that must be
+introspected. Pick [jwt-auth](/plugins/jwt-auth/) when each client signs its own tokens
+with a key you register on its consumer.
+
+## How it works
+
+`oidc-jwt` runs in the rewrite phase, priority 2505: after jwt-auth, before key-auth.
+
+1. The token is read from `Authorization: Bearer <token>`, else the `access_token` query
+   argument.
+2. Its `alg` must be one of `algorithms`. Its signature is verified with the provider's
+   JWKS (named by the discovery document of `issuer`, or given as `discovery`,
+   `jwks_uri` or `public_key`). Keys are kept for `jwks_cache_ttl` seconds and fetched
+   again for an unknown `kid` (at most every 10 s). If the provider cannot be reached,
+   the keys fetched before keep being used. JWKS entries for encryption, for another
+   algorithm, or symmetric, are skipped.
+3. `exp` is required. `exp` and `nbf` must hold, with `clock_skew` seconds of tolerance.
+   `iss` must be `issuer` when it is set. `aud` must be one of `audience` when that is
+   set; a token without `aud` is then refused. A `typ` claim, when present, must be one
+   of `token_types` (Keycloak preset: `Bearer`, so ID and refresh tokens are refused).
 4. The client claim names the application: its consumer has the credential
-   `{"oidc-jwt": {"client_id": "..."}}`.
+   `{"oidc-jwt": {"client_id": "..."}}`. The client id is also stored in
+   `$ctx_oauth_client_id`.
 5. `required_roles`, `required_client_roles` (Keycloak) and `required_scopes` must all be
    held, else **403**.
-6. `claims_to_headers` sends claims upstream. Client headers of those names are always
-   replaced or removed.
+6. `claims_to_headers` sends claims upstream; client headers of those names are replaced
+   or removed. `propagate_auth_header: false` removes the token before proxying.
 
-Failures answer **401** `{"message": ...}` with `WWW-Authenticate: Bearer realm="oidc"`:
-`Missing JWT token in request`, `Invalid JWT token`, `JWT token expired` or
-`Invalid consumer`. When the keys cannot be had at all, **503**
-`Unable to verify the JWT token`.
+Consumer of an application:
+
+```json
+{ "username": "orders-batch", "plugins": { "oidc-jwt": { "client_id": "orders-batch" } } }
+```
+
+| Case | Answer |
+| --- | --- |
+| No token | 401 `{"message":"Missing JWT token in request"}` |
+| Bad signature, algorithm, issuer, audience, `typ` or tenant; not yet valid | 401 `{"message":"Invalid JWT token"}` |
+| Expired | 401 `{"message":"JWT token expired"}` |
+| The client is no consumer (with `consumer_required`) | 401 `{"message":"Invalid consumer"}` |
+| A role, client role or scope missing | 403 `{"message":"Insufficient permissions"}` |
+| The provider's keys cannot be had at all | 503 `{"message":"Unable to verify the JWT token"}` |
+
+401 answers carry `WWW-Authenticate: Bearer realm="oidc"`. With `anonymous_consumer`, the
+401 cases go on as that consumer instead.
 
 ## Providers
 
@@ -45,55 +78,80 @@ Failures answer **401** `{"message": ...}` with `WWW-Authenticate: Bearer realm=
 | `generic` (default) | `azp`, else `client_id`, else `aud` | set `roles_claim` | `scope` | |
 
 `client_id_claim`, `roles_claim` and `scopes_claim` override the preset. Claim paths are
-dotted (`realm_access.roles`); scopes may be a space-separated string or a list.
+dotted (`realm_access.roles`); scopes may be a space-separated string or a list. When a
+client claim is a list (such as `aud`), the first value held by a consumer names it.
 
 ## Configuration
 
 | Field | Default | Description |
 | --- | --- | --- |
 | `provider` | `generic` | `keycloak`, `okta`, `auth0`, `entra` or `generic` |
-| `issuer` | | The provider's issuer (Keycloak: the realm URL). Entra multi-tenant: `https://login.microsoftonline.com/{tenantid}/v2.0` |
-| `discovery`, `jwks_uri`, `public_key` | | Where the keys come from, instead of the issuer's discovery document |
-| `algorithms` | `["RS256"]` | Allowed signature algorithms (RS, PS, ES, EdDSA; HMAC is refused) |
+| `issuer` | | The provider's issuer, an http(s) URL (Keycloak: the realm URL). Its discovery document is `<issuer>/.well-known/openid-configuration`. Entra multi-tenant: `https://login.microsoftonline.com/{tenantid}/v2.0` |
+| `discovery` | | Discovery document URL, instead of the issuer's |
+| `jwks_uri` | | JWKS URL, instead of discovery. Not with `public_key` |
+| `public_key` | | PEM public key (RSA, EC or Ed25519), instead of a JWKS |
+| `algorithms` | `["RS256"]` | Allowed algorithms: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`. HMAC is refused |
 | `audience` | | A string or a list; the token's `aud` must hold one |
-| `token_types` | Keycloak: `["Bearer"]` | Allowed `typ` claims |
-| `clock_skew` | `0` | Seconds of tolerance on `exp` and `nbf` |
-| `client_id_claim`, `roles_claim`, `scopes_claim` | the provider's | Claims read |
-| `consumer_required` | `true` | Refuse tokens whose client is no application |
+| `token_types` | Keycloak: `["Bearer"]` | Allowed `typ` claims, checked when the token has one |
+| `clock_skew` | `0` | Seconds of tolerance on `exp` and `nbf`, not negative |
+| `client_id_claim` | the provider's | A claim or a list, tried in order |
+| `roles_claim` | the provider's | A dotted claim path or a list; required for `required_roles` with `generic` |
+| `scopes_claim` | the provider's | A dotted claim path |
+| `consumer_required` | `true` | Refuse tokens whose client is no consumer |
 | `anonymous_consumer` | | Consumer used when the token is missing or refused |
-| `required_roles`, `required_scopes` | | All must be held |
-| `required_client_roles` | | Keycloak: `{"<client>": ["role"]}` from `resource_access` |
-| `allowed_tenants` | | Entra: tenants (`tid`) accepted |
-| `claims_to_headers` | | `{"X-User-ID": "sub", "X-Roles": "realm_access.roles"}`; lists are joined with commas |
-| `propagate_auth_header` | `true` | `false` removes the token before proxying |
-| `jwks_cache_ttl` | `300` | Seconds |
-| `timeout` | `3000` | Milliseconds, for discovery and JWKS |
+| `required_roles` | `[]` | Roles that must all be held |
+| `required_client_roles` | `{}` | Keycloak only: `{"<client>": ["role"]}` from `resource_access.<client>.roles` |
+| `required_scopes` | `[]` | Scopes that must all be held |
+| `allowed_tenants` | `[]` | Entra only: tenants (`tid`) accepted |
+| `claims_to_headers` | `{}` | `{"X-User-ID": "sub", "X-Roles": "realm_access.roles"}`; lists are joined with commas, objects sent as JSON |
+| `propagate_auth_header` | `true` | `false` removes the token (header or query argument) before proxying |
+| `jwks_cache_ttl` | `300` | Seconds, at least 1 |
+| `timeout` | `3000` | Milliseconds for discovery and JWKS fetches, 1 to 60000 |
 | `ssl_verify` | `true` | Verify the provider's certificate |
-| `realm` | `oidc` | Realm of `WWW-Authenticate` |
+| `realm` | `oidc` | Realm of `WWW-Authenticate`: printable ASCII without `"` or `\`, 1 to 128 characters |
+
+Unknown fields are refused. One of `issuer`, `discovery`, `jwks_uri` or `public_key` is
+required.
 
 ## Examples
 
-Keycloak, with a realm role and a client role:
+Keycloak, with a realm role and a client role, the user id sent upstream and the token
+kept from it:
 
 ```json
 {
-  "provider": "keycloak",
-  "issuer": "https://sso.example.com/realms/acme",
-  "required_roles": ["orders-reader"],
-  "required_client_roles": { "orders-api": ["read"] },
-  "claims_to_headers": { "X-User-ID": "sub" },
-  "propagate_auth_header": false
+  "plugins": {
+    "oidc-jwt": {
+      "provider": "keycloak",
+      "issuer": "https://sso.example.com/realms/acme",
+      "required_roles": ["orders-reader"],
+      "required_client_roles": { "orders-api": ["read"] },
+      "claims_to_headers": { "X-User-ID": "sub" },
+      "propagate_auth_header": false
+    }
+  }
 }
+```
+
+```bash
+TOKEN=$(curl -s https://sso.example.com/realms/acme/protocol/openid-connect/token \
+  -d grant_type=client_credentials -d client_id=orders-batch -d client_secret=... | jq -r .access_token)
+curl -i https://api.example.com/orders -H "Authorization: Bearer $TOKEN"
+# HTTP/1.1 200 OK   (upstream got X-Consumer-Username: orders-batch and X-User-ID)
 ```
 
 Auth0 machine-to-machine tokens with RBAC permissions:
 
 ```json
 {
-  "provider": "auth0",
-  "issuer": "https://acme.eu.auth0.com/",
-  "audience": "https://api.acme.com",
-  "required_roles": ["read:orders"]
+  "plugins": {
+    "oidc-jwt": {
+      "provider": "auth0",
+      "issuer": "https://acme.eu.auth0.com/",
+      "audience": "https://api.acme.com",
+      "required_roles": ["read:orders"]
+    }
+  }
 }
 ```
 
@@ -101,12 +159,62 @@ Entra ID, any of two tenants:
 
 ```json
 {
-  "provider": "entra",
-  "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
-  "audience": "api://orders",
-  "allowed_tenants": ["<tenant 1>", "<tenant 2>"],
-  "required_roles": ["Orders.Read"]
+  "plugins": {
+    "oidc-jwt": {
+      "provider": "entra",
+      "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
+      "audience": "api://orders",
+      "allowed_tenants": ["<tenant 1>", "<tenant 2>"],
+      "required_roles": ["Orders.Read"]
+    }
+  }
 }
 ```
 
-Revoked tokens stay valid until they expire: keep access token lifetimes short.
+Users' tokens of any client, checked for a scope, without consumers:
+
+```json
+{
+  "plugins": {
+    "oidc-jwt": {
+      "provider": "okta",
+      "issuer": "https://acme.okta.com/oauth2/default",
+      "audience": "api://default",
+      "consumer_required": false,
+      "required_scopes": ["orders.read"],
+      "claims_to_headers": { "X-User-ID": "sub" }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Always set `issuer`. With only `jwks_uri` or `public_key`, `iss` is not checked, and a
+  token of another realm signed with the same keys would pass.
+- Set `audience` so tokens issued for another API are refused.
+- Revoked tokens stay valid until they expire: keep access token lifetimes short
+  (5 to 15 minutes).
+- Keep `consumer_required: true` for application APIs; then a new client must be
+  registered as a consumer before it can call.
+- Leave the default `algorithms` unless your provider signs with another one; the list
+  is the guard against algorithm confusion.
+- Set `propagate_auth_header: false` when the upstream does not need the token, and pass
+  the claims it needs with `claims_to_headers`.
+- Pair with [client-cert](/plugins/client-cert/) and `token_binding` for tokens bound to a
+  client certificate, and with [consumer-restriction](/plugins/consumer-restriction/) to
+  narrow a route to some applications.
+
+:::caution
+With `anonymous_consumer`, a request without a valid token goes on without
+`claims_to_headers` being applied, so headers of those names that the client sent reach
+the upstream. Do not trust them on such routes, or remove them with `proxy-rewrite`.
+:::
+
+## Observability
+
+- `$ctx_oauth_client_id`: the token's client, for log formats and later plugins
+  ([client-ip-allowlist](/plugins/client-ip-allowlist/) reads it).
+- `$consumer_name` and `X-Consumer-Username` upstream: the consumer it names.
+- JWKS fetch failures are logged at error (`the realm's keys cannot be fetched`), and at
+  warn when older keys are kept.

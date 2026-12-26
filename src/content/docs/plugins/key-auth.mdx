@@ -1,0 +1,135 @@
+---
+title: key-auth
+description: Identify the consumer by an API key sent in a header or a query argument.
+---
+
+`key-auth` reads an API key from a request header or query argument and finds the
+consumer that holds it. Requests without a known key are refused with 401. It keeps the
+configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Server-to-server APIs where you hand each client a key.
+- Partner access with a key per partner, and a [consumer](/plugins/authentication/#consumers)
+  per partner for its own rate limits.
+- A free tier: unknown callers go on as an `anonymous_consumer` with a strict limit.
+- Quick protection of an internal API behind the gateway.
+
+Pick another plugin when keys are not enough: [hmac-auth](/plugins/hmac-auth/) signs each
+request so a captured request cannot be changed or replayed later, and
+[oidc-jwt](/plugins/oidc-jwt/) takes tokens your identity provider already issues.
+
+## How it works
+
+`key-auth` runs in the rewrite phase, priority 2500, the last of the consumer auth
+plugins.
+
+1. It reads the key from the `header` (default `apikey`). If the header is absent, it
+   reads the `query` argument (default `apikey`).
+2. It looks the key up among the consumers' `key-auth` credentials.
+3. On a match, the request goes on as that consumer: the consumer's plugins join the
+   route's, and the upstream gets `X-Consumer-Username`.
+
+Each consumer carries its key:
+
+```json
+{ "username": "acme", "plugins": { "key-auth": { "key": "k-7f3c9a1e2b" } } }
+```
+
+Refusals answer **401** with `WWW-Authenticate: apikey realm="key"` and a JSON body:
+
+| Case | Body |
+| --- | --- |
+| No key in the header or query | `{"message":"Missing API key in request"}` |
+| Key held by no consumer | `{"message":"Invalid API key in request"}` |
+| `anonymous_consumer` names no consumer | `{"message":"Invalid user authorization"}` |
+
+With `anonymous_consumer`, a missing or unknown key does not answer 401: the request goes
+on as that consumer.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `header` | `apikey` | Request header that holds the key (case-insensitive) |
+| `query` | `apikey` | Query argument read when the header is absent |
+| `hide_credentials` | `false` | Remove the header and the query argument before proxying |
+| `realm` | `key` | Realm of `WWW-Authenticate`: printable ASCII without `"` or `\`, 1 to 128 characters |
+| `anonymous_consumer` | | Consumer used when the key is missing or unknown |
+
+Credential on the consumer:
+
+| Field | Description |
+| --- | --- |
+| `key` | Required. The API key; unique across consumers. May be a `$secret://` or `$env://` reference |
+
+## Examples
+
+Keys in `X-API-Key`, removed before the request reaches the upstream:
+
+```json
+{
+  "plugins": {
+    "key-auth": { "header": "X-API-Key", "hide_credentials": true }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/orders -H 'X-API-Key: k-7f3c9a1e2b'
+# HTTP/1.1 200 OK   (upstream got X-Consumer-Username: acme, no X-API-Key)
+
+curl -i https://api.example.com/orders
+# HTTP/1.1 401 Unauthorized
+# WWW-Authenticate: apikey realm="key"
+# {"message":"Missing API key in request"}
+```
+
+A free tier: callers without a key share 10 requests a minute as `guest`, consumers with a
+key get their own limits from their consumer:
+
+```json
+{
+  "plugins": {
+    "key-auth": { "anonymous_consumer": "guest", "hide_credentials": true }
+  }
+}
+```
+
+```json
+{
+  "username": "guest",
+  "plugins": { "limit-count": { "count": 10, "time_window": 60, "rejected_code": 429 } }
+}
+```
+
+Only some consumers may call the route:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "consumer-restriction": { "whitelist": ["acme", "globex"] }
+  }
+}
+```
+
+## Good practices
+
+- Store keys as `$secret://` references on the consumer, not in clear text in the
+  configuration.
+- Prefer the header to the query argument: query strings end up in access logs, browser
+  history and proxies. If you accept keys in the query, set `hide_credentials: true` so
+  the upstream does not log them either.
+- Use long random keys (32 bytes or more) and one key per client, so a leaked key can be
+  revoked without affecting others.
+- Combine with [consumer-restriction](/plugins/consumer-restriction/) to narrow a route
+  to some consumers, and with `limit-count` on each consumer.
+- A key is a bearer secret: anyone who has it can use it. Serve the route over TLS only.
+
+## Limits and differences
+
+- The consumer `credentials` resource is not supported yet: credentials live in the
+  consumer's `plugins`.
+- `X-Consumer-Username`, `X-Consumer-Custom-ID` and `X-Credential-Identifier` sent by the
+  client are always removed, on every route.

@@ -1,0 +1,104 @@
+---
+title: graphql-depth-limit
+description: Refuse GraphQL queries whose selections nest deeper than a limit.
+---
+
+`graphql-depth-limit` refuses GraphQL queries nested deeper than `max_depth`, with 400.
+It is the cheapest defense against queries that follow relations in a loop
+(`user { friends { friends { friends ... } } }`) to make the server load huge graphs.
+
+## When to use it
+
+- A public or partner GraphQL API, where clients write their own queries.
+- A schema with cycles (users and friends, orders and customers), where nesting has no
+  natural end.
+- Next to [graphql-complexity](/plugins/graphql-complexity/): depth stops deep queries,
+  complexity stops wide ones and large lists.
+- If clients may send only known queries, [graphql-allowlist](/plugins/graphql-allowlist/)
+  is stricter and makes a depth limit unnecessary.
+
+## How it works
+
+The plugin runs in the access phase at priority 505, after authentication and the
+allowlist, before [graphql-complexity](/plugins/graphql-complexity/). It reads the `query`
+field of a JSON request body, as described in
+[How they work](/plugins/graphql/#how-they-work); requests without one go through
+unchecked.
+
+The depth is the deepest nesting of braces `{ }` in the query. Braces inside double-quoted
+strings (with their `\` escapes) do not count. The operation's own braces count as one
+level, so:
+
+| Query | Depth |
+| --- | --- |
+| `{ me { id } }` | 2 |
+| `query { user(id: 1) { friends { name } } }` | 3 |
+| `{ search(filter: { tag: "a{b" }) { id } }` | 2 (the input object is a level; the `{` in the string is not) |
+
+Input objects in arguments (`filter: { ... }`) and fragments' bodies count as braces too.
+Fragments are not expanded: a fragment's depth is counted where it is defined, not where
+it is spread.
+
+A query deeper than `max_depth` answers:
+
+```
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"message":"GraphQL query depth (12) exceeds maximum of 8"}
+```
+
+With `action: "log"`, the request goes on and the gateway logs
+`graphql-depth-limit: GraphQL query depth (12) exceeds maximum of 8 (log-only mode)`.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `max_depth` | `10` | Deepest nesting allowed, 1 to 100 |
+| `action` | `reject` | `reject` answers 400; `log` only logs a warning |
+
+## Examples
+
+Allow eight levels, enough for most real screens:
+
+```json
+{ "plugins": { "graphql-depth-limit": { "max_depth": 8 } } }
+```
+
+```console
+$ curl -si https://api.example.com/graphql -H 'Content-Type: application/json' \
+    -d '{"query":"{ a { b { c { d { e { f { g { h { i } } } } } } } } }"}'
+HTTP/1.1 400 Bad Request
+...
+{"message":"GraphQL query depth (9) exceeds maximum of 8"}
+```
+
+Measure first: log the queries that would be refused at five levels, without refusing
+any:
+
+```json
+{ "plugins": { "graphql-depth-limit": { "max_depth": 5, "action": "log" } } }
+```
+
+## Good practices
+
+- Count the depth of the deepest query your own apps send and set `max_depth` a level or
+  two above it. Values between 6 and 12 suit most schemas.
+- Remember that fragments are not expanded: a client can nest deeper by spreading
+  fragments inside each other. Pair the limit with
+  [graphql-complexity](/plugins/graphql-complexity/), and keep a depth limit in the
+  GraphQL server as well.
+- The check is a byte scan, so it costs almost nothing even on large queries; put it on
+  every GraphQL route.
+
+## Observability
+
+The plugin has no metrics. Refusals are in the access log with status 400; in log mode,
+look for the `graphql-depth-limit:` warnings in the gateway's log.
+
+## Limits and differences
+
+- Only the `query` of a JSON body is checked (see
+  [How they work](/plugins/graphql/#how-they-work)).
+- Unbalanced closing braces lower the count and never raise it.

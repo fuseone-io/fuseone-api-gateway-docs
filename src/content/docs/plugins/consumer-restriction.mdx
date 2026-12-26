@@ -1,0 +1,136 @@
+---
+title: consumer-restriction
+description: Allow or deny requests by consumer, consumer group, route or service, optionally per HTTP method.
+---
+
+`consumer-restriction` lets a request through or refuses it by who the caller is (the
+consumer an auth plugin identified, or its consumer group) or, from the consumer's side,
+by which route or service it calls. Rules can be per HTTP method. It keeps the
+configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- A route that only some consumers may call (`whitelist` of consumer names).
+- A route for a plan or a partner tier (`type: consumer_group_id`).
+- Read-only access for some consumers (`allowed_by_methods`: `GET` only).
+- Blocking one consumer at once without deleting it (`blacklist`).
+- On a consumer: the routes or services it may call (`type: route_id` or `service_id`).
+
+Pick [opa](/plugins/opa/) when the rule needs more than names and methods (paths,
+headers, time). The plugin only reads the consumer another plugin found: put
+[key-auth](/plugins/key-auth/), [jwt-auth](/plugins/jwt-auth/),
+[oidc-jwt](/plugins/oidc-jwt/) or another consumer plugin on the same route.
+
+## How it works
+
+`consumer-restriction` runs in the access phase, priority 2400, after every rewrite-phase
+auth plugin.
+
+1. It takes the value of `type`: the consumer's name, the consumer's group, the route's id
+   or the service's id. With no value (no consumer identified, or a route without a
+   service), it answers **401**
+   `{"message":"The request is rejected, please check the <type> for this request"}`.
+2. A value in `blacklist` is refused.
+3. With a `whitelist`, a value not in it is refused.
+4. With `allowed_by_methods`, for a value not in the `whitelist`: the first rule whose
+   `user` is the value must list the request's method. A value with no rule is allowed.
+
+Refusals answer `rejected_code` (403) with `{"message":"The <type> is forbidden."}` or
+`rejected_msg`.
+
+Placed on a consumer or consumer group, the plugin joins every route that consumer calls.
+With `type: route_id` or `service_id`, it then limits what the consumer may reach.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `type` | `consumer_name` | `consumer_name`, `consumer_group_id`, `route_id` or `service_id` |
+| `whitelist` | | Values allowed; at least one item when given |
+| `blacklist` | | Values refused, checked first; at least one item when given |
+| `allowed_by_methods` | | `[{"user": "<value>", "methods": ["GET", ...]}]`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `CONNECT`, `TRACE`, `PURGE` |
+| `rejected_code` | `403` | Status of a refusal, at least 200 |
+| `rejected_msg` | | Message of a refusal; default `The <type> is forbidden.` |
+
+One of `whitelist`, `blacklist` or `allowed_by_methods` is required.
+
+## Examples
+
+Only two partners may call the route:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "consumer-restriction": { "whitelist": ["acme", "globex"] }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/partners/orders -H 'apikey: <initech key>'
+# HTTP/1.1 403 Forbidden
+# {"message":"The consumer_name is forbidden."}
+```
+
+Consumers of the `premium` and `enterprise` groups only, with a custom answer:
+
+```json
+{
+  "plugins": {
+    "oidc-jwt": { "provider": "keycloak", "issuer": "https://sso.example.com/realms/acme" },
+    "consumer-restriction": {
+      "type": "consumer_group_id",
+      "whitelist": ["premium", "enterprise"],
+      "rejected_code": 402,
+      "rejected_msg": "This API needs a premium plan"
+    }
+  }
+}
+```
+
+`reporting` may only read, everyone else identified may do anything:
+
+```json
+{
+  "plugins": {
+    "basic-auth": {},
+    "consumer-restriction": {
+      "allowed_by_methods": [{ "user": "reporting", "methods": ["GET", "HEAD"] }]
+    }
+  }
+}
+```
+
+On a consumer, limiting it to the services of one product:
+
+```json
+{
+  "username": "mobile-app",
+  "plugins": {
+    "key-auth": { "key": "$secret://vault/1/mobile/key" },
+    "consumer-restriction": { "type": "service_id", "whitelist": ["orders", "catalog"] }
+  }
+}
+```
+
+## Good practices
+
+- Prefer `whitelist` to `blacklist` for access control: a new consumer is then refused
+  until you add it.
+- Use groups (`consumer_group_id`) for plans and tiers, so adding a customer is adding a
+  consumer to a group, not editing routes.
+- With `anonymous_consumer` on the auth plugin, list the anonymous consumer explicitly
+  where it must not pass (it is a consumer like any other).
+- `allowed_by_methods` lets through every consumer that has no rule, and consumers in the
+  `whitelist` skip the method rules. To restrict methods, give every consumer that may
+  call the route a rule.
+- Without an identified consumer the answer is 401, not `rejected_code`: keep an auth
+  plugin on the route so clients get that plugin's clearer refusal.
+
+:::caution
+A consumer's plugins replace the route's plugins of the same name. A consumer (or its
+group) with its own `consumer-restriction` therefore skips the route's
+`consumer-restriction`: the route's whitelist no longer applies to it. Use one place for
+the restriction, or check the consumer's own rule covers what the route needs.
+:::

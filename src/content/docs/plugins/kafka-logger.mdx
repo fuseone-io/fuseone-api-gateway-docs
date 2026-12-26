@@ -1,0 +1,158 @@
+---
+title: kafka-logger
+description: Publish log entries for each request to a Kafka topic, with SASL, TLS and a partition key.
+---
+
+`kafka-logger` publishes a record of each request to a Kafka topic, in batches. It speaks the
+Kafka protocol directly (Kafka 3 and 4), with SASL PLAIN or SCRAM and TLS. It keeps the
+configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Your log pipeline already reads from Kafka (Kafka Connect to S3, Elasticsearch or a
+  warehouse; Flink or Spark jobs).
+- Decouple the gateway from slow log storage: Kafka absorbs bursts, consumers catch up.
+- Several consumers of the same access log: security analytics, billing, a data lake.
+- Keep the raw request (`meta_format: origin`) for replay or forensics.
+
+Pick [`http-logger`](/plugins/http-logger/) when there is no Kafka in between. To expose Kafka
+topics as APIs (the opposite direction), see the [event gateway](/event-gateway/).
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry) and
+queues it in the [batch processor](/plugins/logging/#batch-fields). **Each batch becomes one
+Kafka message**: the entry alone when `batch_max_size` is `1`, otherwise a JSON array of
+entries.
+
+- **Connection.** The plugin connects to the brokers (`brokers`, or the older
+  `broker_list`), reads the topic's partitions and keeps the connection. The metadata is read
+  again every `meta_refresh_interval` seconds and after a failed send.
+- **Partition.** With `key`, the partition is the CRC32 of the key modulo the number of
+  partitions (all messages of the logger go to the same partition); without a key, the
+  partitions are used in turn. The key is also the message key.
+- **Durability.** Each message is written with `acks=all` (all in-sync replicas) and waits
+  for the broker's answer. `required_acks` is accepted for compatibility but does not change
+  this.
+- **Security.** `sasl_config` on a broker enables SASL (the first broker's settings are used
+  for all). `tls` enables TLS; with `tls.verify: true` the broker's certificate is checked
+  against the public web PKI roots built into the gateway.
+- **`meta_format: origin`.** Instead of the JSON entry, the message holds the raw request:
+  request line, headers (as the plugins left them) and, with `include_req_body`, the body.
+  `log_format`, `log_format_extra` and `match` do not apply: every request is sent.
+- **Errors.** A missing topic, a broker error or `timeout` fails the batch, which is retried
+  `max_retry_count` times. The topic must exist: the plugin does not create it.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `brokers` | | Non-empty list of brokers. Set this or `broker_list` |
+| `brokers[].host` | required | Broker host |
+| `brokers[].port` | required | Broker port (1 to 65535) |
+| `brokers[].sasl_config.mechanism` | `PLAIN` | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
+| `brokers[].sasl_config.user` | required | SASL user |
+| `brokers[].sasl_config.password` | required | SASL password |
+| `broker_list` | | Older form: `{"host": port, ...}` (non-empty) |
+| `kafka_topic` | required | Topic the messages go to |
+| `key` | | Message key, also used to pick the partition |
+| `timeout` | `3` | Seconds to send a batch (at least 1) |
+| `meta_refresh_interval` | `30` | Seconds between reads of the topic's metadata (at least 1) |
+| `meta_format` | `default` | `default` (the JSON entry) or `origin` (the raw HTTP request) |
+| `tls` | | Object; when present, the connection uses TLS |
+| `tls.verify` | `false` | Verify the broker's certificate |
+| `required_acks` | `1` | `1` or `-1`. Accepted; messages are always written with all in-sync replicas |
+| `api_version` | `1` | `0` to `2`. Accepted, not used |
+| `producer_type` | `async` | `async` or `sync`. Accepted, not used |
+| `cluster_name` | `1` | At least 1. Accepted, not used |
+| `producer_batch_num` | `200` | At least 1. Accepted, not used (the batch processor batches) |
+| `producer_batch_size` | `1048576` | At least 0. Accepted, not used |
+| `producer_max_buffering` | `50000` | At least 1. Accepted, not used |
+| `producer_time_linger` | `1` | At least 1. Accepted, not used |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`: `kafka logger`).
+
+## Examples
+
+One message per request, over SASL/SCRAM and TLS, to a three-broker cluster:
+
+```json
+{
+  "plugins": {
+    "kafka-logger": {
+      "brokers": [
+        { "host": "kafka-1.internal", "port": 9093,
+          "sasl_config": { "mechanism": "SCRAM-SHA-512", "user": "gateway",
+                           "password": "$secret://vault/1/kafka/gateway-password" } },
+        { "host": "kafka-2.internal", "port": 9093 },
+        { "host": "kafka-3.internal", "port": 9093 }
+      ],
+      "kafka_topic": "gateway-access-log",
+      "tls": { "verify": false },
+      "batch_max_size": 1,
+      "max_retry_count": 3
+    }
+  }
+}
+```
+
+Batches of 100 entries as JSON arrays, a compact entry, on a plain-text internal cluster:
+
+```json
+{
+  "plugins": {
+    "kafka-logger": {
+      "brokers": [{ "host": "kafka.logging.svc", "port": 9092 }],
+      "kafka_topic": "gateway-usage",
+      "batch_max_size": 100,
+      "inactive_timeout": 2,
+      "log_format": {
+        "ts": "$msec",
+        "consumer": "$consumer_name",
+        "uri": "$uri",
+        "status": "$status",
+        "bytes": "$bytes_sent"
+      }
+    }
+  }
+}
+```
+
+A consumer must read each message as an array here. Check what arrives with:
+
+```bash
+kafka-console-consumer.sh --bootstrap-server kafka.logging.svc:9092 --topic gateway-usage
+```
+
+## Good practices
+
+- Decide the message shape with the consumers: `batch_max_size: 1` gives one object per
+  message, which most connectors expect; larger batches give arrays.
+- Keep messages under the broker's `message.max.bytes` (1 MB by default). A batch of
+  1000 full entries can exceed it, and the whole batch then fails. Use `log_format`,
+  smaller batches or a larger broker limit.
+- A fixed `key` sends everything to one partition. Leave `key` out to spread the load across
+  partitions, unless consumers need strict order.
+- Create the topic before enabling the plugin, with the retention you need.
+- Use SCRAM rather than PLAIN, and TLS when the brokers are not on a private network. Keep
+  the password in a secret reference.
+- `tls.verify: true` only works with broker certificates from a public CA. For brokers with a
+  private CA, verification fails; use a private network or a public certificate.
+
+## Observability
+
+Failures are written to the gateway's error log:
+`Batch Processor[kafka logger] failed to process entries: failed to send data to Kafka topic: not found topic gateway-usage, brokers: null`.
+
+## Limits and differences
+
+- The current Produce API (record batches) is used, so Kafka 4 works. `api_version` and the
+  `producer_*` settings are accepted and unused.
+- Writes wait for all in-sync replicas whatever `required_acks` says.
+- The topic must exist.
+- TLS uses classical key exchange (X25519, P-256); there is no post-quantum key exchange on
+  Kafka connections, and no client certificate.

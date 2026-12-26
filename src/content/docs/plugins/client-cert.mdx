@@ -1,0 +1,211 @@
+---
+title: client-cert
+description: "Check the client's certificate per route: chain to a CA, validity, allowed and blocked CNs, revocation by CRL or OCSP, and tokens bound to the certificate."
+---
+
+`client-cert` checks the certificate a client presented, on each request of a route. The
+certificate can come from the TLS handshake, from a header a proxy in front of the
+gateway adds, or from the JSON body. It checks the chain, validity dates, the common
+name, revocation, and that an access token is bound to it. This is a FuseOne plugin
+(fuseone-gw only), ported from FuseOne's Gravitee certificate policies.
+
+## When to use it
+
+- Partner APIs over mutual TLS where only some partners (by CN) may call some routes.
+- Device fleets whose certificates are revoked through a CRL or an OCSP responder.
+- Certificate-bound access tokens (RFC 8705): a stolen token is useless without the
+  client's private key.
+- mTLS ended by a proxy in front of the gateway (ingress-nginx, Envoy, Cloudflare, a load
+  balancer) that passes the certificate in a header.
+- Checking that the certificate's CN matches the consumer or a field of the request.
+
+The handshake check itself (asking for a certificate and chaining it to a CA) is set on
+the TLS certificate entry (below). Use `client-cert` on top of it for per-route rules. It
+does not identify a consumer: pair it with an auth plugin such as [key-auth](/plugins/key-auth/) or
+[oidc-jwt](/plugins/oidc-jwt/) when you need one.
+
+## Asking for the certificate in the handshake
+
+With `source: tls`, the TLS certificate entry (`ssls`) of the server name must ask clients
+for a certificate with `client`:
+
+```json
+{
+  "id": "partners",
+  "snis": ["api.partner.example"],
+  "cert": "-----BEGIN CERTIFICATE-----...",
+  "key": "-----BEGIN PRIVATE KEY-----...",
+  "client": {
+    "ca": "-----BEGIN CERTIFICATE-----...",
+    "depth": 1,
+    "skip_mtls_uri_regex": ["^/health$"]
+  }
+}
+```
+
+- `ca`: the authorities client certificates must chain to (PEM, several allowed).
+  `depth` (1): the most intermediates between the client certificate and them.
+- Without `skip_mtls_uri_regex`, the handshake fails without a valid certificate. With it,
+  the handshake asks for a certificate without requiring one; a request to a path the
+  patterns do not match, without a valid certificate, then answers 400.
+- A request whose `Host` names an entry with `client` must come on a connection made for
+  that server name, otherwise 421.
+
+## How it works
+
+`client-cert` runs in the access phase, priority 2620. That is after the rewrite-phase
+auth plugins (so `$consumer_name` is known for `cn_match`) and before
+consumer-restriction, forward-auth, opa and authz-keycloak.
+
+1. **Find the certificate** from `source`:
+   - `tls`: the handshake's certificate. The route's TLS entry must ask for one (its
+     `client` settings).
+   - `header`: the `header` a proxy sends, as URL-encoded PEM (nginx's
+     `$ssl_client_escaped_cert`), PEM, base64 DER (Cloudflare's
+     `cf-client-cert-der-base64`), or Envoy's `x-forwarded-client-cert` (the `Chain`, else
+     `Cert`, of its last element). A PEM chain brings its intermediates. The header is
+     believed only from a direct peer in `trusted_addresses`.
+   - `body`: a string field `body_field` of the JSON body.
+
+   No certificate: refused when `required`, otherwise the request goes on unchecked.
+2. **Chain** it to `ca` (the intermediates the client sent are used), and with
+   `check_validity` refuse expired and not yet valid ones. With `source: tls` and no
+   `ca`, the handshake's own check is relied on.
+3. **Subject**: the CN must not be in `blocked_cn`, must be in `allowed_cn` when that is
+   set, and must equal `cn_match` when that is set. `cn_first_label` compares only the
+   first label of the CN (`acme` of `acme.devices.example`).
+4. **Revocation**, when `revocation` is set: a CRL (signed by the issuer and before its
+   `nextUpdate`) or an OCSP answer (signed by the CA or a responder it certified, naming
+   the certificate, current). `endpoints` are tried first, then, with
+   `use_certificate_endpoints`, the CRL distribution points or OCSP responders written in
+   the certificate, within `allowed_hosts`. Endpoints written in a certificate are only
+   called once the certificate chained to `ca`.
+5. **Token binding**, when `token_binding` is set: the `Bearer` JWT in that header must
+   carry the certificate's SHA-256 thumbprint as `cnf.x5t#S256` (RFC 8705), or a
+   top-level `x5t#S256`.
+
+Accepted certificates leave `$ctx_client_cert_cn`, `$ctx_client_cert_dn` (RFC 2253),
+`$ctx_client_cert_serial` (hex) and `$ctx_client_cert_x5t_s256` for the plugins after it
+and for log formats.
+
+Refusals answer `rejected_code` (401) with `{"message":"Client certificate refused"}` (or
+`rejected_msg`), the same for every reason; the reason is in the log and the metric. A
+body over `max_body_size`, when the body is read, answers **413**.
+
+CRLs and OCSP answers are cached until the earlier of `cache_ttl` and their `nextUpdate`
+(an OCSP answer without `nextUpdate` is not kept), in a cache of the process of 64 MiB.
+CRLs over 8 MiB are fetched each time. Concurrent misses share one fetch.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `source` | `tls` | `tls`, `header` or `body` |
+| `header` | `ssl-client-cert` | With `header`: the header that holds the certificate |
+| `trusted_addresses` | | With `header`: the peers (IPs or CIDRs) whose header is believed; others are refused. The direct peer, never an address taken from a header |
+| `body_field` | `certificate` | With `body`: the JSON field that holds the certificate |
+| `ca` | | PEM bundle of the authorities to chain to. Required with `header` and `body` |
+| `required` | `true` | `false`: requests without a certificate go on; those with one are checked |
+| `check_validity` | `true` | Refuse expired and not yet valid certificates |
+| `allowed_cn` | | CNs let through |
+| `blocked_cn` | | CNs refused |
+| `cn_first_label` | `false` | Compare only the CN's first label |
+| `cn_match` | | `{"var": "consumer_name"}` (any gateway variable) or `{"body_field": "username"}`: the CN must equal it |
+| `revocation.mode` | `crl` | `crl` or `ocsp` |
+| `revocation.endpoints` | | http(s) URLs tried first |
+| `revocation.use_certificate_endpoints` | `true` | Then try the URLs written in the certificate. With no `endpoints`, must be `true` |
+| `revocation.allowed_hosts` | | Hosts (exact or parent domains) that may be called; empty: any |
+| `revocation.connect_timeout_ms` | `2000` | 1 to 60000 |
+| `revocation.timeout_ms` | `5000` | 1 to 60000 |
+| `revocation.max_bytes` | `16777216` | Largest CRL or OCSP answer read, 1 to 67108864 |
+| `revocation.tls_verify` | `true` | Verify the TLS certificate of https endpoints |
+| `revocation.cache_ttl` | `3600` | Seconds, 0 to 604800 (0: no cache) |
+| `revocation.on_unavailable` | `fail` | `fail` refuses when the status cannot be had; `pass` lets the request through |
+| `token_binding.header` | `authorization` | Header that holds the bound token |
+| `rejected_code` | `401` | 200 to 599 |
+| `rejected_msg` | `Client certificate refused` | |
+| `max_body_size` | `65536` | Bytes of body read for `body` and `cn_match.body_field`, 1 to 10485760 |
+
+## Examples
+
+Partners on mTLS, two of them allowed on this route, revocation by OCSP:
+
+```json
+{
+  "plugins": {
+    "client-cert": {
+      "ca": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+      "allowed_cn": ["acme", "globex"],
+      "revocation": { "mode": "ocsp", "allowed_hosts": ["pki.example.com"] }
+    }
+  }
+}
+```
+
+mTLS ended by ingress-nginx (`auth-tls-pass-certificate-to-upstream: "true"`), the
+header believed only from the ingress pods, and the CN matched with the consumer:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "client-cert": {
+      "source": "header",
+      "header": "ssl-client-cert",
+      "trusted_addresses": ["10.42.0.0/16"],
+      "ca": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+      "cn_match": { "var": "consumer_name" }
+    }
+  }
+}
+```
+
+Certificate-bound tokens (RFC 8705): the token is verified by oidc-jwt, and must carry
+the thumbprint of the certificate it is sent with:
+
+```json
+{
+  "plugins": {
+    "oidc-jwt": { "provider": "keycloak", "issuer": "https://sso.example.com/realms/acme" },
+    "client-cert": { "token_binding": {} }
+  }
+}
+```
+
+```bash
+curl -i https://api.partner.example/orders --cert acme.crt --key acme.key \
+  -H "Authorization: Bearer $TOKEN_OF_ANOTHER_CERT"
+# HTTP/1.1 401 Unauthorized
+# {"message":"Client certificate refused"}
+```
+
+## Good practices
+
+- With `source: header`, always set `trusted_addresses`: anyone who reaches the gateway
+  without going through the proxy could otherwise send the header.
+- `token_binding` does not verify the token: put an auth plugin that does (jwt-auth,
+  oidc-jwt, openid-connect) on the route.
+- Bound `allowed_hosts` when `use_certificate_endpoints` is on, so a certificate cannot
+  make the gateway call arbitrary URLs.
+- Choose `on_unavailable` deliberately: `fail` (the default) refuses everyone while the
+  CRL or OCSP responder is down; `pass` lets revoked certificates in during an outage.
+  Keep `cache_ttl` long enough to ride out short outages.
+- Use `allowed_cn` per route rather than one CA per partner, so adding a partner does not
+  change the TLS settings.
+
+## Observability
+
+- `fuseone_gw_client_cert_total{route,outcome}`: `ok`, `missing`, `invalid`,
+  `untrusted_source`, `untrusted`, `expired`, `blocked`, `mismatch`, `revoked`,
+  `revocation_unavailable`, `unbound` and `too_large`.
+- `fuseone_gw_revocation_fetch_total{mode,source}`: CRL and OCSP answers `fetched`,
+  `cached` or `failed`.
+- Refusals log one JSON line at warn on `fuseone_gw::client_cert` (route, outcome, CN,
+  client address). Unknown revocation status is logged there too.
+
+## Limits and differences
+
+Changes from the Gravitee policies: the whole chain is checked (they checked the
+signature of the bundle's first certificate only); the CRL signature is always checked;
+the token's thumbprint is read as base64url; blocked CNs are refused whether or not the
+body names a user.

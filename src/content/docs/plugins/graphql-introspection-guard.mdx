@@ -1,0 +1,114 @@
+---
+title: graphql-introspection-guard
+description: Refuse GraphQL introspection queries, except for the operation names you allow.
+---
+
+`graphql-introspection-guard` refuses GraphQL queries that ask for the schema
+(`__schema` or `__type`) with 403. Introspection lets anyone download your whole schema,
+which maps every field an attacker can try; most production APIs have no reason to serve
+it to the public.
+
+## When to use it
+
+- Public GraphQL APIs in production, where the schema is not meant to be published.
+- APIs whose schema tooling (an IDE, a code generator, a gateway registry) still needs
+  introspection: allow its operation name and refuse everyone else.
+- Next to [graphql-allowlist](/plugins/graphql-allowlist/) in discovery mode
+  (`enforce: false`), so introspection is closed while the list is built.
+- Pick a separate route with authentication instead, when the schema should be
+  available to a known group of clients; see the examples.
+
+## How it works
+
+The plugin runs in the access phase at priority 503, the last of the GraphQL guards. It
+reads the `query` field of a JSON request body, as described in
+[How they work](/plugins/graphql/#how-they-work); requests without one go through
+unchecked.
+
+1. With `block_introspection: false`, the plugin does nothing (and does not read the
+   body).
+2. A query whose text contains `__schema` or `__type` anywhere is introspection.
+3. If `allowed_operation_names` is set, the operation name is looked up in it:
+   - the body's `operationName` when it is a non-empty string;
+   - otherwise the first name after `query`, `mutation` or `subscription` in the query.
+
+   A listed name goes on. An `operationName` of `null` matches no name.
+4. Any other introspection query answers:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"message":"GraphQL introspection is not allowed"}
+```
+
+With `action: "log"`, the request goes on and the gateway logs
+`graphql-introspection-guard: GraphQL introspection detected (log-only mode)`.
+
+:::caution
+The match is on the text, so `__typename` counts as introspection too: it contains
+`__type`. Many clients (Apollo Client, Relay, urql) add `__typename` to every selection
+by default, and their queries are then refused. Turn that option off in the client
+(`addTypename: false` in Apollo Client), try the plugin with `action: "log"` first, or do
+not use it on routes those clients call.
+:::
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `block_introspection` | `true` | `false` turns the plugin off |
+| `allowed_operation_names` | `[]` | Operation names allowed to introspect, such as `IntrospectionQuery` |
+| `action` | `reject` | `reject` answers 403; `log` only logs a warning |
+
+## Examples
+
+Refuse introspection to everyone:
+
+```json
+{ "plugins": { "graphql-introspection-guard": {} } }
+```
+
+```console
+$ curl -si https://api.example.com/graphql -H 'Content-Type: application/json' \
+    -d '{"query":"{ __schema { types { name } } }"}'
+HTTP/1.1 403 Forbidden
+...
+{"message":"GraphQL introspection is not allowed"}
+```
+
+Let GraphiQL and code generators, which send their standard `IntrospectionQuery`
+operation, through on an internal route guarded by key-auth, and refuse the rest:
+
+```json
+{
+  "uri": "/internal/graphql",
+  "plugins": {
+    "key-auth": {},
+    "graphql-introspection-guard": { "allowed_operation_names": ["IntrospectionQuery"] }
+  }
+}
+```
+
+## Good practices
+
+- **Do not rely on the operation name alone.** Any client can name its query
+  `IntrospectionQuery`. Allow names only on routes that also authenticate the caller,
+  and keep the public route with an empty list.
+- **Check your clients for `__typename`** before rejecting (see the caution above).
+- **Turn introspection off in the server too.** The guard is a text match; the server's
+  own setting is the reliable one, and the guard stops the request before it costs
+  anything.
+- Combine it with [graphql-depth-limit](/plugins/graphql-depth-limit/): introspection
+  queries are deep, and a depth limit refuses many of them on its own.
+
+## Observability
+
+The plugin has no metrics. Refusals are in the access log with status 403; in log mode,
+look for the `graphql-introspection-guard:` warnings in the gateway's log.
+
+## Limits and differences
+
+- `__schema` and `__type` are found anywhere in the text, comments and strings included.
+- Only the `query` of a JSON body is checked (see
+  [How they work](/plugins/graphql/#how-they-work)).

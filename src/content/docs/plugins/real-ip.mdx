@@ -1,0 +1,123 @@
+---
+title: real-ip
+description: Take the client's address from a header or variable set by a trusted proxy, for the plugins, logs and upstream of a route.
+---
+
+`real-ip` replaces the client address of a request with one taken from a header (or any
+variable) that a load balancer, ingress or CDN in front of the gateway sets. Later
+plugins, the logs and the upstream's `X-Real-IP` then see the real client instead of the
+proxy. It keeps the configuration format of the APISIX plugin of the same name.
+
+:::tip
+For most deployments, set the client address once for the whole gateway with
+`--trusted-addresses` and `--real-ip-header` instead. That setting applies before the
+route is chosen, so route `remote_addrs`, platform flows, the WAF and every plugin see
+the client. Use this plugin only when some routes need a different source.
+:::
+
+## When to use it
+
+- Routes reached through different proxies: one host behind a CDN that sends
+  `CF-Connecting-IP`, another behind an internal load balancer that sends
+  `X-Forwarded-For`.
+- A partner integration that passes the end user's address in its own header, trusted
+  only from the partner's addresses.
+- Testing restrictions in staging: take the address from a query argument, trusted only
+  from your test runner.
+
+The plugin only sets the address. Restrictions that use it are
+[`ip-restriction`](/plugins/access-restrictions/),
+[`geoip-restriction`](/plugins/geoip-restriction/) and
+[`client-ip-allowlist`](/plugins/client-ip-allowlist/); rate limits keyed by
+`remote_addr` follow it too.
+
+## How it works
+
+`real-ip` runs in the rewrite phase at priority 23000, before every other plugin of the
+route.
+
+1. With `trusted_addresses`, the plugin acts only when the request came from one of
+   them: the connection's address (when `--real-ip-header` is in use, the proxy the
+   request came through, not the client it named). From any other address, the request
+   keeps its address.
+2. It reads the variable named by `source`: `http_<header>` for a header (dashes as
+   underscores, lowercase), `arg_<name>` for a query argument, `cookie_<name>`, or any
+   other gateway variable.
+3. For `http_x_forwarded_for`, it reads the last `X-Forwarded-For` header and takes its
+   last address. With `recursive` and `trusted_addresses`, it walks the list from the
+   right and takes the first address that is not a trusted proxy (the leftmost when all
+   are trusted).
+4. The value must be an IPv4 or IPv6 address, optionally with a port (`203.0.113.7:5123`,
+   `[2001:db8::1]:443`). A value that is not an address, or whose port is out of range,
+   is ignored: the request keeps its address.
+
+What it sets is the address of `remote_addr` for the plugins after it, of the access
+log, and of the `X-Real-IP` header sent upstream. Route matching (`remote_addrs`,
+`vars`), the choice of platform flows and the WAF have already run and do not see it.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `source` | required | Variable holding the address: `http_x_real_ip`, `http_x_forwarded_for`, `http_cf_connecting_ip`, `arg_ip`... Must not be empty |
+| `trusted_addresses` | | Addresses and CIDR networks allowed to set the address. Without it, every client can. Must not be empty when set |
+| `recursive` | `false` | With `http_x_forwarded_for` and `trusted_addresses`: skip trusted proxies from the right instead of taking the last address |
+
+An entry of `trusted_addresses` that is not an address or network is refused: the route
+answers 503.
+
+## Examples
+
+A route behind an internal load balancer chain that appends to `X-Forwarded-For`:
+
+```json
+{
+  "plugins": {
+    "real-ip": {
+      "source": "http_x_forwarded_for",
+      "trusted_addresses": ["10.0.0.0/8"],
+      "recursive": true
+    },
+    "ip-restriction": { "whitelist": ["198.51.100.0/24"] }
+  }
+}
+```
+
+A request from `10.0.3.4` with `X-Forwarded-For: 6.6.6.6, 198.51.100.20, 10.0.1.9` is
+treated as coming from `198.51.100.20` (`10.0.1.9` is a trusted proxy, and whatever the
+client wrote on the left is ignored), so it passes.
+
+A host behind Cloudflare, believing `CF-Connecting-IP` only from Cloudflare's ranges:
+
+```json
+{
+  "plugins": {
+    "real-ip": {
+      "source": "http_cf_connecting_ip",
+      "trusted_addresses": ["173.245.48.0/20", "103.21.244.0/22", "2400:cb00::/32"]
+    }
+  }
+}
+```
+
+List all of Cloudflare's published ranges in a real deployment; an
+[`ip` list](/plugins/security/#waf-and-named-lists) keeps them in one place.
+
+## Good practices
+
+- Always set `trusted_addresses`. Without it, any client can send `X-Real-IP: 10.0.0.1`
+  and pass an `ip-restriction` allow list, or dodge a per-address rate limit.
+- With `X-Forwarded-For`, use `recursive: true` and list every proxy of your chain in
+  `trusted_addresses`. Without `recursive`, the last address is taken, which is right
+  only when exactly one trusted proxy sits in front of the gateway.
+- Prefer the gateway-wide `--trusted-addresses` and `--real-ip-header` flags. Route and
+  flow conditions on the address, and WAF rules on `REMOTE_ADDR`, only work with them.
+- Do not combine the plugin with the flags for the same header unless you mean it: the
+  flags already resolved the client, and the plugin would read the header again from the
+  proxy's point of view.
+
+## Limits and differences
+
+- Runs in the rewrite phase, after route matching: route `remote_addrs` and `vars`,
+  the choice of platform flows and the WAF do not see what it sets.
+- Stream routes (TCP, UDP) keep the connection's address.

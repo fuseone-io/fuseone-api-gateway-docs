@@ -1,0 +1,146 @@
+---
+title: clickhouse-logger
+description: Insert a row per request into a ClickHouse table over its HTTP interface, in batches.
+---
+
+`clickhouse-logger` inserts a record of each request into a ClickHouse table, in batches,
+through ClickHouse's HTTP interface (`INSERT ... FORMAT JSONEachRow`). It keeps the
+configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- SQL analytics over months of API traffic: top consumers, error rates per route, latency
+  percentiles.
+- Usage reports and billing per consumer or tenant.
+- A high-volume log store you already run, cheaper than a search engine for aggregations.
+
+Pick [`elasticsearch-logger`](/plugins/elasticsearch-logger/) for free-text search, and the
+[log store](/fuseone-gw/log-store/) when you want the gateway's own searchable access log with
+no database to run.
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry) and
+queues it in the [batch processor](/plugins/logging/#batch-fields). Each batch is one `POST`
+to an endpoint with the body
+
+```sql
+INSERT INTO <logtable> FORMAT JSONEachRow {"...":"..."} {"...":"..."}
+```
+
+one JSON object per row, and the headers `X-ClickHouse-User`, `X-ClickHouse-Key` and
+`X-ClickHouse-Database` carrying `user`, `password` and `database`. With `endpoint_addrs`, each
+batch goes to one endpoint picked at random. A status of `400` or more, a connection error or
+a timeout fails the batch, which is retried `max_retry_count` times.
+
+`JSONEachRow` maps each top-level key of the entry to the column of the same name. The full
+entry has nested objects (`request`, `response`); a flat [`log_format`](/plugins/logging/#custom-entries-log_format)
+whose keys are the table's columns is the practical choice.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `endpoint_addr` | | ClickHouse HTTP URL, `http://` or `https://` (port 8123 or 8443 by default). Set this or `endpoint_addrs` |
+| `endpoint_addrs` | | Non-empty list of such URLs, used at random |
+| `user` | `""` | ClickHouse user (`X-ClickHouse-User`) |
+| `password` | `""` | Its password (`X-ClickHouse-Key`) |
+| `database` | `""` | Database of the table (`X-ClickHouse-Database`) |
+| `logtable` | `""` | Table the rows go to. Set it: the insert fails without it |
+| `timeout` | `3` | Seconds for each request (at least 1) |
+| `ssl_verify` | `true` | Verify the server's TLS certificate |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`:
+`clickhouse logger`).
+
+## Examples
+
+A table and a matching `log_format`:
+
+```sql
+CREATE TABLE gateway.access_log
+(
+    ts          DateTime,
+    route_id    String,
+    service_id  String,
+    consumer    String,
+    method      LowCardinality(String),
+    uri         String,
+    status      UInt16,
+    duration    Float64,
+    client_ip   String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (route_id, ts)
+TTL ts + INTERVAL 90 DAY;
+```
+
+```json
+{
+  "plugins": {
+    "clickhouse-logger": {
+      "endpoint_addr": "https://clickhouse.internal:8443/?date_time_input_format=best_effort",
+      "user": "gateway",
+      "password": "$secret://vault/1/clickhouse/password",
+      "database": "gateway",
+      "logtable": "access_log",
+      "log_format": {
+        "ts": "$time_iso8601",
+        "consumer": "$consumer_name",
+        "method": "$request_method",
+        "uri": "$uri",
+        "status": "$status",
+        "duration": "$request_time",
+        "client_ip": "$remote_addr"
+      },
+      "batch_max_size": 5000,
+      "inactive_timeout": 5,
+      "max_retry_count": 3
+    }
+  }
+}
+```
+
+`route_id` and `service_id` are added to every custom entry, so the table needs those columns.
+`$time_iso8601` is written as `2026-12-26T14:02:11+00:00`; the `date_time_input_format=best_effort`
+setting in the endpoint's query string lets ClickHouse parse it into `DateTime` (the query
+string is sent with every insert).
+A request without a consumer has no `consumer` key; the column then gets its default (`''`).
+
+Two replicas without a load balancer in front, each batch to one of them, into a table whose
+`ts DateTime DEFAULT now()` column records the insert time:
+
+```json
+{
+  "plugins": {
+    "clickhouse-logger": {
+      "endpoint_addrs": ["http://ch-1.internal:8123", "http://ch-2.internal:8123"],
+      "user": "gateway",
+      "password": "$env://CLICKHOUSE_PASSWORD",
+      "database": "gateway",
+      "logtable": "access_log_buffer",
+      "log_format": { "uri": "$uri", "status": "$status" }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Send large batches (thousands of rows). ClickHouse prefers few large inserts; many small
+  ones create many parts.
+- Give the gateway a user that can only `INSERT` into its table.
+- ClickHouse settings can travel in the endpoint's query string, as in the example above.
+- Use a `TTL` on the table to drop old rows, and partition by month.
+- Keep secrets and bodies out of the rows (see
+  [Keep secrets and bodies out of the logs](/plugins/logging/#keep-secrets-and-bodies-out-of-the-logs)).
+
+## Observability
+
+Failures are written to the gateway's error log:
+`Batch Processor[clickhouse logger] failed to process entries: server returned status code[404] host[clickhouse.internal] port[8443] body[Code: 60. ... Table gateway.access_log does not exist ...]`.

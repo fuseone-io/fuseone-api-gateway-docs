@@ -1,42 +1,145 @@
 ---
 title: http-callout
-description: Call an external service during the request and pass fields of its answer upstream.
+description: Call another HTTP service while serving a request, use its answer to enrich or refuse the request, and see every call in metrics and logs.
 ---
 
-`http-callout` calls another HTTP service in the access phase (priority 405, after the
-authentication plugins) and copies fields of its JSON answer into request headers. Use it
-to enrich requests, ask an external service for a decision or notify one.
+`http-callout` calls another HTTP service while the gateway serves a request: before
+proxying, once the answer is known, or after it was sent. Fields of the service's JSON
+answer become request headers or variables for the plugins after it, and the answer can
+refuse the request. Every call leaves an event in the logs and metrics.
+
+## When to use it
+
+- **Enrichment.** Look up the customer's tier, tenant or region and pass it upstream as a
+  header (`extract`), or keep it as `$ctx_<name>` for [script](/plugins/script/) or
+  [response-rewrite](/plugins/response-rewrite/) (`variables`).
+- **External decisions.** Ask a risk, fraud or entitlement service and refuse the request
+  when it says `deny` (`exit_on_error` with an `error_condition`).
+- **Notifications.** Tell an audit or billing service about each call without making the
+  client wait (`fire_and_forget`, or `phase: "log"` with the answer's status and body).
+- **Checks on the answer.** In `phase: "response"`, ask a service whether an answer may
+  go out, and replace it with an error when not.
+
+Pick another plugin when:
+
+- the service only says yes or no to authenticate the client, and its headers should go
+  upstream: [forward-auth](/plugins/forward-auth/);
+- the decision is a policy in Open Policy Agent: [opa](/plugins/opa/);
+- the client's answer is built from several calls and the upstream is not called at all:
+  [api-composition](/plugins/api-composition/).
+
+## How it works
+
+`http-callout` has priority **405**: in the access phase, after the authentication
+plugins and before [script](/plugins/script/) (400) and
+[api-composition](/plugins/api-composition/) (398), so both see what it stored. Where it
+calls depends on `phase`:
+
+| `phase` | When the call is made | What it can do |
+| --- | --- | --- |
+| `request` (default) | Before proxying | Set request headers (`extract`), keep `variables`, refuse the request |
+| `response` | Once the upstream (or a plugin) answered, before the answer goes out | Set response headers (`extract`), keep `variables`, replace the answer with the refusal |
+| `log` | After the answer was sent, in the background | Nothing: `exit_on_error`, `exit_on_status`, `error_condition`, `extract` and `variables` are refused |
+
+### The call
+
+`uri`, the `headers` values and `body` are templates: `$name` is replaced by a gateway
+variable (empty when unset), such as `$uri`, `$arg_id`, `$http_x_customer_id`,
+`$consumer_name`, `$remote_addr` or `$ctx_<name>`. In `response`, templates also read
+`$status`, `$upstream_status`, `$upstream_http_<h>` and `$sent_http_<h>`. In `log`, they
+read the log phase's variables, and `$request_body` and `$response_body`, copies the
+proxy keeps as the bodies stream (a gzip answer decoded), up to `max_body_size`. In
+`request`, `$request_body` is the body, read before the plugins run, up to
+`max_body_size`.
+
+The call is sent with `Content-Type: application/json` (a `Content-Type` in `headers`
+replaces it), without a `User-Agent`, and without following redirects. `POST`, `PUT` and
+`PATCH` without a `body` send `Content-Length: 0`.
+
+### Judging the answer
+
+| Settings | What refuses the request | Network failures and timeouts |
+| --- | --- | --- |
+| none (default) | nothing | ignored |
+| `exit_on_error: true` | a status `400` or higher | refuse |
+| `exit_on_error: true` + `error_condition` | the condition holds | refuse |
+| `exit_on_error: true` + `ignore_timeouts: true` | as above | timeouts ignored, other failures refuse |
+| `exit_on_status: [...]` | one of the listed statuses | ignored |
+
+A refusal answers `error_status` with `{"message": "<error_message>"}` as JSON. In the
+`response` phase it replaces the answer: its status becomes `error_status`, its body the
+message, and `Content-Length`, `Content-Encoding`, `Content-Range`, `ETag` and
+`Last-Modified` are removed. A second callout in the `response` phase after one that
+refused does not run.
+
+`error_condition` is a `vars` expression evaluated on the answer. It reads:
+
+- `callout_status`: the answer's status;
+- `callout_body`: its body, as text;
+- `callout_http_<header>`: one of its headers (`callout_http_x_risk` for `X-Risk`);
+- a JSONPath of the JSON answer, such as `$.decision` or `$.result.score`;
+- any variable of the phase (`consumer_name`, `uri`...).
+
+### Using the answer
+
+With an answer that was let through, `extract` and `variables` read the body as JSON
+(an answer that is not JSON sets nothing). Paths are the simple JSONPath of the Lua
+plugin: `$.a.b`; `a[*]` takes the first element of the array `a`.
+
+- `extract` sets the header `target_header`: a request header in `request`, a response
+  header in `response`. Strings and numbers are sent as text; objects and arrays are sent
+  as the word `table`.
+- `variables` keeps a value as `$ctx_<name>` for the plugins that run after it:
+  `r.var("ctx_<name>")` in [script](/plugins/script/), `$ctx_<name>` in
+  [response-rewrite](/plugins/response-rewrite/) headers, loggers and
+  [api-composition](/plugins/api-composition/) templates. A JSON `null` sets nothing.
+
+### Cache and background calls
+
+With `cache_ttl` above `0`, answers with a `2xx` status are kept for that many seconds,
+keyed by method and URL (after substitution) only, and shared by every route of the
+gateway process (512 entries; the closest to expiry makes room).
+
+`fire_and_forget` sends the call in the background and goes on at once; the answer is
+not read. In the `request` phase its headers are sent without substitution, as the Lua
+plugin did; `uri` and `body` are substituted.
+
+### SSRF check
+
+A URL whose host holds a private IPv4 literal (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `127.0.0.0/8`, `169.254.0.0/16`, `0.0.0.0/8`) is refused before any
+connection: it counts as a network failure. Host names are not resolved for this check.
 
 ## Configuration
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `uri` | required | Service URL. `$var` gateway variables are substituted |
+| `uri` | required | URL of the service. A template (`$var`) |
 | `method` | `GET` | `GET`, `POST`, `PUT`, `DELETE`, `PATCH` or `HEAD` |
-| `headers` | | Headers to send; values may hold `$var` |
-| `body` | | Request body; may hold `$var` |
-| `connect_timeout`, `send_timeout`, `read_timeout` | `3000` | Timeouts in milliseconds |
-| `timeout` | | Sets all three timeouts at once |
+| `headers` | `{}` | Headers to send; values are templates |
+| `body` | | Body to send; a template |
+| `connect_timeout` | `3000` | Milliseconds to connect, `100` to `30000` |
+| `send_timeout` | `3000` | Milliseconds, `100` to `30000`. Bounds the whole call with the other two |
+| `read_timeout` | `3000` | Milliseconds between reads, `100` to `60000` |
+| `timeout` | | `100` to `60000`: checked, not used (set the three timeouts) |
 | `ssl_verify` | `true` | Verify the service's TLS certificate |
-| `keepalive` | `true` | Reuse connections |
-| `extract` | | `[{ "source": "$.path", "target_header": "X-Name" }]`: fields copied into request headers |
-| `exit_on_error` | `false` | Stop the request on any failure: connection, timeout or HTTP status 400+ |
-| `exit_on_status` | | Stop only when the service answers one of these statuses |
-| `error_status` | `503` | Status sent to the client when the request stops |
-| `error_message` | `External service unavailable` | Message sent to the client when the request stops |
-| `fire_and_forget` | `false` | Send the call and do not wait for the answer |
-| `cache_ttl` | `0` | Cache answers for this many seconds |
+| `keepalive` | `true` | Reuse connections to the service |
+| `extract` | `[]` | `[{"source": "$.path", "target_header": "X-Name"}]`: fields copied into headers |
+| `variables` | `[]` | `[{"name": "risk", "source": "$.score"}]`: fields kept as `$ctx_<name>`. Names: 1 to 64 letters, digits or underscores |
+| `exit_on_error` | `false` | Refuse the request on a failure or a status `400`+ (or when `error_condition` holds) |
+| `error_condition` | | With `exit_on_error`: a `vars` expression on the answer, true to refuse. Not with `exit_on_status` |
+| `ignore_timeouts` | `false` | With `exit_on_error`: a connect or read timeout lets the request through |
+| `exit_on_status` | `[]` | Refuse only on these statuses (`100` to `599`); failures are ignored |
+| `error_status` | `503` | Status of a refusal, `400` to `599` |
+| `error_message` | `External service unavailable` | Message of a refusal |
+| `fire_and_forget` | `false` | Send the call in the background, do not wait |
+| `cache_ttl` | `0` | Seconds a `2xx` answer is cached; `0` disables the cache |
+| `phase` | `request` | `request`, `response` or `log` |
+| `max_body_size` | `65536` | Bytes of `$request_body` / `$response_body` the templates send, `1` to `10485760` |
 
-## Error handling
+## Examples
 
-- **Default**: errors are ignored and the request goes on.
-- **`exit_on_error: true`**: any failure stops the request with `error_status`.
-- **`exit_on_status: [401, 403]`**: only those statuses stop the request; connection
-  errors and timeouts are ignored.
-
-## Example
-
-Look up the customer's tier and pass it upstream:
+Look up the customer's tier and pass it upstream, refusing unknown customers:
 
 ```json
 {
@@ -52,9 +155,118 @@ Look up the customer's tier and pass it upstream:
 }
 ```
 
-:::caution
-The plugin refuses URLs whose host is a private IPv4 literal (`10.0.0.0/8`,
-`172.16.0.0/12`, `192.168.0.0/16`, loopback, link-local). It does not resolve host names
-before that check, so it is not a full SSRF defense: do not build `uri` from values a
-client controls.
-:::
+Ask a risk service and refuse on `deny` or on its own errors, but let timeouts through;
+keep its code for later plugins:
+
+```json
+{
+  "http-callout": {
+    "uri": "https://risk.example.com/check?client=$consumer_name",
+    "exit_on_error": true,
+    "ignore_timeouts": true,
+    "error_status": 403,
+    "error_message": "denied",
+    "error_condition": ["OR", ["$.decision", "==", "deny"], ["callout_status", ">=", 500]],
+    "variables": [{ "name": "risk_code", "source": "$.code" }],
+    "read_timeout": 300
+  }
+}
+```
+
+```console
+$ curl -si -H 'apikey: acme-key' http://gw.example.com/payments
+HTTP/1.1 403 Forbidden
+content-type: application/json
+
+{"message":"denied"}
+```
+
+Send each call's outcome to an audit service after the client has its answer:
+
+```json
+{
+  "http-callout": {
+    "phase": "log",
+    "method": "POST",
+    "uri": "https://audit.example.com/events",
+    "headers": {
+      "X-Route": "$route_id",
+      "X-Consumer": "$consumer_name",
+      "X-Status": "$status"
+    },
+    "body": "$response_body",
+    "max_body_size": 8192
+  }
+}
+```
+
+Check an answer before it leaves: refuse to send it when a data-loss service flags it:
+
+```json
+{
+  "http-callout": {
+    "phase": "response",
+    "method": "POST",
+    "uri": "https://dlp.example.com/scan?route=$route_id&status=$status",
+    "body": "{\"content_type\":\"$sent_http_content_type\"}",
+    "exit_on_error": true,
+    "error_condition": [["$.verdict", "==", "block"]],
+    "error_status": 502,
+    "error_message": "answer withheld"
+  }
+}
+```
+
+## Good practices
+
+- **Keep timeouts short on the request path.** Every millisecond of the call is added to
+  the client's latency. A few hundred milliseconds, with `ignore_timeouts` when a slow
+  service should not block clients, is common.
+- **Fail closed on security decisions.** For an authorization or fraud check use
+  `exit_on_error: true` (and an `error_condition`), so a service that is down does not
+  approve everyone. The default ignores every failure.
+- **Do not cache per-user answers by header.** The cache key is the method and URL only.
+  If the answer depends on a header (a token), put the distinguishing value in the URL or
+  keep `cache_ttl` at `0`.
+- **Do not build `uri` from values a client controls** without validating them: the SSRF
+  check only refuses private IPv4 literals, not host names that resolve to them.
+- **Prefer `variables` to `extract`** when the value is only for other plugins: it does
+  not reach the upstream.
+- **Use `phase: "log"` for notifications** that need the answer; use `fire_and_forget` in
+  `request` for ones that do not.
+- **The response body cannot be judged.** A `response` callout sees the status and
+  headers, not the body, which streams after them; send the body in the `log` phase.
+
+## Observability
+
+Each call leaves an event:
+
+| Event | Meaning |
+| --- | --- |
+| `ok` | An answer the rules let through (`status`, and `cached` when from the cache) |
+| `rejected` | The request was refused with `rejected_with`; `body` keeps the first 256 characters of the answer, spaces collapsed |
+| `failed` | No answer (`error`, `timeout`), and the request was refused |
+| `failed_ignored` | No answer, and `swallowed_by` (`exit_on_error`, `exit_on_status`, `ignore_timeouts`, `fire_and_forget`) let the request through as if approved |
+| `dispatched` | Sent in the background by `fire_and_forget` or the `log` phase |
+
+Every event carries `url` (the configured URL, without its query, fragment and
+credentials) and `duration_ms`. Events go to:
+
+- the request's [log store](/fuseone-gw/log-store/) record (`callouts`, at most 16 per
+  request);
+- one JSON line each on the `fuseone_gw::callout` log target, with the route, service,
+  method, path and consumer: `ok` and `dispatched` at debug, `rejected` at info, failures
+  at warn. `RUST_LOG=info,fuseone_gw::callout=debug` shows every call;
+- `fuseone_gw_callout_total{route,outcome}` and
+  `fuseone_gw_callout_duration_seconds{route}`. A background call is counted when it ends,
+  with its own outcome (`ok` or `failed`).
+
+## Limits and differences
+
+- Answers are cached per gateway process (the Lua plugin: per nginx worker, 512 each).
+- `send_timeout` bounds the whole call with the other two: the client has no per-send
+  timeout.
+- The service is called without a `User-Agent`.
+- Extracted objects and arrays are sent as `table` (the Lua plugin sent `table: 0x...`, an
+  address).
+- `timeout` is range-checked but does not set the other timeouts.

@@ -1,0 +1,142 @@
+---
+title: forward-auth
+description: Ask an external HTTP service whether to let each request through, and pass its headers upstream or its answer back.
+---
+
+`forward-auth` sends a description of each request to an authorization service of
+yours. A 2xx answer lets the request through, with headers the service chose; any other
+answer goes back to the client as it is. It keeps the configuration format of the APISIX
+plugin of the same name.
+
+## When to use it
+
+- Reusing an existing auth service (session cookies, legacy tokens, an in-house SSO)
+  without porting its logic to the gateway.
+- Authelia, oauth2-proxy, Ory Oathkeeper and other services built for
+  "forward auth" in front of reverse proxies.
+- Turning a session cookie into an identity header (`X-User-ID`) the upstream trusts.
+- Decisions that need data only your service has (tenant status, account flags).
+
+Pick [opa](/plugins/opa/) when the decision is a policy you can write in Rego, and
+[http-callout](/plugins/http-callout/) to enrich a request without making an
+allow-or-deny decision. When the credential is a key, a JWT or an HMAC, the gateway can
+check it itself ([key-auth](/plugins/key-auth/), [oidc-jwt](/plugins/oidc-jwt/),
+[hmac-auth](/plugins/hmac-auth/)), which is faster.
+
+## How it works
+
+`forward-auth` runs in the access phase, priority 2002: after the auth plugins and
+consumer-restriction, before opa and authz-keycloak.
+
+The gateway calls `uri` with `GET` (or `POST` with the client's body) and these headers:
+
+| Header | Value |
+| --- | --- |
+| `X-Forwarded-Proto` | `http` or `https` |
+| `X-Forwarded-Method` | The client's method |
+| `X-Forwarded-Host` | The client's `Host` |
+| `X-Forwarded-Uri` | The path and query the client asked for |
+| `X-Forwarded-For` | The client's address |
+| `Content-Encoding` | With `POST`, the client's, when it sent one |
+| `extra_headers` | Your fixed or `$var` values; they replace the headers above of the same name |
+| `request_headers` | Copied from the client's request, unless already set above |
+
+Then:
+
+- **2xx**: the request goes on. Each header of `upstream_headers` is set from the
+  service's answer; one the answer does not have is removed from the request, so a
+  client cannot send its own.
+- **3xx, 4xx, 5xx**: the client gets the service's status and body, with the
+  `client_headers` the service sent (for example `Location` for a login redirect, or
+  `WWW-Authenticate`). Without a `Content-Type` among them, `text/plain` is used.
+- **Service unreachable or too slow** (`timeout`): the request is refused with
+  `status_on_error` (403), unless `allow_degradation` lets it through. With
+  `allow_degradation`, the `upstream_headers` are still removed.
+- **POST body over `max_req_body_size`**: 413.
+
+Redirects from the service are not followed.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `uri` | required | Absolute `http://` or `https://` URL of the service, query included |
+| `request_method` | `GET` | `GET` or `POST`. `POST` sends the client's body |
+| `request_headers` | `[]` | Client headers sent to the service (`Authorization`, `Cookie`...) |
+| `extra_headers` | `{}` | Headers added to the call: strings or numbers; `$var` gateway variables are substituted |
+| `upstream_headers` | `[]` | Headers of the service's 2xx answer set on the proxied request |
+| `client_headers` | `[]` | Headers of the service's refusal sent to the client |
+| `timeout` | `3000` | Milliseconds for the whole call, 1 to 60000 |
+| `ssl_verify` | `true` | Verify the service's TLS certificate |
+| `keepalive` | `true` | Keep connections to the service open |
+| `keepalive_timeout` | `60000` | Milliseconds an idle connection is kept, at least 1000 |
+| `keepalive_pool` | `5` | Idle connections kept per host, at least 1 |
+| `allow_degradation` | `false` | Let the request through when the service cannot be reached |
+| `status_on_error` | `403` | Status when the service cannot be reached, 200 to 599 |
+| `max_req_body_size` | `67108864` | With `POST`: bytes of body sent; a larger body answers 413 |
+
+## Examples
+
+A session service that checks the cookie and returns the user, or a redirect to the login
+page:
+
+```json
+{
+  "plugins": {
+    "forward-auth": {
+      "uri": "https://auth.internal.example.com/verify",
+      "request_headers": ["Cookie", "Authorization"],
+      "upstream_headers": ["X-User-ID", "X-User-Roles"],
+      "client_headers": ["Location", "WWW-Authenticate", "Set-Cookie"],
+      "timeout": 1000
+    }
+  }
+}
+```
+
+```bash
+curl -i https://app.example.com/dashboard
+# The service answered 302 Location: https://login.example.com/?rd=...
+# HTTP/1.1 302 Found
+# Location: https://login.example.com/?rd=...
+```
+
+A tenant check that tells the service which route and consumer are asking, and fails with
+503 rather than 403 when the service is down:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "forward-auth": {
+      "uri": "http://tenants.internal:8080/allow",
+      "extra_headers": { "X-Route": "$route_id", "X-Consumer": "$consumer_name" },
+      "status_on_error": 503
+    }
+  }
+}
+```
+
+The service answers 200 to let the request in, or 402 with a JSON body that the client
+receives as it is.
+
+## Good practices
+
+- Keep the service fast and close to the gateway: it is called on every request. Set
+  `timeout` well below your clients' timeouts.
+- List every identity header the upstream trusts in `upstream_headers`. Since missing
+  ones are removed, a client cannot forge them.
+- Use `allow_degradation` only for checks you can afford to skip; for access control,
+  leave it off and alert on the service's availability.
+- Send only the client headers the service needs (`request_headers`); do not forward
+  everything.
+- Use `https://` with `ssl_verify: true` when the service is not on a private network.
+- `POST` reads the body before the plugins run; keep `max_req_body_size` to what the
+  service needs.
+
+## Limits and differences
+
+- `uri` must be an absolute `http(s)://` URL.
+- The service is called without a `User-Agent` header.
+- On routes that read the body (`POST`), a body without a declared length over 64 KiB
+  answers 413.

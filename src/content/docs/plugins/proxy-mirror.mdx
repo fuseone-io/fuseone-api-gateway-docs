@@ -1,0 +1,116 @@
+---
+title: proxy-mirror
+description: Copy a share of a route's requests to another service in the background and ignore its answers - shadow traffic for testing new versions.
+---
+
+`proxy-mirror` sends a copy of a route's requests to another host and throws its answers
+away. The client gets the upstream's answer as usual; the copy goes out in the
+background and never delays it. It keeps the configuration format of the APISIX plugin
+of the same name.
+
+## When to use it
+
+- **Test a new version with real traffic** before it serves anyone: compare its logs,
+  errors and latency with the current version's.
+- **Load-test a new environment** with production's request mix, a share at a time
+  (`sample_ratio`).
+- **Feed an analytics or replay system** a copy of the requests without changing the
+  application.
+- **Debug a hard-to-reproduce problem** by copying 1% of a route's traffic to a service
+  that records everything.
+
+To serve real clients from the new version (a canary), use
+[traffic-split](/plugins/traffic-split/). To send log entries rather than whole
+requests, use a logger plugin.
+
+## How it works
+
+proxy-mirror runs in the rewrite phase at priority 1010. It decides whether the request
+is copied (by `sample_ratio`) and builds the copy's URL: `host`, then the request's path
+and query.
+
+- `path` with `path_concat_mode: replace` (the default) replaces the path; the query
+  string is kept. `/orders?id=7` with `path: /shadow` is copied to `/shadow?id=7`.
+- `path` with `path_concat_mode: prefix` goes before the path:
+  `/shadow/orders?id=7`.
+
+The copy is sent only if the request is proxied: a request that an authentication or
+limit plugin refuses is not copied. It carries the same method, the headers sent to the
+upstream (`Host` and `X-Forwarded-*` included) and the whole body, as the plugins left
+it. The mirror's answer is read and discarded; its status, its time and its failures
+never affect the client.
+
+On gRPC routes (a `grpc` or `grpcs` upstream), copies go to a `grpc://` or `grpcs://`
+host over HTTP/2, to the same path and query, with the mirror's address as `:authority`.
+An HTTP request is not copied to a gRPC host, nor a gRPC request to an HTTP host.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `host` | required | `scheme://host[:port]`, no path. Scheme `http`, `https`, `grpc` or `grpcs`; the host a name, an IPv4 address or an IPv6 address in brackets |
+| `path` | | Starts with `/`, holds no `?` or `&` |
+| `path_concat_mode` | `replace` | `replace` or `prefix` |
+| `sample_ratio` | `1` | Share of the requests copied, `0.00001` to `1` |
+
+## Examples
+
+Copy every request to the new version of a service:
+
+```json
+{
+  "proxy-mirror": {
+    "host": "http://orders-v2.internal:8080"
+  }
+}
+```
+
+Copy 5% of the requests to a recorder over HTTPS, under its `/capture` prefix:
+
+```json
+{
+  "proxy-mirror": {
+    "host": "https://recorder.internal",
+    "path": "/capture",
+    "path_concat_mode": "prefix",
+    "sample_ratio": 0.05
+  }
+}
+```
+
+A request to `/orders/7?expand=items` is copied, one time in twenty, to
+`https://recorder.internal/capture/orders/7?expand=items`.
+
+Shadow a gRPC service:
+
+```json
+{
+  "proxy-mirror": {
+    "host": "grpc://inventory-v2.internal:50051"
+  }
+}
+```
+
+## Good practices
+
+- **Mirror only safe requests to systems with side effects.** A copied `POST /payments`
+  is a second payment if the mirror talks to the real payment provider. Point mirrors at
+  environments with their own databases and stubbed integrations, or copy reads only
+  with the plugin's `_meta.filter`:
+  `"_meta": {"filter": [["request_method", "==", "GET"]]}`.
+- **Watch what the copy carries.** It has the client's `Authorization`, cookies and
+  body; the mirror must be as trusted as the upstream.
+- **Start with a small `sample_ratio`** and raise it while the mirror keeps up.
+- **Size the mirror for the load it gets.** Copies wait for its answer up to 60 seconds;
+  a slow mirror fills the gateway's slots for copies and later copies are dropped.
+- **Use HTTPS with a valid certificate**: the copy verifies it, and a mirror with a
+  self-signed certificate gets no copies.
+
+## Limits and differences
+
+- Copies are sent in the background and never hold the client's connection; nginx, behind
+  APISIX's plugin, keeps it until the mirror answers.
+- Bodies over 1 MiB are not copied (the request still goes to the upstream), and at most
+  1024 copies are in flight at once: more are dropped rather than queued.
+- HTTPS mirrors have their certificate verified (APISIX does not verify it).
+- Copies carry `Accept: */*` when the request had no `Accept` header.

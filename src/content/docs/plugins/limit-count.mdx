@@ -1,0 +1,279 @@
+---
+title: limit-count
+description: Count requests per key in a fixed or sliding time window and refuse those over the quota, in the gateway's memory or in Redis.
+---
+
+`limit-count` counts the requests of each key (a client address, a consumer, an API key,
+anything the request carries) in a time window, and refuses the requests over `count`.
+The counters live in the data plane's memory (`policy: local`) or in Redis, so that every
+data plane shares them. It keeps the configuration format of the APISIX plugin of the same
+name.
+
+## When to use it
+
+- **Quotas per consumer or plan**: 10,000 requests a day per API key, 1,000 an hour for
+  the free plan.
+- **Protect a backend from one noisy client**: 600 requests a minute per client address.
+- **A global ceiling for a route or service**: a constant key counts every request
+  together.
+- **Several limits at once**: a per-user quota and a per-user-and-endpoint quota on the
+  same route, with `rules`.
+- **One quota over several routes**: routes with the same `group` share their counters.
+
+To smooth bursts at a steady rate rather than count over a window, use
+[limit-req](/plugins/limit-req/). To cap requests in flight at the same moment, use
+[limit-conn](/plugins/limit-conn/). The [traffic control overview](/plugins/traffic-control/)
+shows how to combine them.
+
+## How it works
+
+limit-count runs in the access phase at priority 1002: after authentication (so
+`consumer_name` is known), after [limit-conn](/plugins/limit-conn/) (1003) and before
+[limit-req](/plugins/limit-req/) (1001).
+
+For each request it resolves the key, adds one to that key's counter and compares it
+with `count`:
+
+- **Within the quota**: the request goes on.
+- **Over the quota**: the gateway answers `rejected_code` (503 by default). With
+  `rejected_msg` the body is JSON, `{"error_msg": "<rejected_msg>"}`; without it, a
+  plain error page.
+
+**Keys.** With `key_type: var`, `key` names one variable (`remote_addr`,
+`consumer_name`, `http_x_api_key`, `arg_plan`, `cookie_session`...). With
+`var_combination`, `key` is a template such as `$consumer_name:$arg_plan`. In both forms,
+a key that resolves to nothing falls back to the client address. With `constant`, `key`
+is used as written, so every request shares one counter.
+
+**Windows.**
+
+- `fixed` (default): the window starts with the first request of a key and lasts
+  `time_window` seconds; then the count starts again. Refused requests count too, so a
+  client that keeps sending stays refused until the window ends.
+- `sliding`: the windows are aligned to the clock, and the estimate counts the current
+  window plus the share of the previous window that still overlaps the last
+  `time_window` seconds. This avoids the double burst a fixed window allows at its
+  boundary. Refused requests do not count.
+
+**Rules.** Instead of `count`, `time_window` and `key`, you can give a list of `rules`.
+Each rule has its own count, window and key template. A rule applies only when some
+variable of its key has a value, and every rule that applies must accept the request.
+When no rule applies, the gateway answers 500 (or lets the request through with
+`allow_degradation`).
+
+**Counts from the request.** `count` and `time_window` may be templates, such as
+`"$http_x_quota"`, resolved per request. A value that is not a positive integer answers
+500, or lets the request through with `allow_degradation`.
+
+**State.** Counters are kept by the plugin's owner (route, service, consumer...) and its
+configuration. They survive unrelated configuration changes; changing the plugin's own
+configuration starts them afresh. A limit set on a service is shared by all its routes.
+
+**Redis.** With the `redis`, `redis-cluster` or `redis-sentinel` policies, each request
+runs one script in Redis that counts and answers at once (a sliding window first reads
+the previous window's count). If Redis cannot be reached or
+answers an error, the request gets 500 `{"error_msg": "failed to limit count"}`, unless
+`allow_degradation` is set, in which case it goes on uncounted.
+
+### Response headers
+
+With `show_limit_quota_header` (the default), allowed and refused responses carry:
+
+| Header | Value |
+| --- | --- |
+| `X-RateLimit-Limit` | the limit of the window |
+| `X-RateLimit-Remaining` | the requests left (0 when refused) |
+| `X-RateLimit-Reset` | seconds until the window resets (may have decimals) |
+
+With `rules`, each rule's headers carry its `header_prefix` before `RateLimit-`, or its
+position in the list: `1-X-RateLimit-Limit`, `burst-X-RateLimit-Remaining`. The names can
+be changed in the limit-count plugin metadata (`limit_header`, `remaining_header`,
+`reset_header`).
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `count` | | Requests allowed per window: an integer > 0, or a template resolved per request. Required unless `rules` is set |
+| `time_window` | | Window length in seconds: an integer > 0, or a template. Required unless `rules` is set |
+| `window_type` | `fixed` | `fixed` or `sliding` |
+| `key_type` | `var` | `var`, `var_combination` or `constant` |
+| `key` | `remote_addr` | The variable, template or constant that identifies the counter |
+| `rules` | | List of `{count, time_window, key, header_prefix}`. `key` is a template; keys must be distinct. Not allowed with `count`/`time_window` or with `group` |
+| `group` | | Routes with the same group share their counters |
+| `rejected_code` | `503` | Status of refused requests, 200 to 599 |
+| `rejected_msg` | | Body of refused requests, as `{"error_msg": ...}`. Must not be empty |
+| `show_limit_quota_header` | `true` | Send the `X-RateLimit-*` headers |
+| `allow_degradation` | `false` | Let requests through when the limit cannot be checked (Redis down, a count that does not resolve) |
+| `policy` | `local` | `local`, `redis`, `redis-cluster` or `redis-sentinel` |
+| `sync_interval` | `-1` | Accepted for compatibility; every request is counted in Redis at once. When set, must be at least 0.1 and smaller than `time_window` |
+
+**`policy: redis`**
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `redis_host` | | Redis host. Required |
+| `redis_port` | `6379` | Port |
+| `redis_username` | | ACL user name |
+| `redis_password` | | Password; may be a secret reference such as `$env://REDIS_PASSWORD` |
+| `redis_database` | `0` | Database number |
+| `redis_timeout` | `1000` | Timeout in milliseconds |
+| `redis_ssl` | `false` | Connect over TLS |
+| `redis_ssl_verify` | `false` | Verify the server's certificate |
+| `redis_server_name` | | TLS server name (SNI) |
+| `redis_keepalive_timeout` | `10000` | Idle pooled connections are closed after this many milliseconds; at least 1000 |
+| `redis_keepalive_pool` | `100` | Pooled connections |
+
+**`policy: redis-cluster`**
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `redis_cluster_nodes` | | Seed nodes, `host:port`. Required |
+| `redis_cluster_name` | | Cluster name. Required |
+| `redis_password` | | Password |
+| `redis_timeout` | `1000` | Timeout in milliseconds |
+| `redis_cluster_ssl` | `false` | Connect over TLS |
+| `redis_cluster_ssl_verify` | `false` | Verify the servers' certificates |
+| `redis_keepalive_timeout`, `redis_keepalive_pool` | `10000`, `100` | As for `redis` |
+
+**`policy: redis-sentinel`**
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `redis_sentinels` | | List of `{host, port}`. Required |
+| `redis_master_name` | | The master's name in Sentinel. Required |
+| `redis_role` | `master` | `master` or `slave` (count on a replica) |
+| `redis_username`, `redis_password` | | Credentials of the Redis servers |
+| `redis_database` | `0` | Database number |
+| `sentinel_username`, `sentinel_password` | | Credentials of the Sentinels |
+| `redis_connect_timeout` | `1000` | Connect timeout in milliseconds |
+| `redis_read_timeout` | `1000` | Read timeout in milliseconds |
+| `redis_keepalive_timeout` | `60000` | Idle pooled connections are closed after this many milliseconds |
+
+## Examples
+
+600 requests a minute per client address, refused with 429:
+
+```json
+{
+  "limit-count": {
+    "count": 600,
+    "time_window": 60,
+    "key": "remote_addr",
+    "rejected_code": 429,
+    "rejected_msg": "Too many requests"
+  }
+}
+```
+
+```console
+$ curl -si localhost:9080/orders | grep -i ratelimit
+X-RateLimit-Limit: 600
+X-RateLimit-Remaining: 599
+X-RateLimit-Reset: 59.99
+```
+
+After the 600th request in the window:
+
+```console
+$ curl -si localhost:9080/orders
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json
+X-RateLimit-Limit: 600
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 41.3
+
+{"error_msg":"Too many requests"}
+```
+
+A daily quota per consumer, shared by every data plane through Redis, on a route with
+an authentication plugin:
+
+```json
+{
+  "limit-count": {
+    "count": 10000,
+    "time_window": 86400,
+    "window_type": "sliding",
+    "key": "consumer_name",
+    "rejected_code": 429,
+    "policy": "redis",
+    "redis_host": "redis.internal",
+    "redis_password": "$env://REDIS_PASSWORD",
+    "redis_timeout": 200,
+    "allow_degradation": true
+  }
+}
+```
+
+Two limits at once: 1,000 requests an hour per user, and 10 a minute per user on the
+export endpoint, each with its own headers:
+
+```json
+{
+  "limit-count": {
+    "rejected_code": 429,
+    "rules": [
+      { "count": 1000, "time_window": 3600, "key": "$http_x_user", "header_prefix": "hour" },
+      { "count": 10, "time_window": 60, "key": "$http_x_user:$arg_export", "header_prefix": "export" }
+    ]
+  }
+}
+```
+
+A request with `X-User` but no `export` argument is checked against the first rule only
+(`hour-X-RateLimit-Remaining`); one with both is checked against both.
+
+The quota comes from the client's plan, set in a header by an upstream authentication
+step:
+
+```json
+{
+  "limit-count": {
+    "count": "$http_x_plan_quota",
+    "time_window": 60,
+    "key": "consumer_name",
+    "rejected_code": 429
+  }
+}
+```
+
+## Good practices
+
+- **Answer 429.** The default 503 is kept for compatibility; most clients and SDKs treat 429 as "slow
+  down" and 503 as "the service is broken".
+- **Key by consumer, not address, on authenticated APIs.** Many clients share one
+  address behind a NAT or a corporate proxy. Behind a load balancer, start the data
+  plane with `--trusted-addresses` and `--real-ip-header` so that `remote_addr` is the
+  client's, not the balancer's.
+- **Put per-consumer limits on the consumer.** A consumer's or consumer group's plugins
+  override the route's of the same name, so a `limit-count` on a consumer group gives
+  each plan its own quota on every route.
+- **Use Redis when the quota is a promise.** With `local`, each data plane counts on its
+  own: with three replicas, a client can get up to three times `count`. See
+  [local or Redis](/plugins/traffic-control/#local-or-redis).
+- **Decide what happens when Redis is down.** `allow_degradation: true` keeps the API up
+  without limits; `false` refuses every request with 500. Set a short `redis_timeout`
+  (100 to 300 ms) so that a slow Redis does not add a second to every request.
+- **Do not build `count` from client headers.** A template like `$http_x_quota` is only
+  safe when the header is set by something the client cannot control.
+- **Turn on TLS verification** (`redis_ssl_verify`, `redis_cluster_ssl_verify`) when Redis
+  is reached over TLS; both default to off for compatibility.
+
+## Observability
+
+- Response headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`
+  (names and prefixes as above).
+- Refused requests appear in `fuseone_gw_http_status_total` with their `code` (429 or
+  `rejected_code`).
+- Redis keys start with `plugin-limit-count:`. They are named by the plugin's owner and a
+  hash of its configuration (or by the group), the same on every data plane.
+- Redis errors are logged as `limit-count: failed to limit count: <error>`.
+
+## Limits and differences
+
+- `sync_interval` is accepted, but every request is counted in Redis at once, which is
+  stricter than APISIX's delayed synchronization.
+- The `redis-cluster` policy uses FuseOne's own Redis client (pooled RESP2 connections,
+  TLS, slot routing with MOVED/ASK redirects); `redis-sentinel` discovers the master
+  through the Sentinels.

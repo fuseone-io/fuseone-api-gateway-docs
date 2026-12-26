@@ -7,38 +7,84 @@ Every item applies before you expose a deployment. The
 [secure deployment model](/security/deployment-model/) explains the zones these items
 refer to.
 
-## Gateway (APISIX)
+## Control plane and gateway
 
-- Replace the Admin API key (`deployment.admin.admin_key`) with a random value of at least 32 characters, and give every key an explicit `role` (required since APISIX 3.21).
-- Restrict `deployment.admin.allow_admin` to the Backend's network (the default `0.0.0.0/0` is for local development).
-- Bind the Admin API, Control API (`apisix.control.ip`) and Prometheus exporter (`plugin_attr.prometheus.export_addr`) to internal interfaces only.
-- Set `enable_admin_cors: false`: browsers never call the Admin API directly; the Backend does.
-- Set your own `apisix.data_encryption.keyring`, so that secrets stored in plugin configuration are not encrypted with the public default key. Back up etcd before changing it.
-- Terminate TLS with modern ciphers only; enable mTLS to upstreams where possible (`upstream.tls.verify` is enforced since 3.19).
-- Enable etcd authentication and TLS, and allow connections from gateway nodes only.
+- Create the control plane's CA with `control-plane ca init` outside the cluster, and keep
+  `ca.key` offline. Only `ca.crt`, `server.crt` and `server.key` go into the cluster's
+  Secret. Never reuse the development CA in `.dev/pki`.
+- Issue the server certificate (`control-plane server-cert --hosts ...`) for exactly the
+  names and addresses the data planes dial.
+- Issue one data plane certificate per environment, or per group of nodes you want to
+  tell apart, with `control-plane dp issue --env <slug> --name <name>`. The certificate
+  decides which environment's configuration a data plane receives. Revoke it with
+  `control-plane dp revoke` (or from the console's **Data Planes** page) when a node is
+  retired or its key leaks: its stream ends at once. Watch the certificate expiry dates on
+  that page; data plane certificates last 365 days unless you set `--days`.
+- `control-plane dp issue` needs database access to register a certificate. Keep the
+  issuing credentials and the CA key away from the data planes.
+- Set `GATEWAY_CONFIG_KEY` (32 bytes) to a random value, give the backend and the control
+  plane the same one, and keep it in a secret manager. It seals certificate keys and
+  secret credentials in PostgreSQL. Back it up with the database: without it they cannot
+  be opened.
+- Protect the data planes' `--control-plane-cache` volume and its backups: the cache file
+  (mode 0600) holds TLS private keys, so that a data plane restarted during a control
+  plane outage can still serve HTTPS.
+- Keep the gateway metrics listener (`:9091`) off the public Service. fuseone-gw binds it
+  to `127.0.0.1` unless told otherwise; the chart binds it to `0.0.0.0` for Prometheus,
+  and with a `LoadBalancer` or `NodePort` gateway Service it puts metrics on a separate
+  `ClusterIP` Service.
+- Set `FUSEONE_GW_TRUSTED_ADDRESSES` to the edge load balancer's addresses only, before
+  you use `FUSEONE_GW_REAL_IP_HEADER`. By default no forwarded header is trusted. Behind a
+  TLS-terminating load balancer, list it there too, or `X-Forwarded-Proto` is not believed
+  and `http_to_https` redirects loop.
+- Keep upstream certificate verification on (`tls.verify` defaults to `true`), and give
+  internal services certificates from a CA the gateway trusts rather than turning it off.
+- Terminate client TLS on the gateway's HTTPS listener with certificates managed in the
+  console. Key exchange prefers the post-quantum X25519MLKEM768 group by default; see
+  [TLS and post-quantum](/fuseone-gw/tls/).
+- Put a [platform flow](/fuseone-gw/#platform-flows) in front of every API for the rules
+  that must always apply (deny lists, security headers, a platform-wide rate limit, a WAF
+  profile). APIs cannot override or turn them off.
+
+## Log store
+
+- Give the log store its own `queryToken` and `ingestToken`, random and different. The
+  data planes hold only the ingest token; the backend holds the query token.
+- Keep port `9095` on the private network, and the bucket credentials in a Secret (or use
+  the workload's own identity).
 
 ## Backend and consoles
 
-- Generate `JWT_SECRET` with `openssl rand -hex 32`, and store it in a secret manager or Kubernetes `Secret`.
-- Change the seeded `admin` / `changeme` password on first login, and enable TOTP MFA for every admin account.
-- Prefer SSO (OAuth providers) for the console, and keep local accounts for break-glass access only.
-- Rate-limit `/api/auth/login` and `/api/portal/register` at the edge: the Backend does not throttle login attempts itself.
+- Generate `JWT_SECRET` with `openssl rand -hex 32`, and store it in a secret manager or
+  Kubernetes `Secret`.
+- Change the seeded `admin` / `changeme` password on first login, and enable TOTP MFA for
+  every admin account.
+- Prefer SSO (OAuth providers) for the console, and keep local accounts for break-glass
+  access only.
+- Rate-limit `/api/auth/login` and `/api/portal/register` at the edge: the backend does
+  not throttle login attempts itself.
 - Set `DEBUG_ENABLED=false` in production. Debug capture stores request and response data.
-- Reference credentials through secret managers instead of storing them inline in plugin configuration.
+- Reference credentials through secret managers (`$secret://`, `$env://`) instead of
+  storing them inline in plugin configuration.
+- Never route `/internal/*` and `/v1/traces` from an ingress: they have no
+  authentication.
 - Review the audit log regularly, and ship it to your SIEM.
 
 ## Data stores
 
-- Use a dedicated, least-privilege PostgreSQL user, `DB_SSLMODE=require` (or `verify-full`), and encrypted backups.
+- Use a dedicated, least-privilege PostgreSQL user, `DB_SSLMODE=require` (or
+  `verify-full`), and encrypted backups.
 - Replace the default `gateway` and `fuseone` database passwords.
-- Keep Kafka, NATS, ClickHouse and Elasticsearch on private networks with authentication enabled (SASL / NKey / TLS).
+- Keep Kafka, NATS, ClickHouse and Elasticsearch on private networks with authentication
+  enabled (SASL / NKey / TLS).
 
 ## Default credentials
 
 The repository ships these defaults for local development. Change every one:
 
 - the seeded admin user, `admin` / `changeme`
-- the gateway Admin API key `fuseone-gateway-admin-key` (`apisix-config.yaml`, and in the Helm chart `backend.secrets.apisixApiKey` and `apisix.apisix.admin.credentials.admin`)
-- `deployment.admin.allow_admin`, which defaults to `0.0.0.0/0`
-- the database and ClickHouse passwords, `gateway` and `fuseone`
-- `JWT_SECRET`
+- `GATEWAY_CONFIG_KEY` and `JWT_SECRET`, placeholders in `.env.example`
+- the development CA and certificates that `scripts/dev-control-plane.sh` writes to
+  `.dev/`, whose keys are world-readable for the containers
+- the database and ClickHouse passwords, `gateway` and `fuseone` (`docker-compose.yml`,
+  `.env.example` and the Helm chart)

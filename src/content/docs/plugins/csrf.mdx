@@ -1,0 +1,144 @@
+---
+title: csrf
+description: Protect cookie-authenticated APIs from cross-site request forgery with a signed double-submit cookie.
+---
+
+`csrf` stops cross-site request forgery: another site making the user's browser send a
+state-changing request with the user's cookies. Every answer sets a signed token cookie,
+and unsafe requests must send the same token back in a header. It keeps the
+configuration format of the APISIX plugin of the same name, and its tokens are
+interchangeable with APISIX's (the conformance bench checks tokens of each gateway
+against the other).
+
+## When to use it
+
+- A browser app authenticates with a session cookie (or a cookie the gateway turns into
+  a credential) and calls `POST`, `PUT`, `PATCH` or `DELETE` endpoints.
+- A back-office web UI behind the gateway, where a forged form post could change data.
+- Moving from APISIX: tokens already issued keep working with the same `key`.
+
+You do not need it when clients send credentials that a browser never attaches by
+itself, such as an `Authorization: Bearer` header or an API key header: another site
+cannot make the browser add those. For those APIs, configure [`cors`](/plugins/cors/)
+carefully instead.
+
+## How it works
+
+On the response (every answer of the route, proxied or from a plugin), the plugin adds:
+
+```http
+Set-Cookie: apisix-csrf-token=<token>;path=/;SameSite=Lax;Expires=<now + expires>
+```
+
+The token is base64 of `{"random":…,"expires":…,"sign":…}`, where `sign` is the SHA-256
+of the random value, the issue time and `key`. A fresh token is issued on every answer.
+
+On the request, in the access phase at priority 2980 (after the authentication
+plugins):
+
+- `GET`, `HEAD` and `OPTIONS` pass without checks.
+- Any other method needs a header named `name` holding the token, and the cookie named
+  `name` with the same value. The cookie's signature is then checked with `key`, and its
+  issue time against `expires`.
+
+Refusals answer `401` with a JSON body:
+
+| `error_msg` | When |
+| --- | --- |
+| `no csrf token in headers` | The header is missing or empty |
+| `no csrf cookie` | The cookie is missing |
+| `csrf token mismatch` | Header and cookie differ |
+| `Failed to verify the csrf token signature` | Not a token, signed with another key, or older than `expires` seconds |
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+
+{"error_msg":"csrf token mismatch"}
+```
+
+The page reads the cookie with JavaScript and copies it into the header. Another site can
+make the browser send the cookie, but it cannot read it, so it cannot write the header.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `key` | required | Secret that signs the tokens. Same key on every gateway that serves the route |
+| `expires` | `7200` | Token lifetime in seconds: the cookie's `Expires` and the maximum age accepted. `0` or less: the age is not checked |
+| `name` | `apisix-csrf-token` | Name of the cookie and of the request header. Must not be empty |
+
+## Examples
+
+Protect an app's API, with the key kept in a secret store:
+
+```json
+{
+  "plugins": {
+    "csrf": {
+      "key": "$secret://vault/1/gateway/csrf_key",
+      "expires": 3600,
+      "name": "x-csrf-token"
+    }
+  }
+}
+```
+
+The browser first gets a token from any answer, then echoes it:
+
+```bash
+# 1. a safe request: the answer sets the cookie
+curl -i https://app.example.com/api/profile
+# Set-Cookie: x-csrf-token=eyJyYW5kb20iOjAuMT...;path=/;SameSite=Lax;Expires=...
+
+# 2. an unsafe request: cookie and header must match
+curl -i -X POST https://app.example.com/api/orders \
+  -H 'Cookie: x-csrf-token=eyJyYW5kb20iOjAuMT...' \
+  -H 'x-csrf-token: eyJyYW5kb20iOjAuMT...' \
+  -H 'Content-Type: application/json' -d '{"sku":"A1"}'
+```
+
+In the page:
+
+```js
+const token = document.cookie
+  .split("; ")
+  .find((c) => c.startsWith("x-csrf-token="))
+  ?.split("=")[1];
+
+await fetch("/api/orders", {
+  method: "POST",
+  credentials: "include",
+  headers: { "Content-Type": "application/json", "x-csrf-token": token },
+  body: JSON.stringify({ sku: "A1" }),
+});
+```
+
+Several routes of one app share the protection by putting the plugin on their service:
+
+```json
+{
+  "id": "backoffice",
+  "plugins": {
+    "csrf": { "key": "$env://CSRF_KEY" }
+  }
+}
+```
+
+## Good practices
+
+- Use a long random `key` and keep it in a secret (`$secret://` or `$env://`), never in
+  the route as plain text. Rotating it invalidates every token in flight.
+- Use the same `key` on every route and service that one front end calls: a token from
+  one route is then accepted on the others.
+- Keep your safe methods safe. `GET` is never checked, so a `GET` that changes data is
+  not protected.
+- Combine with [`cors`](/plugins/cors/) listing exact origins, and let your session
+  cookie be `SameSite=Lax` or `Strict` too. Each covers what the other misses.
+- The token cookie has no `HttpOnly` (the page must read it) and no `Secure` flag. Serve
+  the app over HTTPS only; redirect HTTP with the `redirect` plugin's `http_to_https`.
+
+## Limits and differences
+
+- The cookie's path is always `/` and its `SameSite` is always `Lax`.
+- A new token is set on every answer, including error answers and `OPTIONS`.

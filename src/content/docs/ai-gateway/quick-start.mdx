@@ -13,21 +13,23 @@ This guide builds a complete setup in about ten minutes:
 
 ## Before you start
 
-- The platform running with fuseone-gw:
-  `docker compose --profile fuseone-gw up -d` (see [fuseone-gw](/fuseone-gw/)).
-  fuseone-gw answers on port **9081** and exposes metrics on **9095**.
+- The platform running locally, as in the [quick start](/start/quick-start/): the
+  backend on port **8080**, the console on **3000**, and fuseone-gw answering on port
+  **9081** with its metrics on **9095** (the container's 9080 and 9091).
 - An OpenAI API key in the environment of the `fuseone-gw` container:
   `OPENAI_API_KEY=sk-...`. The route below sends it as `"Bearer $env://OPENAI_API_KEY"`.
   For production, keep the key in Vault, AWS or GCP instead (see
   [Recipes](/ai-gateway/recipes/#keep-provider-keys-in-vault)).
 
-The steps below use the gateway Admin API, so each step is one command you can copy. The
-same JSON can be pasted in the console: open the route, consumer or secret, and use the
-**JSON** tab of its plugins.
+The steps below use the backend's API, so each step is one command you can copy. The
+backend stores the configuration in PostgreSQL and the control plane streams it to the
+gateway a moment later. The same JSON can be pasted in the console instead: open the
+route or consumer, and use the **JSON** tab of its plugins.
 
 ```bash
-export ADMIN=http://localhost:9180/apisix/admin
-export ADMIN_KEY=fuseone-gateway-admin-key   # your Admin API key
+export API=http://localhost:8080/api
+export TOKEN=$(curl -s "$API/auth/login" -H 'Content-Type: application/json' \
+  -d '{"username": "admin", "password": "<your password>"}' | jq -r .data.access_token)
 export GW=http://localhost:9081
 ```
 
@@ -37,7 +39,8 @@ Each application gets a key for the gateway, not for OpenAI:
 
 ```bash
 for app in billing support; do
-  curl -s -X PUT "$ADMIN/consumers" -H "X-API-KEY: $ADMIN_KEY" -d '{
+  curl -s -X PUT "$API/apisix/consumers/$app" -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' -d '{
     "username": "'$app'",
     "plugins": { "key-auth": { "key": "'$app'-secret-key" } }
   }'
@@ -50,7 +53,8 @@ In production, use long random keys, or tokens from your identity provider with
 ## 2. Create the route
 
 ```bash
-curl -s -X PUT "$ADMIN/routes/ai-chat" -H "X-API-KEY: $ADMIN_KEY" -d '{
+curl -s -X PUT "$API/apisix/routes/ai-chat" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{
   "uri": "/ai/v1/chat/completions",
   "methods": ["POST"],
   "plugins": {
@@ -189,16 +193,17 @@ curl -s localhost:9095/metrics | grep llm
 ```
 
 ```text
-fuseone_gw_llm_prompt_tokens_total{route="ai-chat",node="ai-proxy-openai",model="gpt-4.1-mini"} 24
-fuseone_gw_llm_completion_tokens_total{route="ai-chat",node="ai-proxy-openai",model="gpt-4.1-mini"} 12
+fuseone_gw_llm_prompt_tokens_total{route="ai-chat",node="ai-proxy-openai",provider="openai",model="gpt-4.1-mini"} 24
+fuseone_gw_llm_completion_tokens_total{route="ai-chat",node="ai-proxy-openai",provider="openai",model="gpt-4.1-mini"} 12
 fuseone_gw_llm_latency_seconds_bucket{route="ai-chat",node="ai-proxy-openai",type="total",le="0.5"} 1
 fuseone_gw_llm_latency_seconds_bucket{route="ai-chat",node="ai-proxy-openai",type="ttft",le="0.5"} 1
 ```
 
 `node` is the instance (`ai-proxy-<provider>`, or the instance name in ai-proxy-multi) and
-`model` the model sent to it. `type="total"` measures the call until the answer starts,
-and `type="ttft"` the time to the first event of a stream. Graph tokens per model and
-route, and alert on latency, as for any other metric.
+`model` the model sent to it. `type="total"` measures the call until the answer ends,
+and `type="ttft"` the time to the first bytes of a stream; latency is recorded for
+answers with a status below 400. Graph tokens per model and route, and alert on latency,
+as for any other metric.
 
 ## 7. A log line per call
 

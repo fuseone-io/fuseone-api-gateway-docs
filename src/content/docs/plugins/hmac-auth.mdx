@@ -1,0 +1,150 @@
+---
+title: hmac-auth
+description: Identify the consumer by an HMAC signature of the request, with clock-skew and optional body digest checks.
+---
+
+`hmac-auth` checks an `Authorization: Signature ...` header: an HMAC the client computed
+over chosen parts of the request with a secret it shares with the gateway. The secret
+never travels, and a signed request cannot be changed or replayed after the allowed
+clock skew. It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Partner and server-to-server APIs where a leaked request must not be reusable later.
+- APIs where the method, path, query and some headers must not be altered in transit
+  (`@request-target` and `signed_headers`).
+- Write APIs where the body must be exactly what the client signed
+  (`validate_request_body`).
+
+Pick [key-auth](/plugins/key-auth/) when clients cannot compute signatures. For incoming
+webhooks from GitHub, Stripe, Slack or Shopify, which sign the body in their own formats
+and are not consumers, use [hmac-signature](/plugins/hmac-signature/).
+
+## How it works
+
+`hmac-auth` runs in the rewrite phase, priority 2530.
+
+The client sends:
+
+```
+Date: Sun, 20 Dec 2026 10:00:00 GMT
+Authorization: Signature keyId="acme-key",algorithm="hmac-sha256",headers="@request-target date",signature="<base64>"
+```
+
+The gateway:
+
+1. Reads `keyId`, `algorithm`, `headers` and `signature` from the header. `keyId` names
+   the consumer whose `hmac-auth` credential has that `key_id`.
+2. Checks that `algorithm` is one of `allowed_algorithms`.
+3. Reads the `Date` header (always required) and refuses it when it is more than
+   `clock_skew` seconds from the gateway's clock.
+4. Checks that every header of `signed_headers` is listed in the client's `headers`.
+5. Builds the signing string and computes the HMAC with the consumer's `secret_key`:
+
+   ```
+   <keyId>\n
+   <header name>: <value>\n      one line per name listed in headers, in that order
+   ```
+
+   The name `@request-target` stands for the line `<METHOD> <path>?<query>\n`. The
+   signature, base64, must match (compared in constant time).
+6. With `validate_request_body`, the `Digest` header must be
+   `SHA-256=<base64 of the SHA-256 of the body>`.
+
+Refusals answer **401** with `WWW-Authenticate: hmac realm="hmac"`. The body says
+`client request can't be validated` and, for a missing or malformed `Authorization`
+header, why. Other reasons (unknown key, bad algorithm, clock skew, missing signed
+header, bad signature or digest) are logged at warn, not sent to the client. A body over
+`max_req_body_size` answers **413**. With `anonymous_consumer`, 401 cases go on as that
+consumer instead.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowed_algorithms` | `["hmac-sha1", "hmac-sha256", "hmac-sha512"]` | Algorithms accepted; not empty |
+| `clock_skew` | `300` | Seconds the `Date` header may differ from the gateway's clock; at least 1 |
+| `signed_headers` | `["date"]` | Headers the client must include in its signature (1 to 50 characters each) |
+| `validate_request_body` | `false` | Require a `Digest: SHA-256=...` of the body |
+| `max_req_body_size` | `67108864` | Bytes of body read for the digest; at least 1. Larger bodies answer 413 |
+| `hide_credentials` | `false` | Remove `Authorization` before proxying |
+| `realm` | `hmac` | Realm of `WWW-Authenticate`: printable ASCII without `"` or `\`, 1 to 128 characters |
+| `anonymous_consumer` | | Consumer used when the signature is missing or refused |
+
+Credential on the consumer:
+
+| Field | Description |
+| --- | --- |
+| `key_id` | Required, 1 to 256 characters, unique across consumers |
+| `secret_key` | Required, 1 to 256 characters |
+
+```json
+{ "username": "acme", "plugins": { "hmac-auth": { "key_id": "acme-key", "secret_key": "$secret://vault/1/acme/hmac" } } }
+```
+
+## Examples
+
+SHA-256 only, with the method, path and query signed, and a 60-second window:
+
+```json
+{
+  "plugins": {
+    "hmac-auth": {
+      "allowed_algorithms": ["hmac-sha256"],
+      "clock_skew": 60,
+      "signed_headers": ["@request-target", "date"],
+      "hide_credentials": true
+    }
+  }
+}
+```
+
+Signing a request from a shell:
+
+```bash
+KEY_ID=acme-key
+SECRET=change-me
+DATE=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')
+SIG=$(printf '%s\n%s\n%s\n' "$KEY_ID" "GET /orders?id=1" "date: $DATE" \
+  | openssl dgst -sha256 -hmac "$SECRET" -binary | base64)
+
+curl -i 'https://api.example.com/orders?id=1' \
+  -H "Date: $DATE" \
+  -H "Authorization: Signature keyId=\"$KEY_ID\",algorithm=\"hmac-sha256\",headers=\"@request-target date\",signature=\"$SIG\""
+# HTTP/1.1 200 OK
+```
+
+Write API with the body protected by a digest, up to 1 MiB:
+
+```json
+{
+  "plugins": {
+    "hmac-auth": {
+      "allowed_algorithms": ["hmac-sha256", "hmac-sha512"],
+      "signed_headers": ["@request-target", "date", "digest"],
+      "validate_request_body": true,
+      "max_req_body_size": 1048576
+    }
+  }
+}
+```
+
+The client sends `Digest: SHA-256=$(openssl dgst -sha256 -binary body.json | base64)`
+and lists `digest` in its signed headers, so the digest itself cannot be swapped.
+
+## Good practices
+
+- Sign `@request-target` (`signed_headers`), or a signature for one path can be replayed
+  on another within the clock skew.
+- Keep `clock_skew` short (60 to 300 seconds) and the gateway's clock synchronized
+  (NTP). The window is the replay window.
+- Drop `hmac-sha1` from `allowed_algorithms` unless a client still needs it.
+- With `validate_request_body`, also put `digest` in `signed_headers`; otherwise the
+  digest is checked but not bound to the signature. Set `max_req_body_size` to the
+  largest body you expect: the body is read before the plugins run.
+- Store `secret_key` as a `$secret://` reference.
+
+## Limits and differences
+
+- On routes that read the body, a body without a declared length (HTTP/1.1 chunked,
+  HTTP/2 without `content-length`) over 64 KiB answers 413.

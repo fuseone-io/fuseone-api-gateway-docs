@@ -1,0 +1,165 @@
+---
+title: traffic-split
+description: Send a weighted share of a route's requests, or the requests that match a condition, to other upstreams - canary releases, blue-green and A/B tests.
+---
+
+`traffic-split` sends some of a route's requests to other upstreams: a share by weight,
+the requests that match a condition, or both. Requests it does not divert go to the
+route's own upstream. It keeps the configuration format of the APISIX plugin of the same
+name, and works on [stream routes](/fuseone-gw/stream-proxy/) too.
+
+## When to use it
+
+- **Canary releases**: 5% of the traffic to the new version, then 25%, 50%, 100%, by
+  changing one weight.
+- **Opt-in testing**: requests with `X-Canary: 1`, or from the internal network, go to
+  the new version; everyone else stays on the stable one.
+- **Blue-green switches**: move all traffic to the green upstream at once, and back if
+  something goes wrong, without touching the route.
+- **A/B tests and migrations**: one tenant, one region or one plan on a new backend.
+
+To spread traffic across the nodes of one upstream (same version, more capacity), use
+the upstream's [load balancing](/fuseone-gw/load-balancing/) instead. To send a copy of
+the traffic to a new version without its answers reaching clients, use
+[proxy-mirror](/plugins/proxy-mirror/).
+
+## How it works
+
+traffic-split runs in the access phase at priority 966, after authentication and the
+limit plugins. It only chooses the upstream: the request is then proxied as usual, with
+the route's other plugins (proxy-rewrite included).
+
+For each request, the gateway walks the `rules` in order:
+
+1. A rule with no `match` applies to every request. A rule with `match` applies when any
+   of its `vars` expressions holds; each expression is a list of conditions that must
+   all hold, such as `[["http_x_canary", "==", "1"]]`.
+2. The first rule that applies picks one of its `weighted_upstreams` by weight. An entry
+   with `upstream_id` or an inline `upstream` sends the request there; an entry with
+   neither stands for the route's own upstream.
+3. When no rule applies, the request goes to the route's upstream.
+
+**Weights.** The pick is a weighted round robin, not a random draw: with weights 95 and
+5, every 20 requests of a data plane send exactly 19 to the first and 1 to the second,
+spread out rather than in bursts. An entry with weight 0 gets nothing. Each data plane
+keeps its own turn.
+
+**Conditions.** `vars` uses the same expressions as route `vars`: `==`, `~=`, `>`,
+`>=`, `<`, `<=`, `~~` (regex), `~*` (case-insensitive regex), `in`, `ipmatch`, `!` to
+negate, and `AND`/`OR` groups. Variables include `http_<header>`, `arg_<name>`,
+`cookie_<name>`, `remote_addr`, `consumer_name`, `uri` and `host`.
+
+**Errors.** An invalid expression or inline upstream makes the route answer 503
+(invalid plugin configuration). An `upstream_id` that does not exist makes requests that
+reach its rule answer 500 `failed to fetch upstream info by upstream id: <id>`.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `rules` | `[]` | Rules, tried in order |
+| `rules[].match` | | List of `{"vars": [...]}`; the rule applies when any of them holds. Without `match`, the rule applies to every request |
+| `rules[].weighted_upstreams` | the route's upstream | 1 to 20 entries |
+| `weighted_upstreams[].upstream_id` | | ID of an upstream object (string or integer) |
+| `weighted_upstreams[].upstream` | | An inline upstream, with the same fields as an upstream object (`type`, `nodes`, `scheme`, `timeout`...). `warm_up_conf` is refused |
+| `weighted_upstreams[].weight` | `1` | Share of the rule's traffic, an integer >= 0 |
+
+An entry with neither `upstream_id` nor `upstream` is the route's own upstream.
+
+## Examples
+
+A canary release: 10% of the requests to the new version, 90% to the route's upstream:
+
+```json
+{
+  "traffic-split": {
+    "rules": [
+      {
+        "weighted_upstreams": [
+          { "upstream_id": "orders-v2", "weight": 10 },
+          { "weight": 90 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Testers opt in with a header or a cookie; the rest stay on the stable version:
+
+```json
+{
+  "traffic-split": {
+    "rules": [
+      {
+        "match": [
+          { "vars": [["http_x_canary", "==", "1"]] },
+          { "vars": [["cookie_canary", "==", "1"]] }
+        ],
+        "weighted_upstreams": [{ "upstream_id": "orders-v2" }]
+      }
+    ]
+  }
+}
+```
+
+```console
+$ curl -s localhost:9080/orders/version
+v1
+$ curl -s -H 'X-Canary: 1' localhost:9080/orders/version
+v2
+```
+
+Internal users all on the new version, 5% of everyone else, with the new version as an
+inline upstream:
+
+```json
+{
+  "traffic-split": {
+    "rules": [
+      {
+        "match": [{ "vars": [["remote_addr", "ipmatch", ["10.0.0.0/8"]]] }],
+        "weighted_upstreams": [
+          { "upstream": { "type": "roundrobin", "nodes": { "orders-v2.internal:8080": 1 } } }
+        ]
+      },
+      {
+        "weighted_upstreams": [
+          { "upstream": { "type": "roundrobin", "nodes": { "orders-v2.internal:8080": 1 } }, "weight": 5 },
+          { "weight": 95 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+## Good practices
+
+- **Prefer `upstream_id` to inline upstreams.** An upstream object is edited in one
+  place, keeps one health state for every route and rule that uses it, and can carry
+  [health checks](/fuseone-gw/health-checks/); an inline upstream is copied into every
+  rule that needs it.
+- **Keep the route's upstream in the split** (an entry without `upstream_id`), so that
+  rolling back is setting the canary's weight to 0.
+- **The weights do not keep a client on one version.** Consecutive requests of a client
+  may reach different versions. When a session must stay on one version, match on
+  something stable (a cookie, a header, `consumer_name`) instead of weights.
+- **Watch both versions while you ramp up**: compare `fuseone_gw_http_status_total` and
+  `fuseone_gw_http_latency_seconds` by `node` before raising the weight.
+- **Test a release with real traffic first** with [proxy-mirror](/plugins/proxy-mirror/),
+  then move to a canary with traffic-split.
+- **Check that every `upstream_id` exists** before publishing: a missing one fails the
+  requests of its rule with 500.
+
+## Observability
+
+The upstream address a request went to is the `node` label of
+`fuseone_gw_http_status_total`, `fuseone_gw_bandwidth_bytes_total` and
+`fuseone_gw_http_latency_seconds`, so the share each version gets is visible there.
+
+## Limits and differences
+
+- On stream routes, traffic-split runs after `mqtt-proxy` (a rule may match
+  `mqtt_client_id`), sends a whole connection or UDP session, and its upstreams are
+  stream upstreams like the route's.

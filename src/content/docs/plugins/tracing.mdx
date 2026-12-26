@@ -1,54 +1,85 @@
 ---
 title: Tracing plugins
-description: opentelemetry with FuseOne's timing attributes, and fuseone-timing.
+description: Distributed tracing in the gateway, with opentelemetry spans, fuseone-timing's per-plugin times, and what to do with zipkin configurations.
 ---
 
-FuseOne's trace view shows where a request spent its time inside the gateway. Two plugins
-produce that data.
+A trace follows one request across every service it touches. In the gateway, tracing answers
+two questions: where the request went after the gateway, and where its time went inside the
+gateway. Three plugins are involved:
 
-## opentelemetry
+| Plugin | What it does | Configuration |
+| --- | --- | --- |
+| [opentelemetry](/plugins/opentelemetry/) | A server span per request, sent over OTLP/HTTP; W3C trace context read from the client and passed upstream | Plugin metadata (the collector), plus a sampler per route |
+| [fuseone-timing](/plugins/fuseone-timing/) | The times of the gateway's phases and of each plugin, added to the opentelemetry span | `{}` |
+| [zipkin](/plugins/zipkin/) | Nothing: accepted for compatibility, and ignored | Replace it with opentelemetry |
 
-FuseOne ships APISIX 3.21's `opentelemetry` plugin with a patch: the server span carries
-FuseOne's phase and per-plugin times. Everything else is the upstream plugin: W3C trace
-context, the samplers (`always_on`, `always_off`, `trace_id_ratio`, `parent_base`),
-`additional_attributes`, `additional_header_prefix_attributes` and OTLP/HTTP export to the
-collector set in the plugin's metadata.
+## How they fit together
 
-Set the collector once, in the plugin metadata:
-
-```json
-{
-  "trace_id_source": "x-request-id",
-  "resource": { "service.name": "api-gateway" },
-  "collector": { "address": "otel-collector:4318", "request_timeout": 3 }
-}
+```text
+client ──traceparent?──▶ gateway ──traceparent (gateway span)──▶ upstream service
+                           │
+                           ├─ opentelemetry: span "GET /orders/:id", status, attributes
+                           ├─ fuseone-timing: fuseone.rewrite_ms, fuseone.plugin_timing...
+                           ▼
+                  OTLP/HTTP batches ──▶ OpenTelemetry Collector ──▶ Jaeger, Tempo, Zipkin,
+                                                                   a SaaS backend...
 ```
 
-Then enable the plugin on the routes to trace:
+1. `fuseone-timing` (priority 15000) starts its clock, then `opentelemetry` (priority 12009)
+   reads the client's `traceparent`, decides whether to sample, and sets `traceparent` on
+   the upstream request.
+2. The other plugins and the upstream run; the gateway times each plugin.
+3. After the response, `opentelemetry` closes the span, adds the `fuseone.*` times and queues
+   it. Spans leave in batches to the collector of the plugin metadata.
 
-```json
-{
-  "opentelemetry": {
-    "sampler": { "name": "trace_id_ratio", "options": { "fraction": 0.1 } }
-  }
-}
-```
+The console's trace view reads these spans and draws each request as a waterfall: the
+authentication and rewrite plugins, rate limiting and the WAF, the upstream, then the
+response plugins.
 
-## fuseone-timing
+## Set it up
 
-`fuseone-timing` (priority 15000) records how long each phase and each plugin takes, and
-`opentelemetry` adds those times to the span:
+1. Set the `opentelemetry` plugin metadata, once per environment:
 
-| Attribute | Value |
-| --- | --- |
-| `fuseone.rewrite_ms` | Time in the rewrite phase |
-| `fuseone.access_plus_upstream_ms` | Access phase plus the upstream |
-| `fuseone.header_filter_ms` | Header filter phase |
-| `fuseone.plugin_timing` | JSON list of plugins with their time in microseconds |
+   ```json
+   {
+     "resource": { "service.name": "api-gateway" },
+     "collector": { "address": "otel-collector.observability:4318" }
+   }
+   ```
 
-Enable it with an empty configuration, on the same routes as `opentelemetry` or as a
-global rule:
+2. Enable both plugins, in a global rule to trace every API, or on the routes to trace:
 
-```json
-{ "fuseone-timing": {} }
-```
+   ```json
+   {
+     "plugins": {
+       "fuseone-timing": {},
+       "opentelemetry": {
+         "sampler": {
+           "name": "parent_base",
+           "options": { "root": { "name": "trace_id_ratio", "options": { "fraction": 0.1 } } }
+         }
+       }
+     }
+   }
+   ```
+
+3. Check that the upstream receives a `traceparent` header and that spans reach the
+   collector.
+
+:::caution
+The default sampler is `always_off`. With `"opentelemetry": {}`, trace context is passed
+upstream but no span is recorded.
+:::
+
+## Traces, metrics and logs
+
+- **Traces** show single requests in detail. Sample them: 1 to 10% is usual, `always_on` for
+  low traffic.
+- **Metrics** count every request at no extra setup: see [prometheus](/plugins/prometheus/).
+  Use them for dashboards and alerts, and traces to explain what a metric shows.
+- **Logs** keep a record of every request: see the [logging plugins](/plugins/logging/) and
+  the [log store](/fuseone-gw/log-store/). With `set_ngx_var` in the opentelemetry metadata,
+  `$opentelemetry_trace_id` puts the trace id in each log entry.
+
+For SkyWalking, [`skywalking-logger`](/plugins/skywalking-logger/) links logs to the trace of
+an incoming `sw8` header; the gateway does not create SkyWalking spans.

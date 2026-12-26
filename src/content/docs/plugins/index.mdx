@@ -1,42 +1,82 @@
 ---
-title: FuseOne plugins
-description: The plugins FuseOne adds to the gateway, their phases and priorities.
+title: Plugins
+description: How plugins attach to traffic, the order they run in, and where to find each one.
 ---
 
-The gateway image `devopsfuseone/apisix` carries every built-in plugin of Apache APISIX
-3.21 and these FuseOne plugins. They need no ConfigMap mounts: enable them on a route,
-service, consumer or global rule like any other plugin.
+import { LinkCard, CardGrid } from "@astrojs/starlight/components";
 
-| Plugin | Phase | Priority | What it does |
-| --- | --- | --- | --- |
-| [`threat-protection`](/plugins/threat-protection/) | access | 510 | Rejects oversized or deeply nested JSON, SQL injection and XSS |
-| [`graphql-allowlist`](/plugins/graphql/) | access | 506 | Allows only known GraphQL operations |
-| [`graphql-depth-limit`](/plugins/graphql/) | access | 505 | Rejects queries nested too deep |
-| [`graphql-complexity`](/plugins/graphql/) | access | 504 | Rejects queries over a cost budget |
-| [`graphql-introspection-guard`](/plugins/graphql/) | access | 503 | Blocks `__schema` and `__type` queries |
-| [`http-callout`](/plugins/http-callout/) | access | 405 | Calls an external service and copies fields of its answer into request headers |
-| [`api-composition`](/plugins/api-composition/) | access | 398 | Answers from calls to several services, in sequence or in parallel |
-| [`data-masking`](/plugins/data-masking/) | body filter | 110 | Masks fields of JSON responses |
-| [`fuseone-timing`](/plugins/tracing/) | all | 15000 | Times each phase and plugin for the trace waterfall |
-| [`opentelemetry`](/plugins/tracing/) | rewrite, log | 12009 | APISIX's plugin with FuseOne's timing attributes |
-| [`oidc-jwt`](/plugins/oidc-jwt/) | rewrite | 2505 | Access tokens of Keycloak, Okta, Auth0 or Entra ID as application credentials (fuseone-gw only) |
+Every plugin of the API Gateway is built into fuseone-gw, in Rust. There is nothing to
+install or mount: add a policy to an API flow in the console, or set the plugin on a route,
+service, consumer, consumer group, plugin config or global rule, and the control plane
+streams it to the data planes of that environment.
 
-Plugins run in priority order within a phase, highest first.
+The [plugin matrix](/fuseone-gw/plugins/) lists every plugin the gateway runs. A plugin
+that is not on it is refused: the console does not offer it, a deploy that enables it is
+refused with `422 UNSUPPORTED_PLUGIN`, and a route that still holds one answers `503`.
 
-The [AI gateway](/ai-gateway/) section covers the AI plugins (ai-proxy, ai-proxy-multi,
-ai-rate-limiting and the prompt plugins) as fuseone-gw runs them.
+## Categories
 
-## Developing a plugin
+<CardGrid>
+  <LinkCard title="Authentication and authorization" href="/plugins/authentication/" description="Consumers and their credentials, OpenID Connect, LDAP, OPA, Keycloak, client certificates." />
+  <LinkCard title="Security" href="/plugins/security/" description="CORS, CSRF, IP, country and header restrictions, payload threats, data masking, validation." />
+  <LinkCard title="Traffic control" href="/plugins/traffic-control/" description="Rate limits, concurrency, circuit breaker, canary splits, mirroring, faults, mocks." />
+  <LinkCard title="Transformation and integration" href="/plugins/transformation/" description="Rewrites, compression, callouts, JavaScript scripts, composition of several services." />
+  <LinkCard title="Logging" href="/plugins/logging/" description="HTTP, TCP/UDP, Elasticsearch, ClickHouse, Kafka, RocketMQ, SkyWalking, SLS, files." />
+  <LinkCard title="Tracing and metrics" href="/plugins/tracing/" description="OpenTelemetry, per-plugin timing, Prometheus metrics." />
+  <LinkCard title="GraphQL" href="/plugins/graphql/" description="Depth, cost and introspection guards, persisted queries, query caching." />
+  <LinkCard title="AI gateway" href="/ai-gateway/" description="Proxies to LLM providers, token limits, guardrails, semantic caching, RAG." />
+</CardGrid>
 
-The plugins are Lua files in `custom-plugins/apisix/plugins/` of the main repository. In
-development, Compose mounts that folder into the gateway; edit a plugin and reload:
+## Where a plugin can be set
 
-```bash
-make reload-plugins
-```
+| Where | Applies to | Typical use |
+| --- | --- | --- |
+| API flow policy | The routes of that flow | The usual place: the console builds the route from the flow |
+| Route | One route | Configuration written through the API |
+| Service | Every route of the service | Settings shared by the routes of one backend |
+| Consumer, consumer group | Requests of that consumer | Per-client limits, a consumer's own restriction |
+| Plugin config | Routes that reference it | A reusable set of plugins |
+| Global rule | Every route | Organization-wide logging or headers |
+| [Platform flow](/fuseone-gw/#platform-flows) | Matching routes, before or after their own | Policies an API team cannot remove |
 
-For production they are baked into the gateway image by `custom-plugins/apisix/Dockerfile`.
-`make sync-plugins` copies them into the Helm chart's files.
+When the same plugin is set in several places, the most specific one wins: route over plugin
+config over service. Once an authentication plugin identifies the consumer, the plugins of its
+consumer group and its own override the route's by name.
 
-Every FuseOne plugin is also implemented in [fuseone-gw](/fuseone-gw/plugins/), and a
-conformance bench checks that both gateways answer alike.
+## The order plugins run in
+
+A request goes through phases in a fixed order: **rewrite**, then **access**, then the
+upstream call, then **header filter** and **body filter** on the answer, then **log**
+once it is sent. Within a phase, plugins run by priority, highest first. Each category
+overview has the table of its plugins with their phase and priority.
+
+This order explains most surprises:
+
+- Authentication plugins run in the rewrite phase, so a security plugin in the access phase
+  (such as `threat-protection`) sees the consumer the request was identified as.
+- A plugin that refuses a request stops the phases after it, so a rejected request never
+  reaches the upstream. Its answer still goes through the header, body and log phases, so
+  it is still logged.
+- `proxy-rewrite` runs in the rewrite phase, before every access-phase plugin, whatever the
+  priorities.
+
+## Good practices
+
+- **Put shared rules in a platform flow or a global rule**, not in every API: logging,
+  request IDs, the WAF, organization-wide limits.
+- **Authenticate first, limit second.** A rate limit keyed on the consumer only works once a
+  plugin has identified it.
+- **Keep secrets out of plugin settings.** Use references such as `$secret://vault/1/openai/key`
+  or `$env://NAME`, which the gateway resolves at run time, instead of writing keys and
+  passwords in the configuration.
+- **Test a policy on a non-production environment and promote it.** Promotion deploys the
+  approved snapshot, so what was tested is what reaches production.
+- **Turn on `fuseone-timing` while tuning.** It shows how long each plugin took in the
+  trace waterfall.
+
+## Coming from APISIX
+
+The gateway reads APISIX-shaped configuration, and most plugins keep their APISIX names and
+fields. [Migrating from APISIX](/fuseone-gw/differences/) lists what does not carry over:
+Lua plugins and serverless functions (use [`script`](/plugins/script/) instead), the
+plugins the gateway does not run, and deliberate differences in behaviour.

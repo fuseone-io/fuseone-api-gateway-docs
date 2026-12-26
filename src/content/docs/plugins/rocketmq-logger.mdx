@@ -1,0 +1,118 @@
+---
+title: rocketmq-logger
+description: Publish log entries for each request to an Apache RocketMQ topic, with keys, tags, ACL and TLS.
+---
+
+`rocketmq-logger` publishes a record of each request to an Apache RocketMQ topic, in batches.
+It speaks RocketMQ's remoting protocol directly: it reads the topic's route from a nameserver
+and sends to the master broker of each write queue. It keeps the configuration format of the
+APISIX plugin of the same name.
+
+## When to use it
+
+- Your log or analytics pipeline already consumes from RocketMQ.
+- Buffer access logs in a queue so storage can be slow or offline without affecting the
+  gateway.
+- Route logs to different consumers by tag (`tag`) or find them by key (`key`).
+
+Pick [`kafka-logger`](/plugins/kafka-logger/) for Kafka, and
+[`http-logger`](/plugins/http-logger/) when there is no queue in between.
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry) and
+queues it in the [batch processor](/plugins/logging/#batch-fields). **Each batch becomes one
+RocketMQ message**: the entry alone when `batch_max_size` is `1`, otherwise a JSON array.
+
+- **Route.** The plugin asks a nameserver (in turn, from `nameserver_list`) for the topic's
+  route and uses its writable queues in turn. The route is read again every 30 seconds and
+  after a failed send.
+- **Message.** Sent with `SEND_MESSAGE_V2` to the queue's master broker, with the producer
+  group `apisixLogProducer`, a unique id, and the `KEYS` and `TAGS` properties from `key` and
+  `tag`.
+- **ACL.** With `access_key`, requests are signed (HMAC-SHA1) with `secret_key`, as RocketMQ's
+  ACL expects.
+- **TLS.** With `use_tls`, connections use TLS; the certificate is not verified.
+- **Errors.** A nameserver or broker error, a topic with no writable queue, a message of
+  4 MiB or more, or `timeout` fails the batch, which is retried `max_retry_count` times.
+- **`meta_format: origin`.** The message holds the raw request (request line, headers and,
+  with `include_req_body`, the body) instead of the JSON entry.
+  `log_format`, `log_format_extra` and `match` do not apply: every request is sent.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `nameserver_list` | required | Non-empty list of nameservers, `host:port` |
+| `topic` | required | Topic the messages go to (under 127 characters) |
+| `key` | | Message key (`KEYS`) |
+| `tag` | | Message tag (`TAGS`) |
+| `access_key` | `""` | ACL access key; signing is on when set |
+| `secret_key` | `""` | ACL secret key |
+| `timeout` | `3` | Seconds for each request (at least 1) |
+| `use_tls` | `false` | Use TLS (certificate not verified) |
+| `meta_format` | `default` | `default` (the JSON entry) or `origin` (the raw HTTP request) |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`:
+`rocketmq logger`).
+
+## Examples
+
+One message per request, tagged by environment, with ACL credentials from the environment:
+
+```json
+{
+  "plugins": {
+    "rocketmq-logger": {
+      "nameserver_list": ["rocketmq-ns-1.internal:9876", "rocketmq-ns-2.internal:9876"],
+      "topic": "gateway_access_log",
+      "tag": "production",
+      "access_key": "gateway",
+      "secret_key": "$env://ROCKETMQ_SECRET_KEY",
+      "batch_max_size": 1,
+      "max_retry_count": 2
+    }
+  }
+}
+```
+
+Keep the raw requests of a webhook route, bodies included, for replay:
+
+```json
+{
+  "plugins": {
+    "rocketmq-logger": {
+      "nameserver_list": ["rocketmq-ns.internal:9876"],
+      "topic": "webhook_raw",
+      "key": "payments-webhook",
+      "meta_format": "origin",
+      "include_req_body": true,
+      "max_req_body_bytes": 65536,
+      "batch_max_size": 1
+    }
+  }
+}
+```
+
+## Good practices
+
+- Create the topic, with write permission, before enabling the plugin.
+- Keep batches small enough to stay well under 4 MiB per message; `batch_max_size: 1` is the
+  simplest for consumers.
+- With `meta_format: origin`, the message has every request header, credentials included:
+  restrict who can read the topic.
+- `use_tls` does not verify the broker's certificate; keep the brokers on a private network.
+
+## Observability
+
+Failures are written to the gateway's error log:
+`Batch Processor[rocketmq logger] failed to process entries: failed to send data to rocketmq topic: ..., nameserver_list: [...]`.
+
+## Limits and differences
+
+- One connection per request to the nameserver or broker; no connection pool.
+- The route is read again every 30 seconds and after a failed send.

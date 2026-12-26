@@ -1,69 +1,134 @@
 ---
-title: GraphQL guards
-description: Depth limits, complexity budgets, operation allowlists and introspection control.
+title: GraphQL plugins
+description: Four guards that limit depth, cost, operations and introspection of GraphQL queries, and a cache made for GraphQL; how they read requests and how to combine them.
 ---
 
-Four plugins protect GraphQL APIs. They read the query from the `query` field of the JSON request
-body and run in the access phase.
+A GraphQL API puts every operation behind one URL, so the controls that work on REST
+routes (paths, methods, per-URL caching) see nothing of what a client asks for. These
+plugins read the query itself: four guards refuse queries that are too deep, too costly,
+unknown or introspecting, and a cache keeps answers to queries.
 
-## graphql-depth-limit
+| Plugin | Priority | Refuses with | What it does |
+| --- | --- | --- | --- |
+| [graphql-allowlist](/plugins/graphql-allowlist/) | 506 | 403 | Lets through only queries whose hash is listed (persisted queries) |
+| [graphql-depth-limit](/plugins/graphql-depth-limit/) | 505 | 400 | Refuses queries nested deeper than `max_depth` |
+| [graphql-complexity](/plugins/graphql-complexity/) | 504 | 400 | Gives each field a cost and refuses queries over a budget |
+| [graphql-introspection-guard](/plugins/graphql-introspection-guard/) | 503 | 403 | Refuses `__schema` and `__type` queries |
+| [graphql-proxy-cache](/plugins/graphql-proxy-cache/) | 1009 | 400, 405 | Caches answers to queries, keyed by the query; mutations go through |
 
-Rejects queries nested deeper than `max_depth`, with 400.
+## When to use them
 
-| Field | Default | Description |
-| --- | --- | --- |
-| `max_depth` | `10` | Maximum nesting depth (1 to 100) |
-| `action` | `reject` | `reject` or `log` |
+- **A public or partner GraphQL API.** Depth and complexity limits stop a single request
+  from asking the server for millions of objects.
+- **An API used only by your own apps.** The allowlist accepts the queries your apps
+  were built with and nothing else.
+- **Hiding the schema in production.** The introspection guard keeps clients from
+  downloading it, while named tools you trust still can.
+- **Read-heavy queries.** graphql-proxy-cache answers repeated queries without calling
+  the upstream.
+- For REST-style limits on the same route (requests per second, body size, JSON
+  structure), add [threat-protection](/plugins/threat-protection/) or the rate limiting
+  plugins; the GraphQL guards do not count requests.
 
-## graphql-complexity
+## How they work
 
-Gives each field a cost and rejects queries over the budget, with 400. A list size
-argument in the query (`first: 50`) multiplies the cost.
+The four guards run in the access phase, after authentication. When several are on a
+route they run from the highest priority down: allowlist, depth limit, complexity, then
+introspection. The first one that refuses answers the client; the others do not run.
 
-| Field | Default | Description |
-| --- | --- | --- |
-| `max_complexity` | `1000` | Maximum total cost |
-| `default_field_cost` | `1` | Cost of a field not listed in `field_costs` |
-| `field_costs` | `{}` | Cost per field name, such as `{"orders": 10}` |
-| `list_size_argument` | `first` | Argument that gives a list's size (`first`, `limit`, `count`) |
-| `action` | `reject` | `reject` or `log` |
+They all read the request the same way:
 
-## graphql-allowlist
+1. The request body is read (up to 64 MiB).
+2. It is parsed as JSON. Its `query` field, when it is a non-empty string, is the query
+   checked.
+3. Anything else is let through **unchecked**: a request without a body (a GET), a body
+   that is not JSON (`application/graphql`), a JSON array (batched operations), a string,
+   or an object without a `query` string.
+4. A body that is a JSON number, `true`, `false` or `null` answers **500**.
+5. A body that cannot be read answers **413**. A body sent without a declared length
+   (chunked, or HTTP/2 without `content-length`) over 64 KiB also answers 413; with a
+   `Content-Length`, any size up to the limit is read.
 
-Allows only known operations, identified by a hash of the query (persisted queries).
+Refusals have a JSON body, `{"message": "..."}`, with `Content-Type: application/json`.
+With `action: "log"`, a guard that would refuse logs a warning and lets the request go on,
+which is how to try a limit on live traffic first.
 
-| Field | Default | Description |
-| --- | --- | --- |
-| `allowed_queries` | `[]` | `[{ "name": "GetUser", "hash": "<md5>" }]` |
-| `enforce` | `false` | `true` rejects unknown queries with 403; `false` only logs them |
+The guards scan the query text with simple rules (brace nesting, a word scan, a pattern
+match, a hash); they do not parse it against your schema. They keep the behaviour of
+FuseOne's earlier Lua plugins of the same names, heuristics included, so routes migrated
+from them answer the same way.
 
-The hash is the MD5 of the query with its whitespace collapsed. `hash_algorithm` exists in
-the schema but the plugin always uses MD5.
+:::caution
+Because only JSON bodies with a `query` string are checked, a guard protects a route only
+if the upstream refuses the other forms. If your server also accepts GET queries,
+`application/graphql` bodies or batched arrays, either turn those off in the server or
+refuse them at the gateway (for example with route `methods: ["POST"]` and
+[request-validation](/plugins/request-validation/) on the body).
+:::
 
-## graphql-introspection-guard
-
-Blocks queries that use `__schema` or `__type`, with 403.
-
-| Field | Default | Description |
-| --- | --- | --- |
-| `block_introspection` | `true` | Block introspection |
-| `allowed_operation_names` | `[]` | Operation names allowed to introspect |
-| `action` | `reject` | `reject` or `log` |
+graphql-proxy-cache has its own reading rules (GET `query`, JSON or `application/graphql`
+bodies, a full GraphQL parser) and a higher priority, so it runs before the guards. A
+query it refuses as invalid GraphQL answers 400 before any guard sees it. A query the
+guards refuse never reaches the upstream, so it is never cached.
 
 ## Example
 
+A public API: introspection off, at most 8 levels and a cost budget with expensive
+fields priced higher.
+
 ```json
 {
-  "graphql-introspection-guard": {},
-  "graphql-depth-limit": { "max_depth": 8 },
-  "graphql-complexity": {
-    "max_complexity": 500,
-    "field_costs": { "orders": 10, "search": 25 }
+  "plugins": {
+    "graphql-introspection-guard": {},
+    "graphql-depth-limit": { "max_depth": 8 },
+    "graphql-complexity": {
+      "max_complexity": 500,
+      "field_costs": { "orders": 10, "search": 25 }
+    }
   }
 }
 ```
 
-## GraphQL as REST
+An internal API used by the company's mobile app: only the app's queries, with
+introspection allowed for the schema tooling.
 
-The built-in `degraphql` plugin exposes GraphQL operations as REST endpoints: clients send
-plain HTTP requests and the gateway sends the GraphQL query upstream.
+```json
+{
+  "plugins": {
+    "graphql-allowlist": {
+      "enforce": true,
+      "allowed_queries": [
+        { "name": "GetProfile", "hash": "9bd958be877fd2cdfc6344748c7ee649" },
+        { "name": "ListOrders", "hash": "9b0c8951b9e9344896e0bf2e3e5ba721" }
+      ]
+    },
+    "graphql-introspection-guard": { "allowed_operation_names": ["IntrospectionQuery"] }
+  }
+}
+```
+
+## Good practices
+
+- **Start in log mode.** Set `action: "log"` (or `enforce: false` for the allowlist),
+  read the warnings for a few days, then set the limit above what real clients send.
+- **Combine depth and complexity.** Depth stops deep nesting cheaply; complexity catches
+  wide queries and large list sizes that stay shallow.
+- **Authenticate first.** Put an authentication plugin on the route so refusals and
+  logs can be tied to a consumer, and rate limit per consumer as well: the guards bound
+  one request, not how many a client sends.
+- **Keep the upstream's own limits.** The guards are a cheap first filter; a GraphQL
+  server's validation against its schema is still the authority.
+
+## Routing by GraphQL operation
+
+Routing by operation is **not supported**: a route cannot choose a flow by the operation
+type, the operation name or the root fields of a query (the `graphql_operation`,
+`graphql_name` and `graphql_root_fields` variables are not computed by the data plane).
+The console refuses to deploy an API whose flows have GraphQL filters, with **422**
+`GRAPHQL_MATCH_UNSUPPORTED`, instead of publishing a route that would take every
+operation on the path. Follow
+[issue #115](https://github.com/fuseone-io/fuseone-api-gateway/issues/115) for progress.
+
+Until then, use one route for the GraphQL endpoint and put the policies that differ by
+operation in the upstream, or expose separate paths for the operations that need
+different policies.

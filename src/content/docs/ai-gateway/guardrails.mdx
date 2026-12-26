@@ -14,8 +14,9 @@ in each application has three benefits:
   checks without writing any code for them.
 - **The application cannot skip them.** It holds only a gateway key, never a provider key,
   so every call passes through the checks.
-- **One place to see what was refused.** Refusals are in the gateway's logs and in the
-  `llm_content_risk_level` variable, next to the tokens and the consumer.
+- **One place to see what was refused.** Refusals are in the gateway's logs, and the
+  moderation plugins' verdict is in the `llm_content_risk_level` variable, next to the
+  tokens and the consumer.
 
 ## The guardrails at a glance
 
@@ -40,11 +41,29 @@ number written in the usual format, and it costs nothing. However, it cannot tel
 classifier can.
 </Aside>
 
+## When to use which
+
+- **`ai-prompt-guard`** for data with a fixed shape (document or card numbers, known
+  phrases, words that must never reach a model). It runs before `ai-proxy` and refuses
+  without calling anything.
+- **`ai-lakera-guard`** for prompt injection, jailbreaks and data leaks that patterns
+  cannot describe, in any language.
+- **`ai-aws-content-moderation`** to block toxic English text with your own thresholds
+  per category. Comprehend is called for English only.
+- **`ai-aliyun-content-moderation`** for services in mainland China, refusing from the
+  risk level you choose, optionally with the service's suggested reply.
+- **`ai-request-rewrite`** when the request should be changed rather than refused, such
+  as masking names before a cloud model sees them.
+- Check answers (`check_response`, or Lakera `direction: output`) only when the answers
+  themselves are a risk: each answer check is one more paid call.
+
 ## How a guarded request flows
 
 1. **Before the call.** Every guard on the route reads the prompt in the client's protocol:
    - OpenAI chat or Responses: `messages` or `input`;
-   - Anthropic messages: `system` and `messages`.
+   - OpenAI embeddings: `input`;
+   - Anthropic messages: `system` and `messages`;
+   - Bedrock Converse: `system` and `messages`.
 
    A guard that refuses answers at once. The provider is never called, and no tokens are
    spent or charged to budgets.
@@ -54,14 +73,16 @@ classifier can.
    - a stream is checked as it passes, as described in
      [Streamed answers](#streamed-answers).
 
-Guards need `ai-proxy` or `ai-proxy-multi` on the same route, because they read the
-protocol and the model that plugin chose. On a route without one, they follow
-`fail_mode`.
+The guards other than `ai-prompt-guard` need `ai-proxy` or `ai-proxy-multi` on the same
+route, because they read the protocol and the model that plugin chose. On a route without
+one, they follow `fail_mode`. `ai-prompt-guard` detects the protocol itself.
 
 ## What a refusal looks like
 
-By default a refusal is **not an HTTP error**. It is status **200** with an answer that
-looks like the model's, in the client's own protocol. An OpenAI chat client gets:
+By default a refusal of the three service guards is **not an HTTP error**. It is status
+**200** with an answer that looks like the model's, in the client's own protocol.
+(`ai-prompt-guard` is the exception: it answers **400** with `{"message": "..."}`.) An
+OpenAI chat client gets:
 
 ```json
 {
@@ -77,9 +98,11 @@ looks like the model's, in the client's own protocol. An OpenAI chat client gets
 }
 ```
 
-An Anthropic client gets a `message` with a text block. A streaming client gets a short,
-complete stream with the refusal as its only text, followed by the end event (`[DONE]`
-or `message_stop`).
+An Anthropic client gets a `message` with a text block. An OpenAI Responses client gets a
+`response` object, a Bedrock Converse client a Converse answer, and an embeddings client
+`{"error": {"message": "...", "type": "content_policy_violation"}}`. A streaming client
+gets a short, complete stream with the refusal as its only text, followed by the end event
+(`[DONE]`, `message_stop`, or `response.output_text.delta` then `response.completed`).
 
 There are two reasons for this default:
 
@@ -87,33 +110,37 @@ There are two reasons for this default:
   HTTP error, many of them show a generic error, retry, or crash.
 - Agents built on these SDKs read the refusal as the model's answer and can react to it.
 
-Set `deny_code` (for example `400` or `403`) when your clients should treat refusals as
-errors. The body keeps the same shape.
+Set `deny_code` (200 to 599, for example `400` or `403`) when your clients should treat
+refusals as errors. The body keeps the same shape. A refusal of a streamed answer keeps
+the stream's status, because the headers have already been sent.
 
 ## Streamed answers
 
 Prompts are always checked before the call, so streaming changes nothing for them.
 Answers are different: the text arrives in pieces, and a piece that has already reached
-the client cannot be taken back. Each guard handles this in its own way.
+the client cannot be taken back. Each guard handles this in its own way. Answers with an
+error status (400 or more) are passed on unchecked.
 
 | Guard | How it checks a stream | The client sees |
 | --- | --- | --- |
-| `ai-lakera-guard` (`direction: output` or `both`) | Holds every event and scans the whole answer at the end | Nothing until the answer ends, then the answer or the refusal |
-| Comprehend and Aliyun, `stream_check_mode: final_packet` (default) | Lets the events through and checks the whole answer at the end | The answer as it streams, with the risk level added to the events once it is known |
-| Comprehend and Aliyun, `stream_check_mode: realtime` | Checks the text in batches (`stream_check_cache_size` characters or `stream_check_interval` seconds) | The answer as it streams, cut by the refusal at the first batch that fails |
+| `ai-lakera-guard` (`direction: output` or `both`) | Holds every event (sending SSE comment lines in their place) and scans the whole answer at the end. With `action: alert` and `fail_open: true` it does not hold the stream and only logs | Comment lines until the answer ends, then the answer or the refusal |
+| Comprehend and Aliyun, `stream_check_mode: final_packet` (default) | Lets the events through and checks the whole answer at the end | The answer as it streams. Once the answer is complete, `risk_level` is added to the events that follow; Aliyun also adds `deny_message` and, when the provider sends no usage, an extra last event carrying both |
+| Comprehend and Aliyun, `stream_check_mode: realtime` | Checks the new text in batches: once `stream_check_cache_size` bytes have accumulated, `stream_check_interval` seconds have passed (checked as each part arrives), or the stream ends | The answer as it streams, cut by the refusal at the first batch that fails |
 
 How to choose:
 
 - **Nothing harmful may ever be shown.** Use Lakera with `direction: output`, or do not
-  stream. The cost is that the user waits for the whole answer.
+  stream. The cost is that the user waits for the whole answer. This does not hold for
+  Responses API streams, whose text the guards cannot read: those are released
+  unscanned.
 - **Streaming matters more than the odd bad sentence.** Use `realtime`. At most one
   batch of text reaches the client before the cut.
 - **You only need to know.** Use `final_packet`. Use it for audits, and for applications
   that hide a flagged answer themselves when they read `risk_level` in the last events.
 
 <Aside type="caution">
-Answers are read from OpenAI chat and Anthropic streams, including Anthropic clients on
-OpenAI-style providers. Responses API and Bedrock streams reach the guards without their
+Answers are read from OpenAI chat, Anthropic and Bedrock streams, including Anthropic
+clients on OpenAI-style providers. Responses API streams reach the guards without their
 text, so stream checks see an empty answer there. Plain (non-streamed) answers are read
 for every protocol.
 </Aside>
@@ -126,13 +153,15 @@ call differently:
 | Guard | When the service fails |
 | --- | --- |
 | `ai-lakera-guard` | Refuses (with the refusal message) unless `fail_open: true`, which lets the request through and logs a warning |
-| `ai-aws-content-moderation` | Answers **500** with the error, for example `failed to get moderation results from response` |
+| `ai-aws-content-moderation` | Answers **500** with the error for prompts and plain answers, for example `failed to get moderation results from response`. In streams the error is logged and the stream goes on, without a `risk_level` |
 | `ai-aliyun-content-moderation` | Logs the error and lets the request through |
 
-`fail_mode` is a separate setting. It covers requests that a guard cannot read: bodies
-that are not JSON, unknown protocols, or routes without `ai-proxy`. With `skip` (the
-default) they go through, `warn` lets them through and logs them, and `error` refuses
-them with 500.
+`fail_mode` is a separate setting. It covers requests that a guard cannot read: routes
+without `ai-proxy`, protocols the guard has no reader for, or a configured role the
+protocol cannot show. With `skip` (the default) they go through, `warn` lets them through
+and logs a warning, and `error` refuses them with 500 (400 for a body that is not
+`application/json`). For `ai-prompt-guard`, `skip` and `warn` both log a warning and
+`error` answers 400.
 
 `timeout` (in milliseconds) limits each call to the service: 5 s for Lakera and 10 s for
 the others.
@@ -166,7 +195,8 @@ when asked.
   to see what would be refused before you enforce it.
 - `project_id` applies the policy of a Lakera project: which detectors run and how
   strict they are. Without it, Lakera's default policy applies.
-- `reveal_failure_categories` appends what fired to the refusal, for example
+- `reveal_failure_categories` appends the detectors that fired to the refusal, as
+  `<detector_type> (<result>)` separated by commas, for example
   `Request blocked by Lakera Guard. Flagged categories: prompt_attack`.
   This is useful in development. In production it tells attackers which detector stopped
   them.
@@ -227,7 +257,9 @@ use instead.
   1. `deny_message`, if set;
   2. otherwise, the reply the service suggests;
   3. otherwise, `Your request violate our content policy.`
-- By default only the last user message is checked.
+- By default only the last user messages are checked: the run of `user` messages at the
+  end of the conversation. If the conversation ends with another role, nothing is
+  checked.
 - `request_check_service` and `response_check_service` choose the moderation services,
   `llm_query_moderation` and `llm_response_moderation` by default.
 
@@ -235,7 +267,8 @@ use instead.
 
 `ai-request-rewrite` does not refuse. It sends the request body to a model with your
 instructions and sends the model's answer on, in place of the body. It runs before the
-other AI plugins, so guards, templates and the main model see the rewritten request.
+guards, `ai-rag` and `ai-proxy`, so they and the main model see the rewritten request
+(templates and decorators run before it).
 
 ```json
 "ai-request-rewrite": {
@@ -258,8 +291,9 @@ Keep in mind:
   the rewrite.
 - A model may not always follow the instructions. For data that must never leave, add
   a pattern guard after the rewrite as a safety net.
-- If the rewrite model fails, the client gets **500**. If its answer is empty, the client
-  gets **400**. `timeout` defaults to 30 s.
+- If the rewrite model fails, cannot be reached, or answers something the gateway cannot
+  read, the client gets **500**. A missing request body is **400**. `timeout` defaults to
+  30 s.
 
 The rewrite model can be any provider of `ai-proxy`. `openai-compatible` needs
 `override.endpoint`, which is how a self-hosted model keeps the original data inside your
@@ -267,8 +301,9 @@ network.
 
 ## Logging what was refused
 
-`llm_content_risk_level` holds the result of the moderation plugins: for example `none`
-or `high` for Comprehend, or the level Aliyun gave. Add it to a logger's `log_format`,
+`llm_content_risk_level` holds the result of the moderation plugins: `none` or `high` for
+Comprehend, the level Aliyun gave (`none` to `max`), or empty when neither ran. Lakera and
+the pattern guard do not set it. Add it to a logger's `log_format`,
 next to `consumer_name` and `llm_model`, to see which applications send what:
 
 ```json
@@ -283,6 +318,23 @@ next to `consumer_name` and `llm_model`, to see which applications send what:
 }
 ```
 
+## Good practices
+
+- **Put `ai-prompt-guard` first.** Its refusals cost no external call and spend no
+  tokens.
+- **Start Lakera with `action: alert`.** Read the `flagged by Lakera Guard` warnings (they
+  carry Lakera's `request_uuid`), then switch to `block`.
+- **Keep `reveal_failure_categories` off in production.** It tells the client which
+  detector fired.
+- **Choose a failure policy on purpose.** Lakera blocks when its service fails unless
+  `fail_open: true`; Comprehend answers 500; Aliyun lets the request through.
+- **Set `fail_mode: error`** where every request must be checked. With the default
+  `skip`, requests a guard cannot read go through.
+- **Keep credentials in secrets.** Use `$secret://` references for `api_key`,
+  `access_key_id` and the other keys.
+- **Measure.** Log `$llm_content_risk_level` with `$consumer_name` to see which
+  applications are refused.
+
 ## Compared with other tools
 
 | | fuseone-gw | Apache APISIX | LiteLLM |
@@ -294,11 +346,11 @@ next to `consumer_name` and `llm_model`, to see which applications send what:
 | Refusals in the client's protocol | Yes, plain and streamed | Yes | Errors |
 | Configured in | The FuseOne console, per route or platform flow | Admin API | Its config file |
 
-The plugins accept APISIX's configuration. The conformance bench checks every guard
-against both gateways with stand-in services: Lakera, Comprehend (with its signatures
+The plugins keep the configuration format of the APISIX plugins of the same name. The
+conformance bench checks every guard against a reference gateway with stand-in services: Lakera, Comprehend (with its signatures
 checked) and Aliyun (with its signature checked), for plain answers, streams and converted
 streams. The differences are listed in
-[Differences from APISIX](/fuseone-gw/differences/).
+[Differences](/fuseone-gw/differences/).
 
 To check every route with the same guard, put it in a platform flow (set in the FuseOne
 console) rather than on each route.

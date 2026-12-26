@@ -1,0 +1,94 @@
+---
+title: zipkin
+description: The zipkin plugin is accepted and ignored; send traces with opentelemetry and export them to Zipkin through an OpenTelemetry Collector.
+---
+
+The `zipkin` plugin is accepted on routes for compatibility with existing configurations, and
+does nothing: the gateway sends no Zipkin spans and does not read or forward B3 headers for
+it. To trace requests, use [opentelemetry](/plugins/opentelemetry/). If your tracing backend
+is Zipkin, export the OpenTelemetry spans to it through an OpenTelemetry Collector.
+
+## When to use it
+
+- Never for new routes. Use [opentelemetry](/plugins/opentelemetry/) instead.
+- A route imported with `"zipkin": {...}` keeps being served; you do not need to remove the
+  plugin before migrating, but it traces nothing.
+
+## How it works
+
+`zipkin` is an observability-only plugin. The gateway accepts any configuration for it, builds
+nothing, and serves the route as if the plugin were not there. A route that lists it is not
+refused (unlike a route with an unsupported plugin, which answers `503`), because skipping an
+observability plugin cannot weaken the route's security.
+
+B3 headers (`X-B3-TraceId`, `b3`...) sent by clients are passed to the upstream like any other
+header, unchanged.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| (any) | | Accepted and ignored |
+
+## Examples
+
+Replace a Zipkin configuration with OpenTelemetry. Before:
+
+```json
+{
+  "plugins": {
+    "zipkin": { "endpoint": "http://zipkin:9411/api/v2/spans", "sample_ratio": 0.1 }
+  }
+}
+```
+
+After, on the route:
+
+```json
+{
+  "plugins": {
+    "opentelemetry": {
+      "sampler": { "name": "trace_id_ratio", "options": { "fraction": 0.1 } }
+    }
+  }
+}
+```
+
+and in the `opentelemetry` plugin metadata (see [opentelemetry](/plugins/opentelemetry/)):
+
+```json
+{
+  "resource": { "service.name": "api-gateway" },
+  "collector": { "address": "otel-collector:4318" }
+}
+```
+
+An OpenTelemetry Collector that receives the gateway's spans over OTLP/HTTP and sends them to
+Zipkin:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  zipkin:
+    endpoint: http://zipkin:9411/api/v2/spans
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [zipkin]
+```
+
+## Good practices
+
+- Migrate the services behind the gateway to W3C trace context (`traceparent`) as well: the
+  `opentelemetry` plugin reads and forwards `traceparent`, not B3, so a trace only joins up end to end when
+  both sides speak W3C.
+- Remove `zipkin` from routes when you touch them, so nobody assumes it is tracing.
+
+## Limits and differences
+
+- No Zipkin spans, no B3 propagation, no `sample_ratio`: the plugin is ignored.

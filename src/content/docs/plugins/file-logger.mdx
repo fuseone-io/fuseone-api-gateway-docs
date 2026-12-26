@@ -1,0 +1,116 @@
+---
+title: file-logger
+description: Append one JSON line per request to a file on the data plane, written off the request path and reopened after log rotation.
+---
+
+`file-logger` appends a record of each request, as one JSON line, to a file on the data
+plane's file system. It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- A node agent (Fluent Bit, Vector, Filebeat, the OpenTelemetry Collector's `filelog`
+  receiver) already tails files on the host or in a shared volume.
+- Debugging on a single data plane: follow a route's traffic with `tail -f`.
+- An air-gapped site where logs are collected from disk later.
+
+Prefer a network logger ([`http-logger`](/plugins/http-logger/),
+[`kafka-logger`](/plugins/kafka-logger/)) or the [log store](/fuseone-gw/log-store/) when data
+planes are ephemeral containers: a file inside a container is lost with it unless it is on a
+volume.
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry) and
+hands the line to a writer thread. There is one writer per file, shared by every route that
+logs to it, so lines from many routes never interleave. Writing never happens on the request
+path.
+
+- The file is created if missing and opened in append mode. Its directory must exist.
+- About once a second, the writer checks whether the file at `path` is still the one it has
+  open. After `logrotate` moves it away, the next line opens a new file at `path`.
+- A failure to open or write is logged in the gateway's error log; the writer tries to open
+  the file again on the next line.
+- There is no batching: `batch_max_size` and the other batch fields do not apply.
+
+A relative `path` is relative to the gateway's working directory.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `path` | required | File to append to (not empty) |
+| `match` | | List of up to 20 expressions; only requests for which one holds are logged |
+
+Plus the other [entry fields](/plugins/logging/#entry-fields) (`log_format`,
+`log_format_extra`, `include_req_body`, `include_req_body_expr`, `max_req_body_bytes`,
+`include_resp_body`, `include_resp_body_expr`, `max_resp_body_bytes`).
+
+## Examples
+
+All requests of a route, as full entries, to a file a node agent tails:
+
+```json
+{
+  "plugins": {
+    "file-logger": {
+      "path": "/var/log/fuseone-gw/orders-access.log"
+    }
+  }
+}
+```
+
+Only errors, with the response body, in a short format, for debugging:
+
+```json
+{
+  "plugins": {
+    "file-logger": {
+      "path": "/var/log/fuseone-gw/errors.log",
+      "match": [[["status", ">=", 400]]],
+      "include_resp_body": true,
+      "max_resp_body_bytes": 2048,
+      "log_format": {
+        "ts": "$time_iso8601",
+        "uri": "$uri",
+        "status": "$status",
+        "upstream": "$upstream_addr"
+      }
+    }
+  }
+}
+```
+
+```bash
+tail -f /var/log/fuseone-gw/errors.log | jq .
+```
+
+A `logrotate` configuration for these files:
+
+```text
+/var/log/fuseone-gw/*.log {
+    daily
+    rotate 7
+    compress
+    delaycompress
+    missingok
+    notifempty
+}
+```
+
+## Good practices
+
+- In containers, mount a volume at the log directory, and give the gateway's user write
+  access to it.
+- Rotate the files: nothing in the gateway limits their size. Moving the file (the default
+  `logrotate` behavior) is noticed within a second. `copytruncate` works too, because the
+  file is opened in append mode.
+- Watch the disk. If the disk is slow or full, lines wait in memory for the writer; a full
+  disk produces `failed to write file` errors.
+- Prefer `log_format` with the fields you need: full entries with bodies grow files quickly.
+
+## Limits and differences
+
+- The loggers' plugin metadata (a `path` or `log_format` set for every route) is not
+  supported yet: set `path` on each route, or put the logger in a global rule.
+- A relative path is relative to the gateway's working directory.
+- A moved file is noticed within a second.

@@ -1,0 +1,178 @@
+---
+title: graphql-proxy-cache
+description: Cache answers to GraphQL queries in the gateway, keyed by the query; mutations always reach the upstream; purge entries through public-api.
+---
+
+`graphql-proxy-cache` keeps the upstream's answers to GraphQL queries and serves them
+again to clients that send the same query. It is [proxy-cache](/fuseone-gw/response-cache/)
+made for GraphQL: every query goes to the same URL, so the key is the query itself, not
+the URL. It keeps the configuration format of the APISIX plugin of the same name.
+
+The storage, zones, freshness rules and the comparison with other caches are shared with
+proxy-cache and described in [Response cache](/fuseone-gw/response-cache/). This page
+covers what is specific to GraphQL.
+
+## When to use it
+
+- Read-heavy GraphQL APIs: catalogs, content, configuration, public profiles.
+- Expensive resolvers whose results change slowly (aggregations, search facets).
+- Authenticated APIs: entries are per consumer by default.
+- Use [proxy-cache](/fuseone-gw/response-cache/) instead for REST, or for persisted
+  queries served by GET at their own URLs.
+- Do not use it for answers that must always be current (stock levels, balances), unless
+  a short `cache_ttl` is acceptable.
+
+## How it works
+
+The plugin runs in the access phase at priority 1009, before the
+[GraphQL guards](/plugins/graphql/) and after authentication, and again when the answer
+comes back.
+
+1. **Method.** GET and POST are accepted; anything else answers **405**.
+2. **The query is read**, up to 1 MiB:
+   - GET: the `query` argument of the query string;
+   - POST `application/json`: the `query` field of the body;
+   - POST `application/graphql`: the whole body.
+
+   A missing body or argument, another content type, or invalid JSON answers **400**
+   `Invalid graphql request: ...` or `invalid graphql request, ...`.
+3. **The query is parsed.** A document that is not valid GraphQL, or is empty, answers
+   **400**. The parser refuses `subscription`, `null` literals, block strings and nesting
+   deeper than about 65 levels; see
+   [What the parser accepts](/fuseone-gw/response-cache/#what-the-parser-accepts).
+4. **Mutations go through.** A document with a mutation goes to the upstream with
+   `Apisix-Cache-Status: BYPASS` and is never stored.
+5. **Queries are looked up** by a key that is the MD5 of the plugin's configuration, the
+   host, the route, its service, the consumer (or the client's address when there is
+   none, with `consumer_isolation`) and the **whole request body** (or the query string,
+   for GET). The same query with other variables is another entry; so is the same query
+   with other spacing.
+6. **The answer** carries `Apisix-Cache-Status` (`MISS`, `HIT`, `EXPIRED` or `BYPASS`)
+   and `Apisix-Cache-Key` (the key, for purging). Only answers with status 200 are kept.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `cache_strategy` | `disk` | `disk` or `memory`; see [Memory or disk](/fuseone-gw/response-cache/#memory-or-disk) |
+| `cache_zone` | `disk_cache_one` | A zone of that strategy, 1 to 100 characters (`memory_cache` for memory). An unknown zone, or one of the other strategy, is a configuration error: the route answers 503 |
+| `cache_ttl` | `300` | Seconds an answer stays fresh, at least 1. On disk the upstream's `X-Accel-Expires`, `Cache-Control` and `Expires` decide first |
+| `consumer_isolation` | `true` | Each consumer (or client address) gets its own entries. Turn it off only when answers are the same for everyone |
+| `cache_set_cookie` | `false` | Keep answers that set cookies (memory only; the disk strategy never keeps them) |
+
+Zones are set per data plane; see
+[Configuring the zones](/fuseone-gw/response-cache/#configuring-the-zones).
+
+## Purging an entry
+
+Entries are removed through an API you expose on a route of your own with the
+[public-api](/plugins/public-api/) plugin:
+
+```
+PURGE /apisix/plugin/graphql-proxy-cache/<strategy>/<route_id>/<key>
+```
+
+`<strategy>` is `memory` or `disk`, `<route_id>` the id of the route that holds the
+cache, and `<key>` the value of its `Apisix-Cache-Key` header. The path is the API's
+wire name and is the same on every gateway.
+
+A route for it, guarded by key-auth so only operators can purge:
+
+```json
+{
+  "uri": "/apisix/plugin/graphql-proxy-cache/*",
+  "methods": ["PURGE"],
+  "plugins": {
+    "key-auth": {},
+    "public-api": {}
+  }
+}
+```
+
+`public-api` serves the request's own path (its optional `uri` field replaces that path
+with a fixed one). Any request that is not a PURGE under
+`/apisix/plugin/graphql-proxy-cache/` answers 404.
+
+```console
+$ curl -si https://api.example.com/graphql -H 'Content-Type: application/graphql' \
+    -d '{ products { id name } }' | grep -i apisix-cache
+Apisix-Cache-Key: 5d41402abc4b2a76b9719d911017c592
+Apisix-Cache-Status: MISS
+
+$ curl -si -X PURGE -H 'apikey: ops-key' \
+    https://api.example.com/apisix/plugin/graphql-proxy-cache/memory/graphql/5d41402abc4b2a76b9719d911017c592
+HTTP/1.1 200 OK
+```
+
+| Answer | When |
+| --- | --- |
+| 200 | Removed (`memory` answers 200 even when there was nothing to remove) |
+| 404 | `disk` entry not found, or no route with that id and graphql-proxy-cache |
+| 400 | The strategy is neither `memory` nor `disk`, a part of the path is missing, or the route's plugin uses the other strategy |
+
+A purge reaches the data plane that receives it. With several data planes, send it to
+each one, or keep `cache_ttl` short.
+
+## Examples
+
+A product catalog cached for a minute in memory, the same for every client:
+
+```json
+{
+  "plugins": {
+    "graphql-proxy-cache": {
+      "cache_strategy": "memory",
+      "cache_zone": "memory_cache",
+      "cache_ttl": 60,
+      "consumer_isolation": false
+    }
+  }
+}
+```
+
+An authenticated API whose server sends `Cache-Control: max-age=...` on what may be
+cached: on disk, per consumer, the upstream's headers decide and `cache_ttl` is the
+fallback:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "graphql-proxy-cache": {
+      "cache_strategy": "disk",
+      "cache_zone": "disk_cache_one",
+      "cache_ttl": 30
+    }
+  }
+}
+```
+
+## Good practices
+
+- **Keep `consumer_isolation` on** for anything that depends on who asks. Turn it off
+  only for public data; otherwise one consumer's answer could be served to another.
+- **Send queries the same way every time.** The whole body is the key, so generated
+  clients (persisted queries, codegen) get far more hits than hand-written queries.
+- **Guard the purge route.** Without authentication, anyone who can reach it can empty
+  your cache. Keep it on an internal host or behind key-auth and ip-restriction.
+- **Add the guards.** The cache runs first but only stores what the upstream answered,
+  so queries refused by [graphql-depth-limit](/plugins/graphql-depth-limit/) or
+  [graphql-complexity](/plugins/graphql-complexity/) are never cached.
+- **Mind errors in 200 answers.** GraphQL servers often answer errors with status 200 and
+  an `errors` array; those are cached like any other 200. Have the server send
+  `Cache-Control: no-store` on them: answers marked `no-store`, `no-cache` or `private`
+  are not kept.
+
+## Observability
+
+`Apisix-Cache-Status` and `Apisix-Cache-Key` are on every answer that went through the
+cache (the header names are the plugin's wire names). The plugin has no metrics of its
+own; the share of `HIT` answers in `Apisix-Cache-Status` is the hit rate.
+
+## Limits and differences
+
+- Each data plane has its own cache; a purge reaches one data plane.
+- The key holds a digest of the plugin's configuration, so editing another part of the
+  route keeps the entries; changing the plugin's configuration starts over.
+- A zone of the other strategy is a configuration error (the route answers 503).
+- Invalid JSON bodies are described in serde's words.

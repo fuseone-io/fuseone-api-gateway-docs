@@ -1,49 +1,170 @@
 ---
 title: threat-protection
-description: Reject oversized or deeply nested JSON bodies, SQL injection and XSS.
+description: Reject oversized bodies, oversized or deeply nested JSON, and SQL injection or XSS patterns in query arguments, headers and bodies.
 ---
 
-`threat-protection` inspects the request before authentication (priority 510) and rejects
-payload attacks: oversized bodies, deeply nested or very large JSON, and SQL injection or
-XSS patterns in query arguments, headers and the body.
+`threat-protection` refuses payload attacks before they reach the upstream: bodies over
+a size limit, JSON that is too deep or too large, and common SQL injection and XSS
+patterns in query arguments, headers and the body. It is FuseOne's own plugin, with the
+same checks as its Lua predecessor.
+
+## When to use it
+
+- JSON APIs that parse whatever they receive: cap depth, array length, object size and
+  string length so a single request cannot exhaust a parser or the upstream's memory.
+- Legacy upstreams that build SQL or HTML from input and cannot be fixed soon: catch the
+  obvious injection attempts at the gateway.
+- A cheap first filter on every public route, with the [WAF](/plugins/security/#waf-and-named-lists)
+  kept for the routes where the risk justifies its cost.
+- Observe what attack traffic a route gets, with `action: log`, before deciding to
+  block.
+
+Pick another plugin when you need:
+
+- a body size limit only: [`client-control`](/plugins/client-control/) is cheaper and
+  also stops streamed bodies;
+- the exact shape of a request validated: [`request-validation`](/plugins/request-validation/)
+  with a JSON Schema is stricter than any pattern;
+- real attack detection with evasions, anomaly scoring and a maintained rule set: the
+  WAF with the OWASP Core Rule Set. The patterns here are a short fixed list, easy to
+  bypass with encodings they do not decode.
+
+## How it works
+
+The plugin runs in the access phase at priority 510, after the authentication plugins,
+so anonymous clients get their 401 before any scan. Checks run in this order, and the
+first threat found ends them:
+
+1. **Declared size.** A `Content-Length` over `json.max_body_size` is a threat, whatever
+   the method.
+2. **Query arguments** (`scan_query`). The first 100 arguments are decoded (`+` and
+   `%XX`) and each value is matched against the patterns. Arguments without `=` are not
+   scanned.
+3. **Headers** (`scan_headers`, off by default). Every value of the first 100 header
+   names.
+4. **Body.** An empty body ends the checks. A body larger than `json.max_body_size`
+   (read or declared) is a threat. With `scan_body`, the raw body is matched against the
+   patterns.
+5. **JSON structure**, when `Content-Type` contains `application/json` and the body
+   parses: depth (the root is level 1), items per array, members per object, and the
+   length of every string and key. Bodies that do not parse are not checked further.
+
+The patterns are matched case-insensitively. SQL patterns are tried before XSS patterns.
+
+| Family | Patterns (regex) |
+| --- | --- |
+| SQL injection | `'\s*OR\s+.*=`, `'\s*OR\s+'.*'`, `UNION\s+SELECT`, `;\s*DROP\s`, `;\s*DELETE\s`, `;\s*UPDATE\s`, `;\s*INSERT\s`, `--\s`, `/\*.*\*/`, `'\s*;\s*`, `EXEC\s*\(`, `xp_cmdshell`, `WAITFOR\s+DELAY`, `BENCHMARK\s*\(`, `SLEEP\s*\(` |
+| XSS | `<\s*script`, `javascript\s*:`, `on\w+\s*=`, `<\s*iframe`, `<\s*img[^>]+onerror`, `<\s*svg[^>]+onload`, `<\s*body[^>]+onload`, `<\s*embed`, `<\s*object`, `<\s*link[^>]+rel\s*=\s*["']import`, `expression\s*\(`, `url\s*\(`, `eval\s*\(`, `document\.\w+`, `window\.\w+`, `\.innerHTML\s*=` |
+
+With `action: reject` (default), a threat answers `403`:
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"message":"Threat detected: SQL injection pattern detected in query parameter 'q'"}
+```
+
+The reasons are:
+
+- `Request body size (<n> bytes) exceeds maximum of <max>`
+- `SQL injection pattern detected in query parameter '<name>'`, `... in header '<name>'`,
+  `... in request body`, and the same with `XSS pattern detected`
+- `JSON depth exceeds maximum of <n>`, `JSON array length exceeds maximum of <n>`,
+  `JSON object entries exceed maximum of <n>`, `JSON string length exceeds maximum of <n>`,
+  `JSON key length exceeds maximum of <n>`
+
+With `action: log`, the reason is logged at `warn` as
+`threat-protection: <reason> (log-only mode)` and the request goes on.
+
+The body is read before the plugins run, up to `json.max_body_size` plus one byte (at
+least 64 KiB), and sent on as it was received.
 
 ## Configuration
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `json.max_depth` | `20` | Maximum JSON nesting depth (1 to 1000) |
-| `json.max_array_length` | `1000` | Maximum items in one array |
-| `json.max_object_entries` | `500` | Maximum members in one object |
-| `json.max_string_length` | `100000` | Maximum length of one string |
-| `json.max_body_size` | `1048576` | Maximum body size in bytes |
-| `injection.sql_injection` | `true` | Look for SQL injection patterns |
-| `injection.xss` | `true` | Look for XSS patterns |
-| `injection.scan_query` | `true` | Scan query arguments |
-| `injection.scan_body` | `true` | Scan the body |
-| `injection.scan_headers` | `false` | Scan request headers |
-| `action` | `reject` | `reject` answers 403; `log` only writes a warning |
+| `json.max_depth` | `20` | Deepest JSON nesting accepted, `1` to `1000` |
+| `json.max_array_length` | `1000` | Most items in one array, `1` or more |
+| `json.max_object_entries` | `500` | Most members in one object, `1` or more |
+| `json.max_string_length` | `100000` | Longest string or key, in bytes, `1` or more |
+| `json.max_body_size` | `1048576` | Largest request body, in bytes, `1` or more. Applies to every body, not only JSON |
+| `injection.sql_injection` | `true` | Match the SQL injection patterns |
+| `injection.xss` | `true` | Match the XSS patterns |
+| `injection.scan_query` | `true` | Scan query argument values |
+| `injection.scan_headers` | `false` | Scan request header values |
+| `injection.scan_body` | `true` | Scan the raw body |
+| `action` | `reject` | `reject`: answer 403. `log`: log a warning and let the request through |
 
-## Example
+## Examples
+
+A public JSON API with tight structure limits and a 256 KiB body cap:
 
 ```json
 {
-  "threat-protection": {
-    "json": { "max_depth": 10, "max_body_size": 262144 },
-    "injection": { "scan_headers": true },
-    "action": "reject"
+  "plugins": {
+    "threat-protection": {
+      "json": {
+        "max_depth": 10,
+        "max_array_length": 200,
+        "max_object_entries": 100,
+        "max_string_length": 10000,
+        "max_body_size": 262144
+      }
+    }
   }
 }
 ```
 
-A rejected request gets:
-
-```http
-HTTP/1.1 403 Forbidden
-
-{"message":"Threat detected: <reason>"}
+```bash
+curl -i 'https://api.example.com/search?q=1%27%20OR%201=1'
+# HTTP/1.1 403 Forbidden
+# {"message":"Threat detected: SQL injection pattern detected in query parameter 'q'"}
 ```
 
-:::note
-Pattern matching catches common attacks; it does not replace a WAF at the edge. Start
-with `action: log` on existing APIs to see what it would reject.
-:::
+Watch an existing API first, structure limits only, no pattern scans on the body (it
+carries rich text that would trip the XSS patterns):
+
+```json
+{
+  "plugins": {
+    "threat-protection": {
+      "action": "log",
+      "injection": { "scan_body": false },
+      "json": { "max_depth": 32 }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Start with `action: log`, read the warnings for a few days, then switch to `reject`.
+  The patterns are broad: `on\w+\s*=` matches any form field whose name starts with
+  `on` (`online=1`), `--\s` matches ordinary text, and `url\s*\(` matches CSS.
+- Turn off `scan_body` on routes that carry free text, HTML or code (comments, CMS
+  content, templates), and keep the structure limits.
+- Leave `scan_headers` off unless you know your headers: cookies and tokens can trip the
+  patterns.
+- Size `json.max_body_size` to your largest legitimate request. For uploads, use a
+  separate route without this plugin and with [`client-control`](/plugins/client-control/).
+- Do not treat a clean pass as proof of safety. Encoded payloads (double URL encoding,
+  JSON `\u` escapes in the raw body, comments inside keywords) get through. Parameterized
+  queries and output encoding in the upstream remain the fix.
+- Combine with [`request-validation`](/plugins/request-validation/) for strict schemas,
+  and bind a WAF profile on the routes that face the most risk.
+
+## Observability
+
+No metrics of its own. Refusals are `403` in `fuseone_gw_http_status_total` and in the
+access log; with `action: log`, the warnings go to the gateway's log.
+
+## Limits and differences
+
+- A request body without a declared length over 64 KiB answers 413 (chunked bodies are
+  held in memory up to that size for plugins that read them). The Lua plugin read any.
+- A chunked body over `max_body_size` is reported as one byte over the limit; the rest
+  is not read.
+- JSON nested deeper than 1000 levels is not checked for structure.
+- When several arguments, headers or JSON members are threats, the one reported may
+  differ from the Lua plugin's, which walked them in hash order.

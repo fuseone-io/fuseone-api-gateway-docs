@@ -1,42 +1,110 @@
 ---
 title: api-composition
-description: Answer a request from calls to several services, in sequence or in parallel.
+description: Answer a request from calls to several services, in sequence or in parallel, shaped by a response template.
 ---
 
-`api-composition` turns one request into several calls to other services and answers with
-a body built from their results. The route's upstream is not called. It runs in the access
-phase, priority 398.
+`api-composition` turns one client request into several calls to other services and
+answers with a body built from their results. The route's upstream is not called: the
+plugin always answers. Steps run one after the other, each able to use what the earlier
+ones returned, or all at once.
+
+## When to use it
+
+- **Backend for frontend.** A mobile screen needs the user, their orders and their
+  notifications: one call to the gateway instead of three from the device.
+- **Chained lookups.** Find the account of a user, then the account's orders, where the
+  second call needs a value from the first.
+- **Fan-out aggregation.** Ask the price, stock and reviews services in parallel and
+  return one document.
+- **Graceful degradation.** Answer with an empty list when a non-essential service is
+  down (`on_error: "fallback"`) while the essential one still aborts the request.
+
+Pick another plugin when:
+
+- you only add a field from one service to a request that still goes upstream:
+  [http-callout](/plugins/http-callout/);
+- the composition needs logic beyond a template (loops, conditions on the results): an
+  aggregation service of your own behind the gateway;
+- a client should query several types freely: a GraphQL server is a better fit.
+
+## How it works
+
+`api-composition` runs in the access phase with priority **398**, after
+[http-callout](/plugins/http-callout/) (405) and [script](/plugins/script/) (400), so their
+`$ctx_<name>` variables are available. It answers the request itself; the upstream is not
+called. The response phases of the route's plugins
+([response-rewrite](/plugins/response-rewrite/), [data-masking](/plugins/data-masking/),
+[gzip](/plugins/gzip/)...) run on its answer as on any other.
+
+### Steps
+
+Each step calls `uri` with its `method`, `headers` and `body`. The answer is stored under
+the step's `id`: decoded when it is JSON, else kept as text; an empty answer stores
+nothing. `extract` stores values of the answer under other names.
+
+**Any answer is a success**, whatever its status: a `404` or `500` from a service is
+stored like a `200`. A step fails only on a network error (refused connection, timeout,
+unknown host), an empty or malformed URL, or the SSRF check. Then `on_error` decides:
+
+| `on_error` | Effect |
+| --- | --- |
+| `skip` (default) | Nothing is stored under the step's `id`; the next steps run |
+| `fallback` | `fallback_value` is stored under the `id` (decoded when it is JSON, else as text) |
+| `abort` | The composition stops and the client gets `502` with `{"error":"composition step failed","step":"<id>","message":"<the network error>"}` |
+
+In `sequential` mode, steps run in their order and each one sees what the earlier ones
+stored. In `parallel` mode every step is prepared before any answer is in, so `$ctx`
+values are empty in all of them; results are then stored in step order.
+
+Calls send `Content-Type: application/json` unless the step's `headers` have a
+`Content-Type`. `POST`, `PUT` and `PATCH` without a body send `Content-Length: 0`.
+Redirects are not followed. A step's `timeout` applies to connecting and to each read,
+and the whole call is bounded by three times its value.
+
+### Variables
+
+In `uri`, `headers`, `body` and `response_template`:
+
+- `$ctx.<name>` is a value stored by an earlier step: a step's answer under its `id`, or
+  an `extract` target. Objects and arrays are written as JSON, strings as they are.
+- `$<name>` is a gateway variable, such as `$uri`, `$arg_id`, `$http_authorization`,
+  `$consumer_name`, or `$ctx_<name>` set by http-callout or script.
+
+A variable without a value becomes an empty string.
+
+`extract` paths are those of the Lua plugin: `$.a.b`; a number indexes an array from 1
+(`$.items.1.id` is the first item's id); `a[*]` is the whole array `a` holds, and ends
+the path.
+
+### The answer
+
+Without `response_template`, the body is every stored value as one JSON object. With a
+template, the variables are substituted; if the result is valid JSON it is re-encoded
+compactly, else it is sent as text. The status is `response_status` and the content type
+`response_content_type`.
 
 ## Configuration
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `steps` | required | The calls to make |
-| `steps[].id` | required | Name of the step; its JSON answer is stored under this name |
-| `steps[].uri` | required | URL to call |
-| `steps[].method` | `GET` | HTTP method |
-| `steps[].headers` | `{}` | Headers to send |
-| `steps[].body` | `""` | Body to send |
-| `steps[].timeout` | `3000` | Timeout in milliseconds (100 to 60000) |
-| `steps[].extract` | `[]` | `[{ "source": "$.path", "target": "name" }]`: values stored under extra names |
-| `steps[].on_error` | `skip` | `skip` the step, `abort` with 502, or use `fallback_value` |
-| `steps[].fallback_value` | `""` | JSON or text used when the step fails and `on_error` is `fallback` |
+| `steps` | required | Non-empty list of calls |
+| `steps[].id` | required | Name of the step (not empty); its answer is stored under it |
+| `steps[].uri` | required | URL to call (not empty); a template |
+| `steps[].method` | `GET` | `GET`, `POST`, `PUT`, `DELETE`, `PATCH` or `HEAD` |
+| `steps[].headers` | `{}` | Headers to send; string values, templates |
+| `steps[].body` | `""` | Body to send; a template |
+| `steps[].timeout` | `3000` | Milliseconds, `100` to `60000` |
+| `steps[].extract` | `[]` | `[{"source": "$.path", "target": "name"}]`: values stored under extra names |
+| `steps[].on_error` | `skip` | `skip`, `abort` or `fallback` |
+| `steps[].fallback_value` | `""` | JSON or text stored when the step fails and `on_error` is `fallback` |
 | `execution` | `sequential` | `sequential` or `parallel` |
 | `response_template` | `""` | Body of the answer. Empty: every stored value, as one JSON object |
-| `response_status` | `200` | Status of the answer |
+| `response_status` | `200` | Status of the answer, `100` to `599` |
 | `response_content_type` | `application/json` | Content type of the answer |
 
-## Variables
+## Examples
 
-In `uri`, `headers`, `body` and `response_template`:
-
-- `$ctx.<name>` is a value stored by an earlier step (a step's answer under its `id`, or
-  an `extract` target). Objects and arrays are written as JSON.
-- `$<name>` is a gateway variable, such as `$uri` or `$http_authorization`.
-
-In `parallel` mode every step starts at once, so a step cannot read another's values.
-
-## Example
+A user and their orders, where the orders call needs the user's account:
 
 ```json
 {
@@ -46,24 +114,78 @@ In `parallel` mode every step starts at once, so a step cannot read another's va
       {
         "id": "user",
         "uri": "https://users.example.com/users/$arg_id",
+        "headers": { "Authorization": "$http_authorization" },
         "extract": [{ "source": "$.account_id", "target": "account" }],
-        "on_error": "abort"
+        "on_error": "abort",
+        "timeout": 1000
       },
       {
         "id": "orders",
-        "uri": "https://orders.example.com/accounts/$ctx.account/orders",
+        "uri": "https://orders.example.com/accounts/$ctx.account/orders?limit=5",
         "on_error": "fallback",
-        "fallback_value": "[]"
+        "fallback_value": "[]",
+        "timeout": 1000
       }
     ],
-    "response_template": "{\"user\": $ctx.user, \"orders\": $ctx.orders}"
+    "response_template": "{\"user\": $ctx.user, \"recent_orders\": $ctx.orders}"
   }
 }
 ```
 
+```console
+$ curl -s 'http://gw.example.com/profile?id=42' -H 'Authorization: Bearer ...'
+{"recent_orders":[{"id":"o-1","total":30}],"user":{"account_id":"a-9","id":"42","name":"Ana"}}
+```
+
+A product page from three services called at once:
+
+```json
+{
+  "api-composition": {
+    "execution": "parallel",
+    "steps": [
+      { "id": "product", "uri": "https://catalog.example.com/products/$arg_sku", "on_error": "abort" },
+      { "id": "stock", "uri": "https://stock.example.com/sku/$arg_sku", "on_error": "fallback", "fallback_value": "{\"available\": null}" },
+      { "id": "reviews", "uri": "https://reviews.example.com/sku/$arg_sku/summary", "on_error": "skip", "timeout": 500 }
+    ]
+  }
+}
+```
+
+Without a template, the answer is `{"product": {...}, "stock": {...}, "reviews": {...}}`,
+without `reviews` when that service could not be reached.
+
+## Good practices
+
+- **Check statuses yourself.** A service's `404` or `500` body is stored and sent to the
+  client like a success. Make the services answer JSON errors you are happy to show, or
+  keep the composition to services you control.
+- **Use `parallel` when the steps are independent.** The latency is that of the slowest
+  step rather than the sum.
+- **Set short step timeouts.** The client waits for every step; a step's call can take up
+  to three times its `timeout`.
+- **`abort` only on essential steps.** The abort message carries the network error (host
+  names, "connection refused"); use `fallback` or `skip` for the rest.
+- **Authenticate the route.** Steps may forward the client's credentials
+  (`$http_authorization`); put an authentication plugin on the route so only known
+  consumers reach the services.
+- **Call only services you trust, over networks you control.** TLS certificates of the
+  services are not verified.
+
 :::caution
-Like [http-callout](/plugins/http-callout/), the plugin refuses private IPv4 literals but
-does not resolve host names first. It does not verify the TLS certificates of the services
-it calls, and a step that aborts reports the network error to the client. Call only
-services you trust, over networks you control.
+Like [http-callout](/plugins/http-callout/), the plugin refuses URLs whose host is a
+private IPv4 literal, but does not resolve host names first, and it does not verify the
+TLS certificates of the services it calls. Do not build step URLs from values a client
+controls without validating them.
 :::
+
+## Limits and differences
+
+- A URL built from `$ctx` values is sent percent-encoded where it must be (the Lua
+  plugin's client put a raw space in the request line).
+- Network errors are reported in the Lua plugin's words for timeouts, refused connections
+  and unknown names; other errors in the Rust client's words.
+- The abort answer is JSON but is sent with `Content-Type: text/plain`, as the Lua plugin
+  did.
+- A step's `Content-Type` header is recognized only when written exactly `Content-Type`;
+  another spelling sends both it and `application/json`.

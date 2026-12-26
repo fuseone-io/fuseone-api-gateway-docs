@@ -1,0 +1,131 @@
+---
+title: elasticsearch-logger
+description: Index a log entry for each request in Elasticsearch through the bulk API, with dated and per-host index names.
+---
+
+`elasticsearch-logger` indexes a record of each request in Elasticsearch, in batches, through
+the `_bulk` API. The index name can hold the date and request variables, so logs roll over
+into daily indices. It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Search and dashboard API traffic in Kibana or OpenSearch Dashboards.
+- Daily (or monthly) indices that an index lifecycle policy deletes after N days:
+  `"index": "gateway-{%Y.%m.%d}"`.
+- One index per API or per tenant: `"index": "gw-$route_id-{%Y.%m}"`.
+- A security team's existing Elastic stack, fed without an intermediate agent.
+
+Pick [`http-logger`](/plugins/http-logger/) towards Logstash or an ingest agent when you need
+transformations before indexing, and [`clickhouse-logger`](/plugins/clickhouse-logger/) for SQL
+analytics over large volumes.
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry),
+computes its index name and queues it in the [batch processor](/plugins/logging/#batch-fields).
+
+- **Index name.** `{...}` holds a C `strftime` date format, filled with the current UTC
+  time: `{%Y.%m.%d}` gives `2026.12.26`. Then `$var` and `${var}` are replaced by request
+  variables (`$host`, `$route_id`, `$http_x_tenant`...). The name is computed per entry, so
+  one batch can go to several indices.
+- **Version probe.** Before the first batch, the plugin asks the server for its version
+  (`GET` on the endpoint). For Elasticsearch 5 and 6 it adds `"_type": "_doc"` to each action;
+  newer servers get no type.
+- **Bulk request.** Each batch is one `POST {endpoint}/_bulk` with
+  `Content-Type: application/x-ndjson`: an `{"index": {"_index": ...}}` line and a document
+  line per entry. `auth` is sent as HTTP Basic, and `headers` are added to every request.
+- **Several endpoints.** With `endpoint_addrs`, each request goes to one of them, picked at
+  random. A retry picks again.
+- **Errors.** Any status other than `200`, a connection error or a timeout fails the batch,
+  which is retried `max_retry_count` times.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `endpoint_addr` | | Elasticsearch URL, `http://` or `https://`, without a trailing `/`. Set this or `endpoint_addrs` |
+| `endpoint_addrs` | | Non-empty list of such URLs, used at random |
+| `field.index` | required | Index name; `{strftime}` dates and `$var` variables are filled in |
+| `auth.username`, `auth.password` | | HTTP Basic credentials (both required, non-empty, when `auth` is set) |
+| `headers` | | Object of extra headers for every request (non-empty when set; no empty values) |
+| `timeout` | `10` | Seconds for each request (at least 1) |
+| `ssl_verify` | `true` | Verify the server's TLS certificate |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`:
+`elasticsearch-logger`).
+
+## Examples
+
+Daily indices on a three-node cluster, with the password in Vault:
+
+```json
+{
+  "plugins": {
+    "elasticsearch-logger": {
+      "endpoint_addrs": [
+        "https://es-1.internal:9200",
+        "https://es-2.internal:9200",
+        "https://es-3.internal:9200"
+      ],
+      "field": { "index": "gateway-{%Y.%m.%d}" },
+      "auth": { "username": "gateway_writer", "password": "$secret://vault/1/elastic/password" },
+      "batch_max_size": 1000,
+      "inactive_timeout": 5,
+      "max_retry_count": 3
+    }
+  }
+}
+```
+
+One monthly index per tenant, a compact document, and an API key header instead of Basic auth:
+
+```json
+{
+  "plugins": {
+    "elasticsearch-logger": {
+      "endpoint_addr": "https://my-deployment.es.example.com",
+      "field": { "index": "api-$http_x_tenant_id-{%Y.%m}" },
+      "headers": { "Authorization": "ApiKey $env://ES_API_KEY" },
+      "log_format": {
+        "@timestamp": "$time_iso8601",
+        "client": "$remote_addr",
+        "method": "$request_method",
+        "uri": "$uri",
+        "status": "$status",
+        "duration_s": "$request_time",
+        "consumer": "$consumer_name"
+      }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Give the gateway a user that can only write to its indices (`create_doc`, `create_index`
+  on `gateway-*`), not a superuser.
+- Use an index template and a lifecycle policy for the index pattern: mappings stay stable,
+  and old indices are deleted on time.
+- With a variable in the index name, make sure it cannot take arbitrary values: a client
+  sending random `X-Tenant-Id` headers would create an index per value. Validate the header
+  first, or use `$route_id` or `$consumer_name`.
+- Map `@timestamp` (or `start_time` of the full entry, Unix milliseconds) as a date in the
+  template.
+- Large batches (500 to 5000) are much cheaper for Elasticsearch than small ones.
+
+## Observability
+
+Failures are written to the gateway's error log:
+`Batch Processor[elasticsearch-logger] failed to process entries: elasticsearch server returned status: 401, body: ...`.
+A failed version probe logs `failed to get Elasticsearch version` and the batches are sent
+without a type.
+
+## Limits and differences
+
+- Only a status other than `200` fails a batch. A `200` bulk answer that reports errors for
+  some documents (a mapping conflict) counts as delivered: watch the cluster's own logs.
+- The server version is asked once per logger and kept.
