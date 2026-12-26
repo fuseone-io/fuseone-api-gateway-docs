@@ -93,7 +93,7 @@ name). With a `resource` that has no `service.name`, `service.name` is `fuseone-
 | `net.host.name` | Request host |
 | `http.method`, `http.request.method` | Method |
 | `http.scheme`, `url.scheme` | `http` or `https` |
-| `http.target` | Path and query string |
+| `http.target` | Path and query string with hidden arguments removed |
 | `url.path` | Path |
 | `http.user_agent`, `user_agent.original` | `User-Agent` |
 | `http.route` | The route's URI pattern (`/orders/:id`) |
@@ -188,6 +188,9 @@ Put the trace id in the access log, with `set_ngx_var: true` in the metadata:
   SaaS backend: the collector batches, retries, samples by tail and holds the API keys.
 - Always set `resource.service.name`, so the gateway does not show as `fuseone-gw` or
   `unknown_service` in your backend.
+- When an authentication plugin hides a field, the span exported at the end of
+  the request omits the hidden query argument, header or cookie from the
+  corresponding request attributes. Other values may still be sensitive.
 - Do not add credential headers (`Authorization`, `Cookie`) to
   `additional_header_prefix_attributes`, and avoid broad prefixes like `X-*`: span attributes
   are stored and shown to everyone who can read traces.

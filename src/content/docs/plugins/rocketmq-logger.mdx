@@ -36,9 +36,10 @@ RocketMQ message**: the entry alone when `batch_max_size` is `1`, otherwise a JS
   to the nameservers and to brokers returned by discovery.
 - **Errors.** A nameserver or broker error, a topic with no writable queue, a message of
   4 MiB or more, or `timeout` fails the batch, which is retried `max_retry_count` times.
-- **`meta_format: origin`.** The message holds the raw request (request line, headers and,
-  with `include_req_body`, the body) instead of the JSON entry.
-  `log_format`, `log_format_extra` and `match` do not apply: every request is sent.
+- **`meta_format: origin`.** The message contains the filtered request line and
+  headers, plus the captured body if `include_req_body` is enabled. The `match`
+  conditions apply. This format ignores `log_format` and `log_format_extra`.
+  See [which fields are filtered](/plugins/logging/#keep-secrets-and-bodies-out-of-the-logs).
 
 ## Configuration
 
@@ -53,7 +54,7 @@ RocketMQ message**: the entry alone when `batch_max_size` is `1`, otherwise a JS
 | `timeout` | `3` | Seconds for each request (at least 1) |
 | `use_tls` | `false` | Use TLS for nameserver and broker connections |
 | `ssl_verify` | `false` | With TLS enabled, check the certificate chain against public roots and the server identity against the address used for each connection |
-| `meta_format` | `default` | `default` (the JSON entry) or `origin` (the raw HTTP request) |
+| `meta_format` | `default` | `default` (the JSON entry) or `origin` (the filtered HTTP request) |
 
 Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
 `include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
@@ -84,7 +85,7 @@ One message per request, tagged by environment, with ACL credentials from the en
 }
 ```
 
-Keep the raw requests of a webhook route, bodies included, for replay:
+Log filtered webhook requests with their bodies for diagnostics.
 
 ```json
 {
@@ -107,8 +108,8 @@ Keep the raw requests of a webhook route, bodies included, for replay:
 - Create the topic, with write permission, before enabling the plugin.
 - Keep batches small enough to stay well under 4 MiB per message; `batch_max_size: 1` is the
   simplest for consumers.
-- With `meta_format: origin`, the message has every request header, credentials included:
-  restrict who can read the topic.
+- With `meta_format: origin`, headers and bodies can still contain credentials.
+  Restrict who can read the topic.
 - Check the nameserver list and each broker's advertised address. When discovery
   returns an IP address, the broker certificate must include that IP address.
 
