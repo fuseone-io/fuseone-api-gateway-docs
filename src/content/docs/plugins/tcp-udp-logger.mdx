@@ -1,0 +1,139 @@
+---
+title: tcp-logger and udp-logger
+description: Send log entries in batches to a TCP listener (optionally over TLS) or as UDP datagrams.
+---
+
+`tcp-logger` and `udp-logger` send a record of each request, in batches, to a host and port:
+`tcp-logger` over a TCP connection (optionally TLS), `udp-logger` as UDP datagrams. They write
+the same entries as [`http-logger`](/plugins/http-logger/) and keep the configuration format of
+the APISIX plugins of the same names.
+
+## When to use it
+
+- A collector with a raw TCP or UDP JSON input: Fluent Bit (`tcp`, `udp`), Vector
+  (`socket`), Logstash (`tcp`, `udp` with the `json` codec), Graylog's raw inputs.
+- Very high request rates where a lost log entry is acceptable and the gateway must spend as
+  little as possible on logging: `udp-logger`.
+- An appliance or SIEM that only accepts a socket.
+
+Pick [`syslog`](/fuseone-gw/syslog/) when the receiver expects syslog framing, and
+[`http-logger`](/plugins/http-logger/) when it has an HTTP input: HTTP tells the gateway that a
+batch arrived, a socket does not.
+
+## How it works
+
+Both plugins build the [log entry](/plugins/logging/#the-log-entry) after the response and
+queue it in the [batch processor](/plugins/logging/#batch-fields). Each batch is encoded as a
+JSON array of entries, or as a single JSON object when `batch_max_size` is `1`. No newline is
+added.
+
+- **tcp-logger** opens one connection per batch, writes the batch and closes the connection.
+  With `tls: true`, it performs a TLS handshake first; `tls_options` is the server name sent
+  in the handshake (SNI). The server's certificate is **not verified**.
+- **udp-logger** sends each batch as one datagram from a new socket. Nothing tells the
+  gateway whether the datagram arrived.
+
+A connection error, a refused connection, a TLS failure or a timeout fails the batch, which
+is retried `max_retry_count` times. The client never sees it.
+
+## Configuration
+
+### tcp-logger
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `host` | required | Host name or IP of the receiver |
+| `port` | required | TCP port (0 to 65535) |
+| `tls` | `false` | Use TLS on the connection (certificate not verified) |
+| `tls_options` | | Server name sent in the TLS handshake (SNI) |
+| `timeout` | `1000` | Milliseconds to connect and to write (at least 1) |
+
+### udp-logger
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `host` | required | Host name or IP of the receiver |
+| `port` | required | UDP port (0 to 65535) |
+| `timeout` | `3` | Seconds to send the datagram (at least 1) |
+
+Both also take the [entry fields](/plugins/logging/#entry-fields) (`log_format`,
+`log_format_extra`, `include_req_body`, `include_req_body_expr`, `max_req_body_bytes`,
+`include_resp_body`, `include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`: the plugin's
+name).
+
+## Examples
+
+Send each request as its own JSON object to Fluent Bit's TCP input, over TLS:
+
+```json
+{
+  "plugins": {
+    "tcp-logger": {
+      "host": "fluent-bit.logging.svc",
+      "port": 5170,
+      "tls": true,
+      "tls_options": "fluent-bit.logging.svc",
+      "batch_max_size": 1,
+      "max_retry_count": 2
+    }
+  }
+}
+```
+
+A Fluent Bit input that reads it:
+
+```ini
+[INPUT]
+    name   tcp
+    listen 0.0.0.0
+    port   5170
+    format json
+```
+
+A small entry per request over UDP, short enough to stay well inside one datagram:
+
+```json
+{
+  "plugins": {
+    "udp-logger": {
+      "host": "10.0.5.20",
+      "port": 5140,
+      "batch_max_size": 1,
+      "log_format": {
+        "t": "$msec",
+        "ip": "$remote_addr",
+        "m": "$request_method",
+        "u": "$uri",
+        "s": "$status",
+        "rt": "$request_time"
+      }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Use `batch_max_size: 1` unless the receiver can split a JSON array into records. Many TCP
+  and UDP inputs expect one JSON object per message.
+- Keep UDP batches small. A batch is one datagram: a batch larger than the network allows
+  (about 64 KB, often much less across networks) fails to send. A `log_format` with a few
+  fields and `batch_max_size: 1` is the safe choice.
+- Since `tcp-logger`'s TLS does not verify the certificate, send it over a private network,
+  or prefer [`http-logger`](/plugins/http-logger/) with `ssl_verify: true` when the logs cross
+  untrusted networks.
+- Keep credentials out of the entries (see
+  [Keep secrets and bodies out of the logs](/plugins/logging/#keep-secrets-and-bodies-out-of-the-logs)).
+
+## Observability
+
+Failures are written to the gateway's error log, for example
+`Batch Processor[tcp-logger] failed to process entries: failed to connect to TCP server: host[collector] port[5170] err: ...`.
+
+## Limits and differences
+
+- Only HTTP routes. To log TCP connections and UDP sessions of
+  [stream routes](/fuseone-gw/stream-proxy/), use [`syslog`](/fuseone-gw/syslog/).
+- `tcp-logger` opens a new connection for each batch.

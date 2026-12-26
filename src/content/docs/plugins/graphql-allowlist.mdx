@@ -1,0 +1,139 @@
+---
+title: graphql-allowlist
+description: Accept only the GraphQL queries you listed, identified by the hash of their text.
+---
+
+`graphql-allowlist` lets through only GraphQL queries whose hash is on a list, and
+refuses the others with 403. It turns an open GraphQL endpoint into a set of known
+operations, often called persisted or trusted queries.
+
+## When to use it
+
+- An API used only by your own web and mobile apps, whose queries are known at build
+  time.
+- Partner integrations that agreed on a fixed set of operations.
+- Locking down an endpoint where depth and cost limits are not enough: an unknown query
+  never reaches the server at all.
+- Discovering which queries clients send, with `enforce: false`, before you lock down.
+- For third-party developers who write their own queries, use
+  [graphql-depth-limit](/plugins/graphql-depth-limit/) and
+  [graphql-complexity](/plugins/graphql-complexity/) instead.
+
+## How it works
+
+The plugin runs in the access phase at priority 506, the first of the GraphQL guards,
+after authentication. It reads the `query` field of a JSON request body, as described in
+[How they work](/plugins/graphql/#how-they-work); requests without one go through
+unchecked.
+
+1. The query is trimmed and every run of whitespace (space, tab, newline, vertical tab,
+   form feed, carriage return) becomes one space.
+2. The MD5 of the result, in lowercase hex, is looked up in `allowed_queries`.
+3. A listed hash goes on. An unlisted one:
+   - with `enforce: false` (the default) goes on, and the gateway logs
+     `graphql-allowlist: query not in allowlist (hash: <md5>), enforce=false, allowing request`;
+   - with `enforce: true` answers:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"message":"GraphQL query not in allowlist","hash":"e57dbed8a7d60dd27fc1b2ae2ecb95a1"}
+```
+
+Only the query text is hashed. `variables` and `operationName` are not, so one entry
+covers every call of an operation, whatever its variables. Other differences in the text
+(commas, field order, comments, a renamed alias) make another hash.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enforce` | `false` | `true` refuses unlisted queries with 403; `false` only logs them |
+| `allowed_queries` | `[]` | `[{ "name": "GetProfile", "hash": "<md5>" }]`. `name` is a label for people and is not checked; entries with an empty `hash` are ignored |
+
+`hash_algorithm` is accepted for compatibility (`md5` or `sha256`; any other value is a
+configuration error, and the route answers 503), but the hash is always MD5.
+
+## Computing a hash
+
+Collapse the whitespace and take the MD5, for example in a build step:
+
+```console
+$ printf '%s' 'query GetProfile { me { id name email } }' | md5sum
+9bd958be877fd2cdfc6344748c7ee649  -
+```
+
+For a query file with newlines, collapse them first:
+
+```console
+$ tr -s ' \t\r\n\v\f' ' ' < GetProfile.graphql | sed 's/^ //; s/ $//' | tr -d '\n' | md5sum
+```
+
+The simplest check is the gateway itself: send the query to a route with
+`enforce: false` and read the hash in the log line, or with `enforce: true` and read it
+in the 403 answer.
+
+## Examples
+
+Only the mobile app's two operations, everything else refused:
+
+```json
+{
+  "plugins": {
+    "graphql-allowlist": {
+      "enforce": true,
+      "allowed_queries": [
+        { "name": "GetProfile", "hash": "9bd958be877fd2cdfc6344748c7ee649" },
+        { "name": "ListOrders", "hash": "9b0c8951b9e9344896e0bf2e3e5ba721" }
+      ]
+    }
+  }
+}
+```
+
+```console
+$ curl -s https://api.example.com/graphql -H 'Content-Type: application/json' \
+    -d '{"query":"query GetProfile {\n  me { id name email }\n}"}'
+{"data":{"me":{...}}}
+$ curl -s https://api.example.com/graphql -H 'Content-Type: application/json' \
+    -d '{"query":"{ users { email } }"}'
+{"message":"GraphQL query not in allowlist","hash":"e57dbed8a7d60dd27fc1b2ae2ecb95a1"}
+```
+
+Discovery mode: nothing is refused, and every unknown query's hash is logged so you can
+build the list from real traffic:
+
+```json
+{ "plugins": { "graphql-allowlist": { "enforce": false } } }
+```
+
+## Good practices
+
+- **Generate the list in CI.** Extract the operations from the app's source (most
+  GraphQL clients have a persisted-queries export), hash them as above and publish the
+  list with the release. Keep the previous release's hashes until old app versions are
+  gone.
+- **Send queries exactly as built.** Formatting tools that reorder fields or add commas
+  change the hash; whitespace alone does not.
+- **Start with `enforce: false`.** Compare the logged hashes with your list for a while
+  before turning enforcement on.
+- **Close the other doors.** An allowlist only checks JSON bodies with a `query` string;
+  make sure the server refuses GET queries, `application/graphql` bodies and batched
+  arrays, or refuse them at the gateway (see the caution in
+  [How they work](/plugins/graphql/#how-they-work)).
+- Keep introspection blocked with
+  [graphql-introspection-guard](/plugins/graphql-introspection-guard/) unless your tools
+  need it; an introspection query not on the list is refused anyway when enforcing.
+
+## Observability
+
+The plugin has no metrics. Refusals are in the access log with status 403. Unlisted
+queries are logged as warnings with their hash when `enforce` is `false`.
+
+## Limits and differences
+
+- MD5 is used to identify queries, not as a security boundary: the list is a set of
+  known texts, and anyone who can send a listed query can run it.
+- Only the `query` of a JSON body is checked (see
+  [How they work](/plugins/graphql/#how-they-work)).

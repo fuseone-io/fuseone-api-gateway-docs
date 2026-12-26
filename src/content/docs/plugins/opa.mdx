@@ -1,0 +1,171 @@
+---
+title: opa
+description: Ask an Open Policy Agent server to allow or refuse each request, with the status, reason and headers the policy chooses.
+---
+
+`opa` sends a description of each request to an [Open Policy Agent](https://www.openpolicyagent.org/)
+server and follows its decision. A refusal goes back to the client with the policy's
+status, reason and headers; an allowed request can take headers from the policy. It
+keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Access rules written as code (Rego), reviewed and tested like the rest of your
+  repository, shared with other systems that already use OPA.
+- Decisions over several inputs at once: method, path, headers, query, client address,
+  route labels, the consumer.
+- Tenant or plan rules ("consumers of group `free` may not call `/export`") that would
+  need many routes otherwise.
+- Adding headers computed by the policy (roles, tenant) for the upstream.
+
+Pick [consumer-restriction](/plugins/consumer-restriction/) for a plain allow list of
+consumers or groups: no extra server, no call per request. Pick
+[forward-auth](/plugins/forward-auth/) when the decision needs your own service's data.
+
+## How it works
+
+`opa` runs in the access phase, priority 2001: after the auth plugins (so the consumer is
+known) and forward-auth, before authz-keycloak.
+
+It sends `POST <host>/v1/data/<policy>` with this input:
+
+```json
+{
+  "input": {
+    "type": "http",
+    "request": {
+      "scheme": "https", "method": "GET", "host": "api.example.com", "port": 443,
+      "path": "/orders/42",
+      "headers": { "x-consumer-username": "acme", "user-agent": "curl/8.5.0" },
+      "query": { "expand": "items" }
+    },
+    "var": {
+      "server_addr": "10.0.0.5", "server_port": "443",
+      "remote_addr": "203.0.113.7", "remote_port": "51234",
+      "timestamp": 1798000000
+    },
+    "route": {},
+    "service": {},
+    "consumer": {}
+  }
+}
+```
+
+- `request.headers` are the headers as they would reach the upstream: the client's, with
+  the changes of the plugins that ran before, and `x-consumer-username` (and
+  `x-consumer-custom-id`) of the identified consumer. Client values of these consumer
+  headers are dropped.
+- `route`, `service` and `consumer` are present only with `with_route`, `with_service`
+  and `with_consumer`. `route` and `service` are the resources as written; `consumer` is
+  the consumer as written plus `consumer_name`.
+
+The policy answers `{"result": {...}}`:
+
+| Field | Meaning |
+| --- | --- |
+| `allow` | `true` lets the request through; anything else refuses it |
+| `status_code` | Status of a refusal (default 403) |
+| `reason` | Body of a refusal: a string as is, an object or list as JSON |
+| `headers` | On a refusal, sent to the client. When allowed, the ones named in `send_headers_upstream` go to the upstream |
+
+On an allowed request, each header of `send_headers_upstream` is set from the policy's
+`headers`; one the policy does not give is removed, so a client cannot send its own.
+
+| Case | Answer |
+| --- | --- |
+| OPA unreachable or too slow | 403 |
+| Not JSON, or no `result` (the policy path is undefined) | 503 |
+| `result` is not an object | 500 |
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `host` | required | OPA's base URL, `http://` or `https://` (for example `http://opa:8181`) |
+| `policy` | required | Path of the decision under `/v1/data/`, such as `gateway/authz/decide` |
+| `with_route` | `false` | Send the route in `input.route` |
+| `with_service` | `false` | Send the route's service in `input.service` |
+| `with_consumer` | `false` | Send the identified consumer in `input.consumer` |
+| `send_headers_upstream` | | Headers of an allowing decision set on the proxied request; not empty when given |
+| `timeout` | `3000` | Milliseconds per call, 1 to 60000 |
+| `ssl_verify` | `true` | Verify OPA's TLS certificate |
+| `keepalive` | `true` | Keep connections to OPA open |
+| `keepalive_timeout` | `60000` | Milliseconds, at least 1000 |
+| `keepalive_pool` | `5` | Idle connections kept, at least 1 |
+
+## Examples
+
+A route where the policy decides by consumer and method, and hands the upstream the
+caller's tenant:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "opa": {
+      "host": "http://opa.internal:8181",
+      "policy": "gateway/authz/decide",
+      "with_route": true,
+      "send_headers_upstream": ["X-Tenant"],
+      "timeout": 500
+    }
+  }
+}
+```
+
+```rego
+package gateway.authz
+
+import rego.v1
+
+default decide := {"allow": false, "status_code": 403, "reason": "not allowed"}
+
+tenants := {"acme": "t-001", "globex": "t-002"}
+
+decide := {"allow": true, "headers": {"X-Tenant": tenants[user]}} if {
+	user := input.request.headers["x-consumer-username"]
+	tenants[user]
+	input.request.method in {"GET", "HEAD"}
+}
+```
+
+In another policy, a refusal that asks for a token, with the policy's own header:
+
+```rego
+decide := {
+	"allow": false,
+	"status_code": 401,
+	"reason": {"error": "token required"},
+	"headers": {"WWW-Authenticate": "Bearer realm=\"api\""},
+} if not input.request.headers.authorization
+```
+
+```bash
+curl -i https://api.example.com/orders
+# HTTP/1.1 401 Unauthorized
+# WWW-Authenticate: Bearer realm="api"
+# {"error":"token required"}
+```
+
+## Good practices
+
+- Run OPA next to the gateway (a sidecar or the same host) and keep `timeout` short: it is
+  called on every request.
+- Give every decision a `default`, so an undefined path or rule refuses with your status
+  instead of 503.
+- Read the route's own fields (`id`, `name`, `labels`, `service_id`) in policies; labels
+  are a good way to tag routes for policies.
+- Put an auth plugin before `opa` and decide on `x-consumer-username`; do not trust other
+  client headers for identity.
+
+:::caution
+`with_consumer` sends the consumer as it is written, including its plugins and therefore
+its credentials (API keys, secrets). Enable it only when OPA is trusted with them, and
+keep OPA's decision logs from storing the input.
+:::
+
+## Limits and differences
+
+- `with_route` sends the route as written. APISIX sends its internal copy (schema
+  defaults filled in, the service's fields merged). Policies should read the route's own
+  fields.

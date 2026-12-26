@@ -1,0 +1,134 @@
+---
+title: ldap-auth
+description: Check HTTP Basic credentials with an LDAP bind and identify the consumer by its DN.
+---
+
+`ldap-auth` takes the username and password of an `Authorization: Basic` header and
+binds to an LDAP server with them. A successful bind identifies the consumer whose
+`user_dn` is that DN. Passwords stay in the directory; the gateway never stores them. It
+keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Internal APIs for employees whose accounts live in OpenLDAP or Active Directory.
+- Service accounts managed by the directory team, with password rotation and lockout
+  handled there.
+- Replacing [basic-auth](/plugins/basic-auth/) when you do not want passwords in the
+  gateway's configuration.
+
+Pick [basic-auth](/plugins/basic-auth/) for a few fixed accounts without a directory.
+When users already sign in with an identity provider, take its tokens with
+[oidc-jwt](/plugins/oidc-jwt/) or [openid-connect](/plugins/openid-connect/) instead of
+sending passwords on every request.
+
+## How it works
+
+`ldap-auth` runs in the rewrite phase, priority 2540, the first of the consumer auth
+plugins.
+
+1. It reads `Authorization: Basic <base64>` and decodes `username:password`. The value is
+   split at every `:` and the first two fields are kept; whitespace is removed.
+2. It builds the DN `<uid>=<username>,<base_dn>`, with the username escaped as RFC 4514
+   requires (so a username cannot inject DN components).
+3. It sends a simple bind with that DN and the password to `ldap_uri`. An empty password
+   is never sent (some servers take it as an anonymous bind) and is refused.
+4. On success, the consumer whose `ldap-auth` credential has that `user_dn` is the
+   request's consumer.
+
+```json
+{ "username": "ann", "plugins": { "ldap-auth": { "user_dn": "cn=ann,ou=users,dc=example,dc=org" } } }
+```
+
+Connections are kept for 60 seconds for reuse (up to 32 idle per route). Each bind times
+out after 10 seconds.
+
+Refusals answer **401** with `WWW-Authenticate: Basic realm="ldap"`:
+
+| Case | Body |
+| --- | --- |
+| No `Authorization` header | `{"message":"Missing authorization in request"}` |
+| Not Basic, or no `user:password` | `{"message":"Invalid authorization in request"}` |
+| Wrong password, empty password, server unreachable, or no consumer with that DN | `{"message":"Invalid user authorization"}` |
+| No consumer has an `ldap-auth` credential at all | `{"message":"Missing related consumer"}` |
+
+A failure to reach the server is logged at error with its address.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `ldap_uri` | required | Server as `host`, `host:port` or `[v6]:port`; port 389 by default |
+| `base_dn` | required | Base of the user DNs, for example `ou=users,dc=example,dc=org` |
+| `uid` | `cn` | Attribute that holds the username in the DN (`uid` on many OpenLDAP trees) |
+| `use_tls` | `false` | Connect with TLS (LDAPS, usually port 636) |
+| `tls_verify` | `false` | With `use_tls`, verify the server's certificate and name |
+| `hide_credentials` | `false` | Remove `Authorization` before proxying |
+| `realm` | `ldap` | Realm of `WWW-Authenticate`: printable ASCII without `"` or `\`, 1 to 128 characters |
+
+Credential on the consumer:
+
+| Field | Description |
+| --- | --- |
+| `user_dn` | Required. The full DN the bind produces; unique across consumers |
+
+## Examples
+
+OpenLDAP over LDAPS with the certificate verified, users under `ou=people` named by `uid`:
+
+```json
+{
+  "plugins": {
+    "ldap-auth": {
+      "ldap_uri": "ldap.corp.example.com:636",
+      "base_dn": "ou=people,dc=corp,dc=example,dc=com",
+      "uid": "uid",
+      "use_tls": true,
+      "tls_verify": true,
+      "hide_credentials": true
+    }
+  }
+}
+```
+
+```json
+{ "username": "jdoe", "plugins": { "ldap-auth": { "user_dn": "uid=jdoe,ou=people,dc=corp,dc=example,dc=com" } } }
+```
+
+```bash
+curl -i -u jdoe:'correct horse' https://api.example.com/hr/reports
+# HTTP/1.1 200 OK   (upstream got X-Consumer-Username: jdoe)
+```
+
+Active Directory accounts named by `cn`, restricted to a consumer group:
+
+```json
+{
+  "plugins": {
+    "ldap-auth": {
+      "ldap_uri": "dc01.corp.example.com:636",
+      "base_dn": "cn=Users,dc=corp,dc=example,dc=com",
+      "use_tls": true,
+      "tls_verify": true
+    },
+    "consumer-restriction": { "type": "consumer_group_id", "whitelist": ["finance"] }
+  }
+}
+```
+
+## Good practices
+
+- Use `use_tls: true` with `tls_verify: true`. Without TLS, passwords cross the network in
+  clear text; without verification, anyone in the path can pose as the directory.
+- Serve the route over HTTPS: the Basic header carries the password.
+- Set `hide_credentials: true` so the password does not reach the upstream.
+- Rate-limit the route by client address: every failed request is a bind, and the
+  directory may lock accounts after repeated failures.
+- Only users with a consumer get in: a valid directory account alone is not enough. Use
+  this to decide who may call the API.
+
+## Limits and differences
+
+- No `anonymous_consumer`.
+- TLS is LDAPS from the first byte; StartTLS is not supported.
+- Passwords that contain `:` are cut at the first one, and whitespace is removed from
+  usernames and passwords, as in APISIX.

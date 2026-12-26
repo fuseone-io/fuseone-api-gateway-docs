@@ -1,0 +1,145 @@
+---
+title: jwt-auth
+description: Identify the consumer by a JWT signed with the consumer's own secret or key pair.
+---
+
+`jwt-auth` takes a JSON Web Token from a header, query argument or cookie, finds the
+consumer named by one of its claims, and verifies the signature with that consumer's
+secret or public key. It keeps the configuration format of the APISIX plugin of the same
+name.
+
+## When to use it
+
+- Clients that sign their own short-lived tokens with a shared secret (HS256) or their
+  own private key (RS256, ES256, EdDSA), each client a consumer.
+- Backends that issue tokens to their users with one key, verified at the gateway so
+  the services do not have to.
+- Tokens in a cookie, for browser front ends served by the same domain.
+
+Pick [oidc-jwt](/plugins/oidc-jwt/) when the tokens come from an identity provider
+(Keycloak, Okta, Auth0, Entra ID): it fetches the provider's keys itself and maps OAuth2
+clients to consumers. Pick [openid-connect](/plugins/openid-connect/) for opaque tokens
+that must be introspected.
+
+## How it works
+
+`jwt-auth` runs in the rewrite phase, priority 2510.
+
+1. It reads the token from the `header` (default `Authorization`, with or without
+   `Bearer `), else the `query` argument, else the `cookie` (both `jwt` by default).
+2. It decodes the token and reads the `key_claim_name` claim (default `key`). That value
+   names the consumer: the one whose `jwt-auth` credential has that `key`.
+3. The token's `alg` header must equal the credential's `algorithm`; the signature is
+   verified with its `secret` or `public_key`.
+4. `exp` and `nbf` are checked when the token has them. With `claims_to_verify`, only
+   the listed claims are checked, and they must be present. The credential's
+   `lifetime_grace_period` gives seconds of tolerance.
+
+A consumer with a shared secret, and one with a public key:
+
+```json
+{ "username": "mobile-app", "plugins": { "jwt-auth": { "key": "mobile-app", "secret": "$secret://vault/1/mobile/jwt" } } }
+```
+
+```json
+{
+  "username": "billing",
+  "plugins": {
+    "jwt-auth": {
+      "key": "billing",
+      "algorithm": "RS256",
+      "public_key": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----"
+    }
+  }
+}
+```
+
+The client puts `"key": "billing"` in the payload and signs with its private key.
+
+Refusals answer **401** with `WWW-Authenticate: Bearer realm="jwt"`:
+
+| Case | Body |
+| --- | --- |
+| No token | `{"message":"Missing JWT token in request"}` |
+| Not a three-part JWT with JSON header and payload | `{"message":"JWT token invalid"}` |
+| No key claim | `{"message":"missing user key in JWT token"}` |
+| Key claim held by no consumer | `{"message":"Invalid user key in JWT token"}` |
+| Wrong algorithm, bad signature, expired, not yet valid, a required claim missing | `{"message":"failed to verify jwt"}` |
+
+With `anonymous_consumer`, these cases go on as that consumer instead.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `header` | `authorization` | Header that holds the token; a `Bearer ` prefix is removed |
+| `query` | `jwt` | Query argument read when the header is absent |
+| `cookie` | `jwt` | Cookie read when the header and query argument are absent |
+| `hide_credentials` | `false` | Remove the token (header, query argument or cookie) before proxying |
+| `key_claim_name` | `key` | Payload claim that names the consumer's credential (for example `iss`) |
+| `claims_to_verify` | `[]` | `exp` and/or `nbf`: the claims checked, which must be present. Empty: both are checked when present |
+| `realm` | `jwt` | Realm of `WWW-Authenticate`: printable ASCII without `"` or `\`, 1 to 128 characters |
+| `anonymous_consumer` | | Consumer used when the token is missing or refused |
+
+Credential on the consumer:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `key` | | Required. The value of the key claim; unique across consumers |
+| `algorithm` | `HS256` | `HS256`, `HS384`, `HS512`, `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384` or `EdDSA` |
+| `secret` | | HS algorithms: the shared secret |
+| `base64_secret` | `false` | The `secret` is base64 |
+| `public_key` | | RS, PS, ES and EdDSA: the PEM public key |
+| `lifetime_grace_period` | `0` | Seconds of tolerance on `exp` and `nbf` |
+
+## Examples
+
+Tokens in the `Authorization` header with `exp` mandatory, removed before proxying:
+
+```json
+{
+  "plugins": {
+    "jwt-auth": { "claims_to_verify": ["exp"], "hide_credentials": true }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/invoices \
+  -H "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.eyJrZXkiOiJiaWxsaW5nIiwiZXhwIjoxNzk4MDAwMDAwfQ.<signature>"
+# HTTP/1.1 200 OK   (upstream got X-Consumer-Username: billing)
+```
+
+Tokens your own backend issues, with the consumer named by `iss` and carried in a
+cookie:
+
+```json
+{
+  "plugins": {
+    "jwt-auth": { "key_claim_name": "iss", "cookie": "session", "claims_to_verify": ["exp"] }
+  }
+}
+```
+
+## Good practices
+
+- Always issue tokens with `exp` and require it with `claims_to_verify: ["exp", "nbf"]`
+  (or `["exp"]` if your tokens have no `nbf`). Otherwise a token without `exp` never
+  expires.
+- Prefer asymmetric keys (RS256, ES256, EdDSA): the gateway then holds only public keys,
+  and a leak of the configuration does not let anyone mint tokens.
+- Keep `lifetime_grace_period` small (a few seconds for clock drift).
+- The token is not revoked by the gateway: keep lifetimes short, or remove the consumer
+  to cut a client off.
+- To send claims upstream or check roles and scopes, use [oidc-jwt](/plugins/oidc-jwt/)
+  instead; `jwt-auth` only identifies the consumer.
+
+## Limits and differences
+
+- ES512 is not supported yet. A credential with it is reported as a configuration
+  warning and its tokens are refused.
+- A credential whose public key cannot be read still names its consumer: its tokens
+  answer `failed to verify jwt` and the problem is reported as a configuration warning.
+  A credential without its `secret` or `public_key`, or with a `base64_secret` that is
+  not base64, is skipped with a warning: its tokens answer `Invalid user key in JWT token`.
+- The gateway does not sign tokens; your clients or backend do.

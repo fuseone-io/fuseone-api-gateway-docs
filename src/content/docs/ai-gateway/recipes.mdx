@@ -5,7 +5,7 @@ description: Ready-made setups for fuseone-gw's AI gateway, such as provider key
 
 Each recipe is a route or a plugin configuration you can adapt. They assume the setup of
 the [quick start](/ai-gateway/quick-start/): consumers with `key-auth`, and the
-`$ADMIN`, `$ADMIN_KEY` and `$GW` variables. Every field is described in the
+`$API`, `$TOKEN` and `$GW` variables. Every field is described in the
 [plugin reference](/ai-gateway/reference/).
 
 ## Keep provider keys in Vault
@@ -17,17 +17,20 @@ route.
 1. Store the whole header value in Vault (here, a KV engine mounted at `kv`):
 
    ```bash
-   vault kv put kv/apisix/openai authorization="Bearer sk-..."
+   vault kv put kv/fuseone/openai authorization="Bearer sk-..."
    ```
 
-2. Tell the gateway where Vault is. The Vault token can itself come from the gateway's
-   environment:
+2. Tell the gateway where Vault is, in the console or through the backend's API. The
+   Vault token can itself come from the gateway's environment:
 
    ```bash
-   curl -s -X PUT "$ADMIN/secrets/vault/1" -H "X-API-KEY: $ADMIN_KEY" -d '{
-     "uri": "https://vault.internal:8200",
-     "prefix": "kv/apisix",
-     "token": "$env://VAULT_TOKEN"
+   curl -s -X PUT "$API/secret-managers/vault/1" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{
+     "config": {
+       "uri": "https://vault.internal:8200",
+       "prefix": "kv/fuseone",
+       "token": "$env://VAULT_TOKEN"
+     }
    }'
    ```
 
@@ -38,14 +41,14 @@ route.
    ```
 
 `$secret://aws/<id>/...` (AWS Secrets Manager) and `$secret://gcp/<id>/...` (GCP Secret
-Manager) work the same way. fuseone-gw also resolves a reference after literal text, so
-the secret can hold only the key:
+Manager) work the same way. A reference after literal text is resolved too, so the
+secret can hold only the key:
 
 ```json
 "auth": { "header": { "Authorization": "Bearer $secret://vault/1/openai/key" } }
 ```
 
-On APISIX, keep the whole header value in the secret instead. Values are kept for five
+Values are kept for five
 minutes. After rotating a key, publish the configuration again to load the
 new one at once.
 
@@ -79,8 +82,8 @@ The higher `priority` is always tried first. Azure is called only when OpenAI fa
 To spread traffic between both instead, give them the same priority: `weight` then sets
 the share of each.
 
-The client still gets one answer. The `llm_model` variable and the `node` label of the
-metrics show which instance answered.
+The client still gets one answer. The `node` label of the metrics shows which instance
+answered, and the `llm_model` variable the model sent to it.
 
 ## Self-hosted model first, cloud on overflow
 
@@ -213,7 +216,7 @@ curl -s "$GW/ai/v1/embeddings" -H "apikey: billing-secret-key" -H "Content-Type:
 ```
 
 Send text: Vertex AI does not take token IDs. A flat list of numbers is refused with 400,
-and lists of numbers inside the list are sent as the numbers' text, as APISIX does.
+and lists of numbers inside the list are sent as the numbers' text.
 
 ## The Anthropic SDK
 
@@ -287,8 +290,8 @@ client = Anthropic(base_url="http://localhost:9081/anthropic-local", api_key="bi
 - Token counting (`/v1/messages/count_tokens`) is refused with 400, because only
   Anthropic offers it.
 
-The same works with `openai`, `deepseek`, `gemini`, `vertex-ai` and the other providers,
-and with `ai-proxy-multi`. For example, Claude first with a fallback to a model of
+The same works with `openai`, `deepseek`, `gemini`, `vertex-ai` and every other provider
+with an OpenAI chat API (not `bedrock`), and with `ai-proxy-multi`. For example, Claude first with a fallback to a model of
 another provider: the instance on Anthropic gets the request as it is, and the other
 one gets it converted.
 
@@ -384,8 +387,9 @@ add the company's rules as a system prompt:
 ```
 
 The guard answers **400** `Request contains prohibited content` without calling the
-provider, so nothing is spent. `match_all_conversation_history` also checks earlier
-messages, so a client cannot slip data in through the history.
+provider, so nothing is spent. `match_all_conversation_history` also checks earlier user
+messages; add `"match_all_roles": true` so that a client cannot slip data in through
+assistant or system messages in the history either.
 
 Patterns catch what has a recognizable shape. For what has none, add a classifier, as in
 the next recipes.
@@ -438,7 +442,7 @@ answer as soon as a batch fails:
 ```
 
 A toxic prompt gets `I can't help with that.` instead of an answer. A streamed answer is
-checked every 128 characters or 3 seconds. When a batch fails, the client gets the
+checked every 128 bytes of new text or every 3 seconds. When a batch fails, the client gets the
 refusal and the end of the stream. Comprehend reads English only. For Chinese, use
 `ai-aliyun-content-moderation` with the same `check_response` and `stream_check_mode`
 fields.
@@ -454,6 +458,7 @@ the main model sees the request:
 ```json
 "ai-request-rewrite": {
   "provider": "openai-compatible",
+  "auth": {},
   "override": { "endpoint": "http://llama.internal:8000/v1/chat/completions" },
   "options": { "model": "llama-3.1-8b-instruct", "temperature": 0 },
   "prompt": "You get an OpenAI chat request as JSON. Replace every person's name, address, email, phone and document number in the message contents with [REDACTED]. Answer with the JSON only, unchanged otherwise."
@@ -496,6 +501,11 @@ curl -s "$GW/ai/tickets" -H "apikey: support-secret-key" -H "Content-Type: appli
 
 Add `ai-prompt-guard` to the same route to check the rendered prompt too: templates run
 in the rewrite phase, before the guard.
+
+The template is rendered as JSON text, so a raw `{*text*}` that holds a quote, a
+backslash or a line break makes the body invalid (**400**). Have the client send the text
+on one line with such characters removed, or see the caution in the
+[reference](/ai-gateway/reference/#ai-prompt-template).
 
 ## Send each prompt to the right model
 

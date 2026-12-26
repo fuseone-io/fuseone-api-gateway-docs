@@ -1,0 +1,143 @@
+---
+title: limit-req
+description: Hold each key to a steady request rate with a leaky bucket, delaying or refusing the requests over it.
+---
+
+`limit-req` keeps each key (a client address, a consumer, an API key) to a steady rate of
+requests per second. Requests that arrive faster wait in a queue of `burst` places, or
+pass at once with `nodelay`; past the burst they are refused. It keeps the configuration
+format of the APISIX plugin of the same name.
+
+## When to use it
+
+- **Smooth spikes before a fragile backend**: a legacy service that handles 20 requests a
+  second gets them at 20 a second, even when a client sends 100 at once.
+- **Stop scrapers and retry storms**: a client looping on an endpoint is slowed, then
+  refused, within a second, long before a per-hour quota would notice.
+- **Per-consumer request rates**: 5 requests a second per API key, with a burst of 10.
+- **Protect login and OTP endpoints** against fast guessing, keyed by address.
+
+To give a client a number of requests per minute, hour or day, use
+[limit-count](/plugins/limit-count/). To cap requests in flight (slow uploads, long
+queries), use [limit-conn](/plugins/limit-conn/). They combine well: see the
+[traffic control overview](/plugins/traffic-control/#quotas-and-bursts).
+
+## How it works
+
+limit-req runs in the access phase at priority 1001, after authentication,
+[limit-conn](/plugins/limit-conn/) (1003) and [limit-count](/plugins/limit-count/) (1002).
+
+Each key has a bucket that drains at `rate` requests per second. A request adds one to
+the bucket:
+
+- **The bucket is empty**: the request goes on at once.
+- **The bucket holds up to `burst` requests over the rate**: the request waits
+  `excess / rate` seconds in the gateway and then goes on; with `nodelay` it goes on at
+  once (the bucket still fills).
+- **More than `burst` over the rate**: the gateway answers `rejected_code` (503 by
+  default). With `rejected_msg` the body is `{"error_msg": "<rejected_msg>"}`; without
+  it, a plain error page. A refused request does not fill the bucket.
+
+The key is a variable (`key_type: var`) or a template (`var_combination`, such as
+`$consumer_name $arg_region`). A key that resolves to nothing falls back to the client
+address.
+
+Delays of all the plugins of a request (limit-req, [limit-conn](/plugins/limit-conn/),
+[fault-injection](/plugins/fault-injection/)...) add up and are waited once, after the
+plugins ran and before the request is proxied.
+
+The buckets live in the data plane's memory, shared by all its threads. They are kept by
+the plugin's owner and configuration, so they survive unrelated configuration changes,
+and a limit on a service is shared by all its routes. Empty buckets are forgotten.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `rate` | required | Requests per second allowed, a number > 0 (`0.5` is one every two seconds) |
+| `burst` | required | Requests over the rate that may wait (or pass, with `nodelay`), a number >= 0 |
+| `key` | required | The variable or template that identifies the bucket |
+| `key_type` | `var` | `var` or `var_combination` |
+| `nodelay` | `false` | Let requests within the burst through at once instead of delaying them |
+| `rejected_code` | `503` | Status of refused requests, 200 to 599 |
+| `rejected_msg` | | Body of refused requests, as `{"error_msg": ...}` |
+| `policy` | `local` | Only `local` |
+
+## Examples
+
+Five requests a second per consumer, up to ten more queued, the rest refused with 429:
+
+```json
+{
+  "limit-req": {
+    "rate": 5,
+    "burst": 10,
+    "key": "consumer_name",
+    "rejected_code": 429,
+    "rejected_msg": "Slow down"
+  }
+}
+```
+
+A login endpoint: one attempt a second per address, bursts of three passed at once
+rather than held:
+
+```json
+{
+  "limit-req": {
+    "rate": 1,
+    "burst": 3,
+    "nodelay": true,
+    "key": "remote_addr",
+    "rejected_code": 429
+  }
+}
+```
+
+```console
+$ for i in 1 2 3 4 5; do curl -s -o /dev/null -w '%{http_code} ' -X POST localhost:9080/login; done
+200 200 200 200 429
+```
+
+A rate per API key and region, for a key passed in a header:
+
+```json
+{
+  "limit-req": {
+    "rate": 50,
+    "burst": 25,
+    "key_type": "var_combination",
+    "key": "$http_x_api_key:$arg_region",
+    "rejected_code": 429
+  }
+}
+```
+
+## Good practices
+
+- **Answer 429** rather than the default 503, so that clients back off instead of
+  reporting an outage.
+- **Prefer `nodelay` on interactive APIs.** A delayed request holds its connection and a
+  place in the gateway while it waits; with `nodelay` the burst still absorbs spikes but
+  clients get their answer at once, and the excess is refused.
+- **Size `burst` to the client's real pattern.** A page that fires 8 API calls on load
+  needs `burst` of 8 or more, or the last calls are refused.
+- **Pair it with limit-count** for quotas: limit-req shapes the second-by-second rate,
+  limit-count the totals per minute, hour or day.
+- **Key by consumer on authenticated routes**; behind a load balancer, start the data
+  plane with `--trusted-addresses` and `--real-ip-header` so that `remote_addr` is the
+  client's.
+- **Remember it is per data plane.** With N replicas, each lets `rate` through, so a
+  client spread over all of them gets up to N × `rate`. Divide the rate by the replica
+  count if it must be a global ceiling.
+
+## Observability
+
+Refused requests appear in `fuseone_gw_http_status_total` with their `code`
+(`rejected_code`).
+
+## Limits and differences
+
+- Only the `local` policy. A route with `policy: redis` or `redis-cluster` answers 503
+  (unsupported plugin configuration). Use [limit-count](/plugins/limit-count/) when the
+  limit must be shared between data planes.

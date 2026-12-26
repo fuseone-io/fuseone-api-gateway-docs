@@ -74,13 +74,15 @@ transcoding requests to both gateways and gets identical answers (see
 ## Loading a proto
 
 A route's plugin points at a **proto**: a resource of its own, shared by every route that
-uses it. Create it through the Admin API with either form.
+uses it. Create it in the console (**Configuration > gRPC Protos**) or through the
+backend's API (a `$TOKEN` from `/api/auth/login`, see the
+[quick start](/start/quick-start/#your-first-route)), in either form.
 
 **As `.proto` source**, the simplest:
 
 ```bash
-curl -X PUT http://127.0.0.1:9180/apisix/admin/protos/hello \
-  -H "X-API-KEY: $ADMIN_KEY" -d '{
+curl -X PUT http://localhost:8080/api/apisix/protos/hello \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
     "content": "syntax = \"proto3\";
       package helloworld;
       service Greeter { rpc SayHello (HelloRequest) returns (HelloReply) {} }
@@ -97,8 +99,8 @@ declares services must declare a `package`.
 
 ```bash
 protoc --include_imports --descriptor_set_out=hello.pb -I protos protos/hello.proto
-curl -X PUT http://127.0.0.1:9180/apisix/admin/protos/hello \
-  -H "X-API-KEY: $ADMIN_KEY" -d "{\"content\": \"$(base64 -w0 hello.pb)\"}"
+curl -X PUT http://localhost:8080/api/apisix/protos/hello \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "{\"content\": \"$(base64 -w0 hello.pb)\"}"
 ```
 
 `--include_imports` matters: the set must carry every file the messages refer to.
@@ -106,14 +108,14 @@ Descriptor sets also carry proto2 files (with their explicit defaults and groups
 
 fuseone-gw compiles protos when it loads the configuration, with a compiler written in
 Rust: the gateway needs no `protoc`. A proto that does not compile is reported in the
-gateway's log, and routes that use it are served as if the plugin were absent (APISIX
-does the same; its Admin API also refuses such a proto when you save it).
+gateway's log, and routes that use it are served as if the plugin were absent, as in
+APISIX. Check the gateway's log after you change a proto.
 
 ## Configuring a route
 
 ```bash
-curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/hello \
-  -H "X-API-KEY: $ADMIN_KEY" -d '{
+curl -X PUT http://localhost:8080/api/apisix/routes/hello \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
     "uri": "/hello",
     "methods": ["GET", "POST"],
     "plugins": {

@@ -1,0 +1,207 @@
+---
+title: IP, user agent and referer restrictions
+description: Allow or deny requests by client address (ip-restriction), User-Agent (ua-restriction) or Referer host (referer-restriction).
+---
+
+Three plugins that let a request through or refuse it by one property of the client:
+
+- `ip-restriction`: the client's IP address, against addresses and CIDR networks;
+- `ua-restriction`: the `User-Agent` header, against regexes;
+- `referer-restriction`: the host of the `Referer` header, against host names.
+
+Each takes either an allow list or a deny list, never both. They keep the configuration
+format of the APISIX plugins of the same names.
+
+## When to use it
+
+- An admin or internal API reachable only from office networks or a VPN range
+  (`ip-restriction` with `whitelist`).
+- Block known abusive addresses or networks on a public API (`ip-restriction` with
+  `blacklist`), shared across routes through a [list](#shared-lists).
+- Keep scrapers and unwanted bots off a route by their `User-Agent` (`ua-restriction`
+  with `denylist`).
+- Serve images or downloads only when linked from your own sites (`referer-restriction`
+  with `whitelist`).
+
+Pick another plugin when:
+
+- the address depends on who the caller is (each OAuth2 client from its own networks):
+  [`client-ip-allowlist`](/plugins/client-ip-allowlist/);
+- the rule is about the country or region: [`geoip-restriction`](/plugins/geoip-restriction/);
+- the rule is about the path: [`uri-blocker`](/plugins/uri-blocker/);
+- the rule is about the consumer: [`consumer-restriction`](/plugins/consumer-restriction/).
+
+`User-Agent` and `Referer` are written by the client. Use them to filter well-behaved
+traffic and casual abuse, never as authentication.
+
+## How it works
+
+All three run in the access phase, after the authentication plugins (which run in the
+rewrite phase), in this order: `ip-restriction` (priority 3000), `ua-restriction`
+(2999), [`geoip-restriction`](/plugins/geoip-restriction/) (2995),
+`referer-restriction` (2990).
+
+**ip-restriction** compares the client's address: the connection's address, or the
+client named by `--real-ip-header` on trusted proxies, or what the
+[`real-ip`](/plugins/real-ip/) plugin set. IPv4 and IPv6 entries are accepted, with or
+without a prefix length; an IPv4-mapped client (`::ffff:10.0.0.1`) matches IPv4
+entries. The entries are merged into sorted ranges once, so a lookup is a binary search
+whatever the list's size. A refused request gets `response_code` (403 by default):
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"message":"Your IP address is not allowed"}
+```
+
+`ip-restriction` also works on [stream routes](/fuseone-gw/stream-proxy/) (TCP and UDP):
+there a refused connection is not proxied.
+
+**ua-restriction** reads every `User-Agent` header of the request, trimmed. Each regex
+matches anywhere in the value (anchor it with `^` and `$` if needed). With `allowlist`,
+the request passes when any of its user agents matches a regex; with `denylist`, it is
+refused when any of them matches. A request without `User-Agent` is refused, unless
+`bypass_missing` is true. Refusals answer `403` with `{"message": message}`.
+
+**referer-restriction** takes the host of `Referer` (`http://`, `https://` or `//`
+followed by the host; port, path and query ignored). An entry is a host name, compared
+exactly and case-sensitively, or `*.example.com`, which matches any host ending in
+`.example.com` (not `example.com` itself). A request with no `Referer`, or one whose host
+cannot be read, is refused unless `bypass_missing` is true. Refusals answer `403` with
+`{"message": message}`.
+
+A configuration with both lists, neither, an empty list, an entry that is not an address
+or network, or a regex that does not compile is refused: the route answers 503.
+
+## Configuration
+
+### ip-restriction
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `whitelist` | | Addresses and CIDR networks allowed; every other client is refused |
+| `blacklist` | | Addresses and CIDR networks refused |
+| `message` | `Your IP address is not allowed` | Message of the refusal, 1 to 1024 characters |
+| `response_code` | `403` | Status of the refusal: `403` or `404` |
+
+Exactly one of `whitelist` and `blacklist`, not empty.
+
+### ua-restriction
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowlist` | | Regexes; only user agents matching one pass |
+| `denylist` | | Regexes; user agents matching one are refused |
+| `bypass_missing` | `false` | Let requests without `User-Agent` through |
+| `message` | `Not allowed` | Message of the refusal |
+
+Exactly one of `allowlist` and `denylist`, not empty.
+
+### referer-restriction
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `whitelist` | | Hosts (`example.com`) or wildcard hosts (`*.example.com`) allowed |
+| `blacklist` | | Hosts or wildcard hosts refused |
+| `bypass_missing` | `false` | Let requests without a readable `Referer` through |
+| `message` | `Your referer host is not allowed` | Message of the refusal |
+
+Exactly one of `whitelist` and `blacklist`, not empty.
+
+## Examples
+
+An admin API reachable only from the office and the VPN, answering 404 to everyone
+else so the route does not show it exists:
+
+```json
+{
+  "plugins": {
+    "ip-restriction": {
+      "whitelist": ["203.0.113.0/24", "10.8.0.0/16", "2001:db8:100::/48"],
+      "response_code": 404,
+      "message": "Not found"
+    }
+  }
+}
+```
+
+Bots and command-line tools kept off a public catalog, browsers and clients without a
+`User-Agent` let through:
+
+```json
+{
+  "plugins": {
+    "ua-restriction": {
+      "denylist": ["(?i)python-requests", "(?i)scrapy", "^curl/", "(?i)bot\\b"],
+      "bypass_missing": true,
+      "message": "Automated clients are not allowed here"
+    }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/catalog -A 'Scrapy/2.11'
+# HTTP/1.1 403 Forbidden
+# {"message":"Automated clients are not allowed here"}
+```
+
+Images served only when embedded by your own sites, with direct visits allowed:
+
+```json
+{
+  "plugins": {
+    "referer-restriction": {
+      "whitelist": ["example.com", "*.example.com"],
+      "bypass_missing": true
+    }
+  }
+}
+```
+
+## Shared lists
+
+All three accept [named lists](/plugins/security/#waf-and-named-lists): an array item
+that is exactly `"$list://<id>"` is replaced by the list's entries before the plugin is
+built. Edit the list once and every route naming it follows.
+
+```json
+{
+  "plugins": {
+    "ip-restriction": { "whitelist": ["$list://offices", "192.0.2.7"] }
+  }
+}
+```
+
+Use an `ip` list with `ip-restriction` and `string` lists with the other two. In
+`ua-restriction`, the entries of a string list are regexes: escape `.`, `(`, `+` and
+the like. A route naming a list that is missing, or that holds an entry its kind refuses,
+answers 503 instead of running with a shorter list.
+
+## Good practices
+
+- Behind a load balancer, ingress or CDN, start the gateway with `--trusted-addresses`
+  and `--real-ip-header`. Otherwise every request comes from the proxy's address, and an
+  allow list either refuses everyone or lets everyone in.
+- Prefer allow lists for internal APIs. A deny list of addresses is easy to evade.
+- To enforce a restriction on many APIs, put it in a `pre` platform flow rather than on
+  each route: an API cannot override or turn it off (see
+  [the security overview](/plugins/security/#layering-for-an-internet-facing-api)).
+- These plugins run after authentication. On a route with `key-auth`, a client from a
+  refused address without a key gets `401`, not `403`. If that matters, enforce the
+  address earlier (a WAF rule or the network).
+- Keep `ua-restriction` regexes simple and anchored where you can: they run on every
+  request. Rust's regex engine is linear time, so a bad pattern cannot hang the gateway.
+
+## Observability
+
+These plugins have no metrics of their own. Refusals show in
+`fuseone_gw_http_status_total{code="403"}` (or `404`) for the route, and in the access
+log.
+
+## Limits and differences
+
+- Regexes use Rust's `regex` engine: no lookaround or backreferences.
+- `ip-restriction` refuses the configuration when an entry is not a valid address or
+  network.

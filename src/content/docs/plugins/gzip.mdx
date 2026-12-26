@@ -1,0 +1,116 @@
+---
+title: gzip
+description: Compress answers with gzip for the content types you list, streamed, as nginx's gzip filter does.
+---
+
+`gzip` compresses answers for clients that accept gzip, for the content types you list.
+The compression is streamed: the gateway does not wait for the whole body. It applies to
+upstream answers and to answers sent by plugins. It keeps the configuration format of the
+APISIX plugin of the same name, and compresses the same answers nginx would.
+
+## When to use it
+
+- **JSON APIs with large answers.** Lists and reports of tens or hundreds of KB shrink by
+  a large factor, which matters for mobile clients and cross-region traffic.
+- **Upstreams that cannot compress.** Legacy services, functions or small frameworks
+  without compression middleware.
+- **HTML, CSS, JavaScript and SVG** served through the gateway.
+- **Answers rewritten by the gateway.** Bodies produced by
+  [response-rewrite](/plugins/response-rewrite/), [script](/plugins/script/) or
+  [data-masking](/plugins/data-masking/) are compressed after they are rewritten.
+
+Do not use it for content that is already compressed (images, video, archives, `.woff2`):
+it costs CPU for nothing. Leave `types` to the text formats.
+
+## How it works
+
+The plugin has no request phase. In the answer's header phase (priority **995**, before
+[response-rewrite](/plugins/response-rewrite/) at 899), it checks the answer and, when it
+qualifies, asks for compression:
+
+1. The answer has a `Content-Type` (none: no compression) whose media type, without
+   parameters, is in `types` (or `types` is `"*"`).
+2. Its `Content-Length`, when present, is at least `min_length`. An answer without a
+   length (chunked) is not checked.
+3. The request is HTTP/1.1 or later.
+4. With `vary: true`, `Vary: Accept-Encoding` is appended.
+
+Once every plugin has run, the gateway compresses only if, as nginx does:
+
+- the status is `200`, `403` or `404`;
+- the answer has no `Content-Encoding` yet (an upstream's gzip or br answer is passed as
+  it is);
+- the client's `Accept-Encoding` lists `gzip` (case-insensitive; `gzip;q=0` and `x-gzip`
+  do not count);
+- the request has no `Via` header (nginx's `gzip_proxied off`: answers to requests
+  through another proxy are not compressed).
+
+A compressed answer gets `Content-Encoding: gzip` and is sent chunked: `Content-Length`
+and `Accept-Ranges` are removed, a strong `ETag` becomes weak (`W/"..."`) and an `ETag`
+that is neither is removed. Compression comes after the body filters of the other
+plugins, so they work on the plain body.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `types` | `["text/html"]` | `"*"` for every type, or a non-empty list of media types (`application/json`) |
+| `min_length` | `20` | Smallest `Content-Length` compressed, in bytes; at least `1` |
+| `comp_level` | `1` | Compression level, `1` (fastest) to `9` (smallest) |
+| `http_version` | `1.1` | `1.1` or `1.0`: lowest HTTP version of the requests compressed |
+| `vary` | `false` | Append `Vary: Accept-Encoding` to the answers that qualify |
+| `buffers` | | `{"number": n, "size": n}` (each at least `1`): checked, not used |
+
+## Examples
+
+Compress JSON and text answers larger than 1 KB, with a header for caches:
+
+```json
+{
+  "gzip": {
+    "types": ["application/json", "text/plain", "text/csv"],
+    "min_length": 1024,
+    "comp_level": 5,
+    "vary": true
+  }
+}
+```
+
+```console
+$ curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' http://gw.example.com/reports/2026 | grep -iE 'content-encoding|vary'
+content-encoding: gzip
+vary: Accept-Encoding
+```
+
+A front end served through the gateway:
+
+```json
+{
+  "gzip": {
+    "types": ["text/html", "text/css", "application/javascript", "image/svg+xml"],
+    "comp_level": 6,
+    "vary": true
+  }
+}
+```
+
+## Good practices
+
+- **Set `vary: true`** whenever a cache (a CDN, a browser, [proxy-cache](/fuseone-gw/response-cache/))
+  may keep the answer, so a compressed copy is not served to a client that cannot read it.
+- **Levels 1 to 6 are the useful range.** Higher levels cost much more CPU for a few
+  percent of size. On busy routes, `1` to `4`.
+- **List types rather than `"*"`.** `"*"` also compresses images and archives, which
+  gains nothing.
+- **Leave `min_length` above a few hundred bytes.** Gzip adds about 20 bytes of framing:
+  tiny answers can grow.
+- **Ranges are lost.** A compressed answer has no `Accept-Ranges`; do not enable gzip on
+  routes where clients resume downloads.
+- **Requests that arrive through another proxy (`Via`) are not compressed.** If a CDN in
+  front of the gateway adds `Via`, compress at the CDN instead.
+
+## Limits and differences
+
+- `buffers` is checked but unused: the encoder grows as needed.
+- Compressed bytes differ from zlib's output; the content is the same once decoded.
+- Answers to HTTP/1.0 requests are not compressed, even with `http_version: 1.0`.

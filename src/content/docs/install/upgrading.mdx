@@ -1,25 +1,96 @@
 ---
 title: Upgrading
-description: What changes when you upgrade the gateway from APISIX 3.15 to 3.21.
+description: How to upgrade FuseOne API Gateway, and how to move an installation that still runs APISIX environments.
 ---
 
-## APISIX 3.15 to 3.21
+import { Steps } from "@astrojs/starlight/components";
 
-The gateway image is built on Apache APISIX 3.21.0. Before you upgrade an existing
-deployment:
+## Every upgrade
 
-- **Back up etcd.** Newly encrypted plugin fields use the `$ENC$v1$` format, which an
-  older APISIX cannot read after a rollback.
-- **`cas-auth`** requires `cookie.secret` (at least 32 characters). Routes without it stop
-  loading.
-- **`wolf-rbac`**: `header_prefix` moved from the consumer to the route or service.
-- **Stricter defaults** can turn requests that pass today into 401 or 403: `jwt-auth`
-  claim and algorithm checks, `hmac-auth` signs `date`, TLS verification on by default
-  for `openid-connect`, `oas-validator`, `sls-logger` and HTTPS upstreams with
-  `tls.verify`, and `authz-keycloak` requires every requested permission.
-- The gateway rejects HTTP header lines without a colon: 400 from clients, 502 from
-  upstreams.
-- Every Admin API key needs an explicit `role`.
+- **Back up PostgreSQL** and keep the current `GATEWAY_CONFIG_KEY` with the backup:
+  without it, the sealed certificate keys and secret credentials in the backup cannot be
+  opened.
+- **Upgrade the backend first.** The backend (`gateway-api`) applies the database
+  migrations when it starts. The control plane refuses to start against a database that
+  is behind it ("start the gateway-api of the same version first"), so upgrade the backend
+  and the console together, then the control plane.
+- **Data planes ride through it.** Data planes keep serving their last revision while the
+  control plane restarts, and reconnect by themselves.
+- Pass the same `backend.secrets.gatewayConfigKey` to every `helm upgrade`.
 
-See [pull request #1](https://github.com/fuseone-io/fuseone-api-gateway/pull/1) and the
-[APISIX changelog](https://github.com/apache/apisix/blob/master/CHANGELOG.md).
+## From a release with APISIX environments
+
+Earlier releases could run an environment on Apache APISIX, with its configuration in
+etcd. This release has no APISIX engine, and its migrations refuse to run while an
+environment is still on `apisix`: they name each one. Move them first, with a build that
+still supports both engines, such as
+[8d3f1ac](https://github.com/fuseone-io/fuseone-api-gateway/commit/8d3f1ac).
+
+Complete the switch before you upgrade the Helm chart. The database check cannot stop
+Helm from removing the APISIX and etcd workloads.
+
+<Steps>
+
+1. Pause configuration changes. Back up PostgreSQL, etcd and the deployment
+   configuration, including `GATEWAY_CONFIG_KEY`.
+
+2. For each environment still on `apisix`, check that the console's copy matches the
+   live APISIX Admin API. If it does not, run that dual-engine build's
+   `control-plane import --env <slug>`, with the same configuration key, while the Admin
+   API is still reachable. The Admin API cannot return private keys, so check the
+   certificates separately.
+
+3. Switch the environment to `fuseone-gw` in **Settings > Environments**. Verify the
+   routes, and the revision each data plane serves on the **Data Planes** page. The
+   environment's global rules become [platform flows](/fuseone-gw/#platform-flows) in
+   the same revision: check them, and test traffic again.
+
+4. Upgrade across migration 000054, below.
+
+</Steps>
+
+A fresh install starts on `fuseone-gw`, with nothing to move.
+[Migrating from APISIX](/fuseone-gw/differences/) lists what changes for your routes and
+plugins.
+
+## Upgrading across migration 000054
+
+Migration 000054 drops the last APISIX columns and renames API fields. It needs a one-time
+maintenance window for the management API: the first new `gateway-api` process migrates
+PostgreSQL when it starts, and older replicas may keep answering HTTP 200 on
+`/health/ready` while their queries fail. An old replica can even write an empty backup.
+
+<Steps>
+
+1. Finish the engine switch above if necessary. Pause configuration changes and backup
+   jobs. Back up PostgreSQL and keep the current `GATEWAY_CONFIG_KEY`.
+
+2. Stop **all** older `gateway-api` replicas that share the database before you start a
+   new one. With Helm, scale the backend Deployment to zero, wait for the old pods to
+   terminate, and keep any autoscaler from starting them again. Skip the usual rolling
+   update for this one upgrade.
+
+3. Upgrade the backend and the console together, with matching image versions. Restore
+   the backend's replica count. Check that `GET /api/environments` returns the expected
+   slugs and that deployed routes still have their IDs. Check the environment list in a
+   new backup before you resume scheduled jobs.
+
+4. To roll back, stop the new backend replicas and restore the pre-upgrade database
+   before you start the old version. A Helm rollback alone leaves the new schema in place.
+   The migration's down SQL reverses the ID and plugin renames, but cannot bring back the
+   deleted connection values or the old `apisix` setting.
+
+</Steps>
+
+### API changes in this release
+
+| Before | Now |
+| --- | --- |
+| `apisix_service_id`, `apisix_route_ids`, `apisix_plugins` | `service_id`, `route_ids`, `plugins` |
+| `apisix` in readiness responses (`/health/ready`) | `gateway` |
+| `admin_url`, `api_key`, `control_url` in environment payloads | removed |
+| Writes to `/api/settings/apisix` | HTTP 410 |
+
+For this release only, Event API creation and updates still accept `apisix_plugins` as an
+input alias; sending both spellings answers HTTP 400. The alias goes away in the next
+release, so update your clients now.

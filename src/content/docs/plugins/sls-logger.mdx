@@ -1,0 +1,120 @@
+---
+title: sls-logger
+description: Send a log entry per request to Alibaba Cloud Log Service (SLS) as RFC 5424 syslog over TLS.
+---
+
+`sls-logger` sends a record of each request to Alibaba Cloud Log Service (SLS), in batches, as
+RFC 5424 syslog messages over TLS. The project, logstore and access key travel in each
+message's structured data, as SLS's syslog intake expects. It keeps the configuration format
+of the APISIX plugin of the same name.
+
+## When to use it
+
+- Your gateway runs on Alibaba Cloud and your logs live in SLS.
+- Query and alert on API traffic with SLS's query language and dashboards.
+- Keep logs in the region of the workload without running a collector.
+
+Pick [`syslog`](/fuseone-gw/syslog/) for other syslog servers, and
+[`http-logger`](/plugins/http-logger/) towards a collector.
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry) and
+turns it into one syslog line:
+
+```text
+<46>1 2026-12-26T14:02:11.482Z api.example.com apisix 1 - [logservice project="my-project" logstore="gateway" access-key-id="LTAI..." access-key-secret="..."] {"request":{...},...}
+```
+
+- Priority `46`: facility syslog, severity info.
+- The time in UTC with milliseconds; the request's host; APP-NAME `apisix` (kept so that
+  existing SLS queries match); the gateway's process id.
+- The structured data `[logservice ...]` with `project`, `logstore`, `access-key-id` and
+  `access-key-secret`.
+- The entry as JSON, then a newline.
+
+Each batch opens a TCP connection to `host:port`, performs a TLS handshake (certificate and
+host name verified unless `ssl_verify` is `false`), writes the batch's lines and closes. A
+connection, handshake or write failure, or `timeout`, fails the batch, which is retried
+`max_retry_count` times.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `host` | required | SLS syslog endpoint of your region, for example `cn-hangzhou-intranet.log.aliyuncs.com` |
+| `port` | required | Its port (`10009` for SLS's syslog intake) |
+| `project` | required | SLS project |
+| `logstore` | required | SLS logstore |
+| `access_key_id` | required | Access key id |
+| `access_key_secret` | required | Access key secret |
+| `timeout` | `5000` | Milliseconds to connect and write (at least 1) |
+| `ssl_verify` | `true` | Verify the endpoint's certificate and host name |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`: `sls-logger`).
+
+## Examples
+
+The full entry, to the intranet endpoint of the region, with the secret from Vault:
+
+```json
+{
+  "plugins": {
+    "sls-logger": {
+      "host": "cn-hangzhou-intranet.log.aliyuncs.com",
+      "port": 10009,
+      "project": "api-platform",
+      "logstore": "gateway-access",
+      "access_key_id": "$secret://vault/1/aliyun/sls-key-id",
+      "access_key_secret": "$secret://vault/1/aliyun/sls-key-secret",
+      "batch_max_size": 500,
+      "max_retry_count": 2
+    }
+  }
+}
+```
+
+A compact entry with the tenant, for a dashboard per customer:
+
+```json
+{
+  "plugins": {
+    "sls-logger": {
+      "host": "ap-southeast-1.log.aliyuncs.com",
+      "port": 10009,
+      "project": "api-platform",
+      "logstore": "usage",
+      "access_key_id": "$env://SLS_KEY_ID",
+      "access_key_secret": "$env://SLS_KEY_SECRET",
+      "log_format": {
+        "tenant": "$http_x_tenant_id",
+        "consumer": "$consumer_name",
+        "uri": "$uri",
+        "status": "$status",
+        "duration": "$request_time"
+      }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Create a RAM user that can only write to this logstore and use its
+  access key here, from a secret reference.
+- Use the region's intranet endpoint when the gateway runs inside Alibaba Cloud.
+- Keep `ssl_verify` on: the access key secret is in every message.
+
+## Observability
+
+Failures are written to the gateway's error log:
+`Batch Processor[sls-logger] failed to process entries: failed to perform TLS handshake to TCP server: host[...] port[10009] err: ...`.
+
+## Limits and differences
+
+- One TLS connection per batch (no kept connection).
+- The APP-NAME stays `apisix`, so existing SLS queries keep matching.

@@ -1,0 +1,120 @@
+---
+title: skywalking-logger
+description: Send a log entry per request to an Apache SkyWalking OAP, linked to the trace of the sw8 header.
+---
+
+`skywalking-logger` sends a record of each request, in batches, to the log endpoint of an
+Apache SkyWalking OAP server (`POST /v3/logs`). When the request carries SkyWalking's `sw8`
+trace header, each log is linked to that trace. It keeps the configuration format of the
+APISIX plugin of the same name.
+
+## When to use it
+
+- Your services are traced with SkyWalking agents, and you want the gateway's access logs in
+  the same UI, next to the traces.
+- Find the gateway's view of a request from a trace in SkyWalking, by `traceId`.
+- One place for logs and traces without an Elastic or Loki stack.
+
+For OpenTelemetry traces, use [opentelemetry](/plugins/opentelemetry/). For plain log
+shipping, use [`http-logger`](/plugins/http-logger/).
+
+## How it works
+
+After the response, the plugin builds the [log entry](/plugins/logging/#the-log-entry) and
+wraps it as a SkyWalking log record:
+
+```json
+{
+  "body": { "json": { "json": "{\"request\":{...},\"response\":{...},...}" } },
+  "service": "api-gateway",
+  "serviceInstance": "gw-7f9c",
+  "endpoint": "/orders/42",
+  "traceContext": { "traceId": "a1b2...", "traceSegmentId": "c3d4...", "spanId": 1 }
+}
+```
+
+- `body.json.json` is the entry as a JSON string.
+- `endpoint` is the request's path (`$uri`).
+- `traceContext` comes from the request's `sw8` header
+  (`1-TRACEID-SEGMENTID-SPANID-PARENT_SERVICE-PARENT_INSTANCE-PARENT_ENDPOINT-IPPORT`): the
+  trace and segment ids are decoded from base64. A malformed header leaves it out and logs a
+  warning.
+
+Each batch is one `POST` of a JSON array of records to `/v3/logs` on the host and port of
+`endpoint_addr` (any path in `endpoint_addr` is replaced). An `https` address uses TLS, and an
+address without a port uses the scheme's default. A status of `400` or more, a connection
+error or a timeout fails the batch, which is retried `max_retry_count` times.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `endpoint_addr` | required | OAP URL, `http://` or `https://`, for example `http://skywalking-oap:12800` |
+| `service_name` | `APISIX` | SkyWalking service name of the records. Set it to your gateway's name |
+| `service_instance_name` | `APISIX Instance Name` | Instance name. `$hostname` uses the data plane's host name |
+| `timeout` | `3` | Seconds for each request (at least 1) |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`:
+`skywalking logger`).
+
+## Examples
+
+Each data plane as its own instance of the `api-gateway` service:
+
+```json
+{
+  "plugins": {
+    "skywalking-logger": {
+      "endpoint_addr": "http://skywalking-oap.observability:12800",
+      "service_name": "api-gateway",
+      "service_instance_name": "$hostname",
+      "batch_max_size": 200,
+      "max_retry_count": 2
+    }
+  }
+}
+```
+
+A short entry, sent over TLS, for a busy route:
+
+```json
+{
+  "plugins": {
+    "skywalking-logger": {
+      "endpoint_addr": "https://oap.example.com",
+      "service_name": "api-gateway",
+      "service_instance_name": "$hostname",
+      "log_format": {
+        "method": "$request_method",
+        "uri": "$uri",
+        "status": "$status",
+        "duration": "$request_time",
+        "consumer": "$consumer_name"
+      }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Always set `service_name` and `service_instance_name: "$hostname"`: the defaults put every
+  gateway under one generic service and instance.
+- The trace link works only when clients or an upstream SkyWalking agent send `sw8`. The
+  gateway does not start SkyWalking traces itself.
+- Keep the OAP's HTTP port (12800) on a private network.
+
+## Observability
+
+Failures are written to the gateway's error log:
+`Batch Processor[skywalking logger] failed to process entries: error while sending data to [oap] port[12800] ...`.
+
+## Limits and differences
+
+- An `https` `endpoint_addr` uses TLS, and an address without a port uses `80` or `443`.
+  (APISIX speaks plain HTTP even to `https` and needs an explicit port.)
+- The TLS certificate of an `https` OAP is verified; there is no option to turn it off.

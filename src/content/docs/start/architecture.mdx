@@ -3,42 +3,79 @@ title: Architecture
 description: The data plane, the control plane and how configuration flows between them.
 ---
 
-import { Image } from "astro:assets";
-import architecture from "../../../assets/architecture.svg";
-
-<Image src={architecture} alt="FuseOne API Gateway architecture: clients, data plane, upstreams and control plane" />
-
 FuseOne separates the path that serves requests from the path that changes configuration.
+
+```
+Admin Console ─┐
+               ├─► Backend :8080 ──► PostgreSQL ──NOTIFY──► control plane :9443
+Dev Portal ────┘        ▲                                         ║
+                        │ traces, debug logs                      ║ gRPC, mTLS
+                        │                                         ▼
+clients ───────────────────────────► fuseone-gw × N ──────────► upstreams
+                                       │  :9080 HTTP, :9443 HTTPS, stream ports
+                                       ├─► :9091 metrics ──► Prometheus, Backend
+                                       └─► access logs ──► log store :9095 ──► bucket
+```
 
 ## Data plane
 
-Client requests go to the **API Gateway** and from there to your upstream services. The
-gateway runs the plugins of each route: authentication, rate limits, transformations, the
-FuseOne plugins and tracing. Event APIs are gateway routes too: the gateway forwards them
-to the **Event Gateway**, which talks to Kafka or NATS.
+Client requests go to the **API Gateway**, [fuseone-gw](/fuseone-gw/), and from there to
+your upstream services. The gateway runs the plugins of each route: authentication, rate
+limits, transformations, the FuseOne plugins and tracing. It also proxies gRPC, WebSocket
+and, on stream routes, raw TCP and UDP. Event APIs are gateway routes too: the gateway
+forwards them to the **Event Gateway**, which talks to Kafka or NATS.
 
-The gateway reads its configuration from **etcd**. Only gateway nodes connect to etcd.
+A data plane holds no database credentials and opens no port to the control plane. It
+dials the control plane, receives its environment's configuration as a stream of
+revisions, and reports back on the same connection what it serves and the health of the
+upstream nodes it checks.
+
+Each data plane serves Prometheus metrics on `:9091/metrics` (`fuseone_gw_*` families). It
+can send its access logs to the [log store](/fuseone-gw/log-store/), which keeps them in a
+bucket; the data plane itself keeps nothing on disk.
 
 ## Control plane
 
-The **Backend** is the only component that changes the gateway's configuration. It does so
-through the gateway's Admin API, never by writing to etcd. It keeps its own data (users,
-roles, audit log, settings) in **PostgreSQL**, and it receives traces and debug logs from
-the gateway.
+The **Backend** (`gateway-api`) is the only component that changes the gateway's
+configuration. It writes each environment's routes, services, upstreams, consumers,
+certificates and plugins to **PostgreSQL**, next to its own data (users, roles, audit log,
+settings). It receives traces and debug logs from the gateway.
+
+The **control plane** (`control-plane serve`, a command of the backend) reads that
+configuration and streams it to the data planes over gRPC with mutual TLS:
+
+- **Identity.** Each data plane has a client certificate issued by the control plane's
+  CA (`control-plane dp issue --env prod --name edge-1`). The certificate decides which
+  environment's configuration it receives. `control-plane dp revoke` ends its stream at
+  once. The console's **Data Planes** page lists them, with their revision, version and
+  certificate expiry.
+- **Changes.** Every change gives the environment a new revision, which reaches the data
+  planes in milliseconds (PostgreSQL `NOTIFY`), with a periodic resync behind it. A data
+  plane reports the revision it applied, and which resources of it could not be built
+  (they answer 503; the rest is served).
+- **Outages.** Data planes keep serving their last revision while the control plane is
+  away, and reconnect by themselves. With `--control-plane-cache`, a data plane restarted
+  during an outage serves the cached revision.
+- **Secrets.** Certificate private keys and secret manager credentials are sealed in
+  PostgreSQL with `GATEWAY_CONFIG_KEY` (AES-256-GCM). The control plane, given the same
+  key, opens them just before streaming them over mTLS.
+- **TLS.** The control plane connection is TLS 1.3 only, with the post-quantum
+  X25519MLKEM768 key exchange preferred.
 
 The **Admin Console** and the **Developer Portal** are browser applications that call the
 Backend. RBAC gives each user the permissions of their role; portal users get the
 `developer` role, which cannot reach admin endpoints.
 
-## Where this is going
+## Environments
 
-[fuseone-gw](/fuseone-gw/) will change the control plane: configuration will live in
-PostgreSQL and the backend will push it to the data planes, with no etcd and no database
-credentials on gateway nodes. Today fuseone-gw still reads its configuration from APISIX's
-Admin API.
+An environment (dev, staging, prod...) is one configuration with its own revisions and
+its own data planes. The console edits one environment at a time and promotes API
+definitions from one to the next, with a snapshot, a diff and an approval. A data plane
+serves exactly one environment, the one named by its certificate; run as many data planes
+per environment as you need.
 
 ## Network zones
 
 The [secure deployment model](/security/deployment-model/) puts these components in three
-zones: public (gateway, portal), restricted (console) and private (Admin API, etcd,
-databases).
+zones: public (gateway, portal), restricted (console) and private (control plane, metrics,
+log store, databases).

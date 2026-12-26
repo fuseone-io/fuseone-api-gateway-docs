@@ -1,0 +1,130 @@
+---
+title: proxy-rewrite
+description: Change the path, host, method and headers of the request the gateway sends upstream.
+---
+
+`proxy-rewrite` changes the request the gateway sends to the upstream: its path (fixed or
+by regular expression), its `Host` header, its method, and its headers. The client's
+request is not changed for the plugins that read it, only the copy that goes upstream. It
+keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- **Strip or add a path prefix.** The public API is `/orders/*`, the service answers at
+  `/*`: a `regex_uri` maps one onto the other.
+- **Version mapping.** Clients call `/api/v1/users/7`, the service expects `/v1/users/7`.
+- **Virtual hosts upstream.** The upstream serves several sites by `Host`, and this route
+  must reach `internal.svc`.
+- **Fixed headers for the service.** Add `X-Env: prod`, an internal API version, or drop
+  a header the upstream should never see (`X-Debug`).
+- **Method mapping.** A legacy service takes `POST` where your public API exposes `PUT`.
+
+Pick another plugin when:
+
+- the client should be sent elsewhere (a `301`/`302`): [redirect](/plugins/redirect/);
+- the header values depend on the request (a consumer name, a claim, an answer from
+  another service): [http-callout](/plugins/http-callout/) for values from a service, or
+  [script](/plugins/script/) for computed ones;
+- you change the answer, not the request: [response-rewrite](/plugins/response-rewrite/).
+
+## How it works
+
+`proxy-rewrite` runs in the **rewrite** phase with priority **1008**, so before every
+access-phase plugin (`http-callout`, `script`, the rate limits). It only records what to
+change; the changes are applied when the request is sent upstream:
+
+1. **Path.** `uri` replaces the path. Otherwise `regex_uri` runs `[pattern, replacement]`
+   on the decoded path, replacing the first match, with `$1`, `$2`... for the capture
+   groups (nginx semantics: `$1x` is group 1 followed by `x`). A path the pattern does not
+   match is left alone. The result is percent-encoded again, so a decoded `?`, `#`, space
+   or non-ASCII character in the client's path does not become a separator.
+2. **Query.** The client's query string is kept and appended. A `?` written in `uri` or in
+   the replacement starts a query of its own, which goes first:
+   `/new?id=$1` on `/old/7?a=1` sends `/new?id=7&a=1`.
+3. **Host.** `host` sets the `Host` header and wins over the upstream's `pass_host`.
+4. **Method.** `method` is upper-cased and replaces the client's.
+5. **Headers.** `remove` is applied first, then `set` (replaces every value), then `add`
+   (appends a value).
+
+The plugin never answers the client itself and has no error status of its own. An invalid
+`regex_uri` pattern is a configuration error: the route answers `503`.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `uri` | | New path, optionally with a query (`/v2/items?src=gw`). Wins over `regex_uri` |
+| `regex_uri` | | `[pattern, replacement]`: exactly two strings. Rust regex syntax |
+| `host` | | Value of the `Host` header sent upstream |
+| `method` | | Method sent upstream (upper-cased) |
+| `headers.set` | | `{"Name": "value"}`: headers set, replacing the client's values. Values are strings or numbers |
+| `headers.add` | | `{"Name": "value"}`: headers appended to the client's values |
+| `headers.remove` | | `["Name"]`: headers removed |
+| `headers` (flat) | | `{"Name": "value"}` without `set`/`add`/`remove`: the legacy form, every pair is a `set` |
+
+## Examples
+
+Strip the `/orders` prefix the API exposes, keeping the rest of the path and the query:
+
+```json
+{
+  "proxy-rewrite": {
+    "regex_uri": ["^/orders(?:/(.*))?$", "/$1"]
+  }
+}
+```
+
+```console
+$ curl -s 'http://gw.example.com/orders/42?expand=items'
+# the upstream receives GET /42?expand=items
+```
+
+Map a public v1 path onto an internal host and version, with fixed headers:
+
+```json
+{
+  "proxy-rewrite": {
+    "regex_uri": ["^/api/v1/(.*)", "/internal/v3/$1"],
+    "host": "catalog.internal.svc",
+    "headers": {
+      "set": { "X-Api-Version": "3", "X-Env": "prod" },
+      "remove": ["X-Debug", "Cookie"]
+    }
+  }
+}
+```
+
+Send everything to one fixed endpoint with a query of its own:
+
+```json
+{
+  "proxy-rewrite": {
+    "uri": "/rpc?source=gateway",
+    "method": "POST"
+  }
+}
+```
+
+A request to `/anything?id=9` reaches the upstream as `POST /rpc?source=gateway&id=9`.
+
+## Good practices
+
+- **Anchor your patterns** (`^/api/v1/`): an unanchored pattern can match in the middle of
+  a path you did not expect.
+- **Remove what the upstream must not trust.** Headers a client could forge (`X-User-Id`,
+  `X-Internal`) belong in `headers.remove`. The gateway already drops client-sent consumer
+  headers (`X-Consumer-Username`, `X-Credential-Identifier`, `X-Consumer-Custom-Id`) and
+  sets them itself.
+- **One rewrite per route.** When a [script](/plugins/script/) also calls `setPath`, the
+  script runs later (access phase) and its path wins.
+- **Keep `Host` for upstream TLS in mind.** If the upstream uses TLS and checks SNI or
+  virtual hosts, set `host` to the name its certificate carries.
+
+## Limits and differences
+
+- Header values and `uri` are sent as written: `$var` references (such as
+  `$consumer_name` or `$http_x_tenant`) are not substituted. For values taken from the
+  request, use [script](/plugins/script/) (`r.setHeader`).
+- `scheme` and `use_real_request_uri_unsafe` of the APISIX plugin are not read.
+- Regular expressions use Rust's `regex` engine: linear time, no lookaround and no
+  backreferences. A pattern it cannot compile makes the route answer `503`.

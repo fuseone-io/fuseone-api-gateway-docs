@@ -13,9 +13,9 @@ back in **trailers**, headers sent after the body (`grpc-status`, `grpc-message`
 A call can also be a **stream**: the server sends many messages, the client sends many, or
 both at once over the same request.
 
-fuseone-gw proxies gRPC the way APISIX does: you point a route at an upstream with
-`scheme: grpc`, and clients call the gateway instead of the service. The conformance
-bench calls a real gRPC server through both gateways with
+fuseone-gw proxies gRPC: you point a route at an upstream with `scheme: grpc`, and
+clients call the gateway instead of the service. Routes keep APISIX's format, and the
+conformance bench calls a real gRPC server through fuseone-gw and APISIX with
 [grpcurl](https://github.com/fullstorydev/grpcurl) and gets the same answers.
 
 ## Why put a gateway in front of gRPC
@@ -50,9 +50,13 @@ The upstream's `scheme` decides how the gateway talks to the service:
 | `grpc` | HTTP/2 without TLS (h2c), the usual case inside a cluster |
 | `grpcs` | HTTP/2 over TLS |
 
+The examples below write through the backend's API, with a `$TOKEN` from
+`/api/auth/login` (see the [quick start](/start/quick-start/#your-first-route)); the
+console's editors take the same JSON.
+
 ```bash
-curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/greeter \
-  -H "X-API-KEY: $ADMIN_KEY" -d '{
+curl -X PUT http://localhost:8080/api/apisix/routes/greeter \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
     "uri": "/hello.HelloService/*",
     "plugins": { "key-auth": {} },
     "upstream": {
@@ -75,7 +79,7 @@ service's path, add a route for reflection too, or give the tool the `.proto` fi
 
 For `grpcs`, the service's certificate is verified unless the upstream sets
 `tls.verify: false` (APISIX does not verify by default; see
-[Differences](/fuseone-gw/differences/)).
+[Migrating from APISIX](/fuseone-gw/differences/#security-defaults)).
 
 ## How clients connect
 
@@ -83,8 +87,8 @@ gRPC clients always speak HTTP/2 to the gateway:
 
 - **With TLS** (`--listen-tls`, port 9443 in the platform): HTTP/2 is negotiated in the TLS
   handshake (ALPN). This is what clients on the internet should use.
-- **Without TLS** (`--listen`, port 9080/9081): the gateway accepts HTTP/2 with prior
-  knowledge (h2c) on the same port as HTTP/1.1, as APISIX's `http2 on`. It tells them
+- **Without TLS** (`--listen`, port 9080; 9081 in the Compose setup): the gateway
+  accepts HTTP/2 with prior knowledge (h2c) on the same port as HTTP/1.1. It tells them
   apart by the first bytes of the connection. `--http2 false` turns h2c off.
 
 ```bash

@@ -1,0 +1,245 @@
+---
+title: Logging plugins
+description: The loggers that send a record of each request to HTTP, TCP, UDP, Elasticsearch, ClickHouse, SkyWalking, Kafka, RocketMQ, Alibaba Cloud SLS or a file; the entry they write, the batching they share, and how to keep secrets and bodies out of the logs.
+---
+
+The logging plugins send a record of each request to a place outside the gateway. They all
+build the same entry and, except `file-logger`, send it in batches. This page covers what
+they share. Each plugin's own page covers its destination.
+
+## Which logger
+
+| Plugin | Destination | Transport | Batching | Best for |
+| --- | --- | --- | --- | --- |
+| [`http-logger`](/plugins/http-logger/) | Any HTTP(S) endpoint | HTTP POST, JSON array or one object per line | Yes | Fluent Bit, Vector, Logstash, a SaaS log intake, your own collector |
+| [`tcp-logger`](/plugins/tcp-udp-logger/) | A TCP listener | One TCP (optionally TLS) connection per batch | Yes | A collector with a raw TCP JSON input |
+| [`udp-logger`](/plugins/tcp-udp-logger/) | A UDP listener | One datagram per batch | Yes | Fire-and-forget logging where losing some entries is fine |
+| [`syslog`](/fuseone-gw/syslog/) | A syslog server | RFC 5424 over TCP or UDP (TLS on TCP) | Yes, plus a byte buffer | rsyslog, syslog-ng, SIEMs; also stream routes |
+| [`elasticsearch-logger`](/plugins/elasticsearch-logger/) | Elasticsearch or OpenSearch | HTTP bulk API | Yes | Search and dashboards in Kibana or OpenSearch Dashboards |
+| [`clickhouse-logger`](/plugins/clickhouse-logger/) | A ClickHouse table | HTTP interface, `INSERT ... FORMAT JSONEachRow` | Yes | Analytics over large volumes with SQL |
+| [`skywalking-logger`](/plugins/skywalking-logger/) | Apache SkyWalking OAP | HTTP `POST /v3/logs` | Yes | Logs tied to SkyWalking traces (`sw8`) |
+| [`kafka-logger`](/plugins/kafka-logger/) | A Kafka topic | Kafka protocol, SASL and TLS | Yes, one message per batch | A log pipeline that already reads from Kafka |
+| [`rocketmq-logger`](/plugins/rocketmq-logger/) | A RocketMQ topic | RocketMQ remoting protocol, ACL and TLS | Yes, one message per batch | A log pipeline on RocketMQ |
+| [`sls-logger`](/plugins/sls-logger/) | Alibaba Cloud Log Service | RFC 5424 syslog over TLS | Yes | Alibaba Cloud deployments |
+| [`file-logger`](/plugins/file-logger/) | A file on the data plane | One JSON line per request | No (a writer thread per file) | A node agent that tails files; debugging |
+
+The [log store](/fuseone-gw/log-store/) is a different thing: the gateway's own access log
+engine, enabled for the whole data plane and not per route. It keeps every request as Parquet
+in a bucket and the console searches it. Use a logging plugin when the records must reach a
+system you already run, or only for some routes.
+
+For metrics, you need no plugin: see [prometheus](/plugins/prometheus/). For traces, see
+[Tracing plugins](/plugins/tracing/).
+
+## How they work
+
+- **When.** A logger writes its entry in the log phase, after the response has been sent to
+  the client. A logger never delays the response, and a failure to deliver is never seen by
+  the client.
+- **Which requests.** Every request that matched a route that has the logger (or a service,
+  plugin config, consumer, global rule or platform flow that adds it), including requests a
+  plugin refused (a `401` from `key-auth`, a `429` from `limit-count`) and upstream errors
+  (`502`, `504`). Requests that match no route are not logged.
+- **Order.** Loggers do not change the request, so their priority does not matter in
+  practice. The one thing they do before the response is to ask the proxy to keep a copy of
+  the bodies they will log.
+- **Stream routes.** Only `syslog` logs TCP connections and UDP sessions. The other loggers
+  are for HTTP routes.
+
+## The log entry
+
+Without `log_format`, a logger writes the full entry (shown here in a readable order; the
+keys of the JSON a logger sends come out in alphabetical order):
+
+```json
+{
+  "request": {
+    "url": "http://api.example.com:9080/orders?status=open",
+    "uri": "/orders?status=open",
+    "method": "GET",
+    "headers": { "host": "api.example.com", "user-agent": "curl/8.5.0", "accept": "*/*" },
+    "querystring": { "status": "open" },
+    "size": 89
+  },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json", "content-length": "312" },
+    "size": 473
+  },
+  "server": { "hostname": "gw-7f9c", "version": "0.1.0" },
+  "upstream": "10.0.3.12:8080",
+  "service_id": "orders",
+  "route_id": "orders-list",
+  "consumer": { "username": "acme-mobile" },
+  "client_ip": "203.0.113.7",
+  "start_time": 1797796486083,
+  "latency": 18.4,
+  "upstream_latency": 15,
+  "apisix_latency": 3.4
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `request.url` | Scheme, `Host`, the listener's port and the URI as the client sent it |
+| `request.uri` | Path and query string as the client sent them (before any rewrite) |
+| `request.method` | HTTP method |
+| `request.headers` | The request headers **as sent upstream**: the client's, with the plugins' changes, without the proxy's `X-Forwarded-For` and `X-Real-IP`. Names in lowercase; a repeated header is an array |
+| `request.querystring` | The query arguments as an object; a repeated argument is an array, an argument without `=` is `true` |
+| `request.size` | Bytes of the request: line, headers and body |
+| `request.body` | The request body, with `include_req_body` |
+| `response.status` | Status sent to the client |
+| `response.headers` | Response headers as sent to the client |
+| `response.size` | Bytes sent to the client, headers included |
+| `response.body` | The response body, with `include_resp_body` (a gzip body is decoded) |
+| `server.hostname`, `server.version` | The data plane's host name and the fuseone-gw version |
+| `upstream` | `ip:port` of the node that served the request; absent when none did |
+| `route_id`, `service_id` | The route and its service (`""` when the route has none) |
+| `consumer.username` | The authenticated consumer; absent for anonymous requests |
+| `client_ip` | The client's address (after `real-ip` or the listener's real-IP settings) |
+| `start_time` | When the request started, Unix time in milliseconds |
+| `latency` | Milliseconds from the start of the request to the end of the response |
+| `upstream_latency` | Milliseconds the upstream took to answer; absent when no upstream answered |
+| `apisix_latency` | `latency` minus `upstream_latency`: the time spent in the gateway. The name is kept so that existing dashboards keep working |
+
+### Custom entries: `log_format`
+
+`log_format` replaces the full entry with the fields you list. A string value that starts
+with `$` is a variable; any other value is written as is. Objects may nest up to 5 levels
+(deeper objects come out as `{}`). A variable with no value leaves its field out. The entry
+always gets `route_id` and, when the route has a service, `service_id`.
+
+```json
+{
+  "log_format": {
+    "ts": "$time_iso8601",
+    "client": "$remote_addr",
+    "method": "$request_method",
+    "uri": "$uri",
+    "status": "$status",
+    "upstream": { "addr": "$upstream_addr", "status": "$upstream_status", "time": "$upstream_response_time" },
+    "duration": "$request_time",
+    "consumer": "$consumer_name",
+    "tenant": "$http_x_tenant_id",
+    "env": "production"
+  }
+}
+```
+
+`log_format_extra` keeps the full entry and adds fields to it. A field the full entry already
+has is not replaced.
+
+Variables you can use include:
+
+- Request: `uri`, `request_uri`, `args`, `request_method`, `host`, `scheme`,
+  `server_protocol`, `request` (the request line), `http_<header>`, `arg_<name>`,
+  `cookie_<name>`, `uri_param_<name>`, `request_length`, `request_body`.
+- Client and server: `remote_addr`, `realip_remote_addr`, `remote_port`, `server_addr`,
+  `server_port`, `https`, `ssl_*`, `geoip_*`.
+- Routing and identity: `route_id`, `service_id`, `consumer_name`, `consumer_group_id`,
+  `remote_user`, `ctx_<name>` (values plugins stored, such as `http-callout` variables).
+- Response: `status`, `bytes_sent`, `body_bytes_sent`, `sent_http_<header>`,
+  `upstream_status`, `upstream_addr`, `upstream_http_<header>`.
+- Timing: `request_time`, `upstream_connect_time`, `upstream_header_time`,
+  `upstream_response_time` (seconds, millisecond precision), `msec`, `time_iso8601`,
+  `time_local` (UTC).
+- Tracing: `opentelemetry_trace_id`, `opentelemetry_span_id`,
+  `opentelemetry_context_traceparent`, when the `opentelemetry` metadata sets `set_ngx_var`
+  (see [opentelemetry](/plugins/opentelemetry/)).
+- Other: `hostname`, `pid`.
+
+`status`, `request_time`, `bytes_sent`, `request_length` and the upstream times are numbers in
+the entry; the other variables are strings (`upstream_status` and `body_bytes_sent` too).
+
+## Entry fields
+
+Every logger reads these fields:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `log_format` | | Object of fields to log instead of the full entry (see above) |
+| `log_format_extra` | | Object of fields added to the full entry |
+| `include_req_body` | `false` | Log the request body (`request.body`) |
+| `include_req_body_expr` | | Non-empty list of expressions; the request body is logged only when they hold (needs `include_req_body`) |
+| `max_req_body_bytes` | `524288` | Bytes of the request body kept for the log (at least 1) |
+| `include_resp_body` | `false` | Log the response body (`response.body`) |
+| `include_resp_body_expr` | | Non-empty list of expressions, evaluated on the response headers; the response body is logged only when they hold |
+| `max_resp_body_bytes` | `524288` | Bytes of the response body kept for the log (at least 1) |
+| `match` | | List of expressions; when set, only requests for which one of them holds are logged |
+
+Expressions are lists of conditions such as `["status", ">=", 500]`, as in route `vars`. With
+`match`, each item is one expression (a list of conditions that must all hold), and the
+request is logged when any item holds:
+
+```json
+{ "match": [ [ ["status", ">=", 500] ], [ ["upstream_response_time", ">", 1] ] ] }
+```
+
+## Batch fields
+
+All loggers except `file-logger` (and `syslog`, which has its own buffer on top) send their
+entries through the same batch processor:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `batch_max_size` | `1000` | Entries per batch (at least 1). A full batch is sent at once. With `1`, each entry is sent alone, as a single JSON object instead of an array |
+| `inactive_timeout` | `5` | Seconds without a new entry after which the batch is sent (at least 1) |
+| `buffer_duration` | `60` | Seconds the oldest entry of a batch may wait before the batch is sent, however busy the route (at least 1) |
+| `max_retry_count` | `0` | Retries of a failed batch before it is dropped. `0`: one try only |
+| `retry_delay` | `1` | Seconds between retries |
+| `name` | the logger's name | Name shown in the gateway's error log for this batch processor |
+
+How it behaves:
+
+- Each route's logger has its own batch on each data plane.
+- A batch leaves when it is full, when the route has been idle for `inactive_timeout`, or
+  when its oldest entry is `buffer_duration` old, whichever comes first. A quiet route sends
+  about `inactive_timeout` seconds after its last request.
+- A failed batch is retried as a whole, `retry_delay` apart, `max_retry_count` times, then
+  dropped. The gateway's error log says so:
+  `Batch Processor[http logger] exceeded the max_retry_count[1] dropping the entries`.
+- At most **8192 entries per kind of logger** wait to be sent on a data plane (all routes
+  together). Past that, new entries are dropped and the error log reports
+  `max pending entries limit exceeded` (at most once a second).
+- When a configuration change replaces a logger, the entries it held are still sent.
+
+## Keep secrets and bodies out of the logs
+
+The full entry is generous: it has every request header and the whole URL. Before you turn
+a logger on for a route, decide what may leave the gateway.
+
+- **Credentials in headers.** `request.headers` holds `Authorization`, `Cookie`, `apikey`
+  and any other credential header the upstream receives. Set `hide_credentials: true` on
+  [`key-auth`](/plugins/key-auth/), [`basic-auth`](/plugins/basic-auth/) or [`jwt-auth`](/plugins/jwt-auth/): the credential is removed before the request goes
+  upstream, so it is not in `request.headers` either.
+- **Credentials in the URL.** `request.url`, `request.uri` and `request.querystring` are the
+  URL the client sent, before any plugin removed or rewrote an argument. A key sent as
+  `?apikey=...` is logged even with `hide_credentials`. Ask clients to send keys in headers,
+  or use `log_format` without the query string.
+- **Use `log_format` as an allow list.** A custom entry contains only the fields you name.
+  It is the reliable way to keep tokens, cookies and personal data out: new headers added
+  later do not appear by surprise.
+- **Bodies are off by default; keep them off.** Request and response bodies often carry
+  passwords, card numbers and personal data. If you need them for debugging, limit them with
+  `include_req_body_expr` / `include_resp_body_expr` (for example only when a header is
+  present, or only for errors) and cut them with `max_req_body_bytes` /
+  `max_resp_body_bytes`. Logging a body also makes the gateway keep a copy of it in memory
+  for the request.
+- **Mask what the upstream returns.** [`data-masking`](/plugins/data-masking/) masks fields
+  in JSON responses; a logged response body is what the client got.
+- **Keep the logger's own credentials out of the route.** Passwords, SASL credentials and
+  access keys of the destination can be secret references (`$secret://vault/1/logs/password`
+  or `$env://KAFKA_PASSWORD`). The data plane resolves them; the configuration keeps only the
+  reference.
+
+## Good practices
+
+- Pick `batch_max_size` and `inactive_timeout` for the destination: large batches for
+  Elasticsearch, ClickHouse and Kafka; `batch_max_size: 1` when the receiver expects one
+  object per request.
+- Set `max_retry_count` (2 or 3) for destinations that restart or throttle. With the default
+  `0`, a single failed request drops the whole batch.
+- Put the logger in a global rule or a [platform flow](/fuseone-gw/#platform-flows) when every
+  route must be logged, rather than on each route.
+- Watch the gateway's error log for `Batch Processor[...]` lines: they are the only sign that
+  entries are being dropped.

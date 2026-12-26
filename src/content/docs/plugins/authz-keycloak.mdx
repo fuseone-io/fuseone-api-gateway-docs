@@ -1,0 +1,147 @@
+---
+title: authz-keycloak
+description: Ask Keycloak's authorization services whether the request's token holds the route's resource and scope permissions.
+---
+
+`authz-keycloak` sends the request's bearer token to Keycloak with the permissions the
+route needs (resources and scopes), and lets the request through only if Keycloak grants
+all of them. Policies stay in Keycloak, where you manage them per resource, role, group
+or user. It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Fine-grained permissions modeled in Keycloak's Authorization tab: resources, scopes,
+  policies and permissions.
+- One permission per HTTP method on a resource (`http_method_as_scope`): readers may
+  `GET`, editors may `POST`.
+- Resources registered with URIs in Keycloak, matched to the request path at run time
+  (`lazy_load_paths`), so new routes need no gateway change.
+- A token endpoint for legacy clients that can only send a username and password
+  (`password_grant_token_generation_incoming_uri`).
+
+Pick [oidc-jwt](/plugins/oidc-jwt/) when realm or client roles in the token are enough:
+it checks them locally, without calling Keycloak on each request. Pick
+[opa](/plugins/opa/) when the policies should live in code rather than in Keycloak.
+
+## How it works
+
+`authz-keycloak` runs in the access phase, priority 2000, the last of the auth plugins.
+
+1. It reads `Authorization` (a missing `Bearer ` prefix is added). Without it: **401**
+   `{"message":"Missing JWT token in request"}`.
+2. It works out the permissions to ask for:
+   - the `permissions` list, each `resource#scope1,scope2` (or just `resource`); or
+   - with `lazy_load_paths`, the resources Keycloak matches to the request path, looked
+     up at the resource registration endpoint with the client's service account token
+     (kept and refreshed until `cache_ttl_seconds`).
+   With `http_method_as_scope`, the request's method is added as a scope of each.
+3. It asks the token endpoint for an UMA ticket (`grant_type` UMA, `audience` =
+   `client_id`, `response_mode=permissions`) with the client's token. Keycloak decides.
+4. Every permission asked for must come back with all its scopes.
+
+The request token is checked by Keycloak itself; the gateway does not verify it. Keycloak
+is called on every request: there is no decision cache.
+
+| Case | Answer |
+| --- | --- |
+| Not all permissions granted, or none to ask for (ENFORCING) | 403 `{"error":"access_denied","error_description":"not_authorized"}`, or 307 to `access_denied_redirect_uri` |
+| Keycloak refuses the token (401, 400...) | Keycloak's status and body |
+| Discovery, token endpoint or resource lookup unreachable or malformed | 503 |
+
+With `policy_enforcement_mode: PERMISSIVE`, a route with an empty `permissions` list lets
+the request through. With `lazy_load_paths`, a path no resource matches answers 503 in
+either mode.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `client_id` | required | The resource server's client in Keycloak, 1 to 100 characters |
+| `client_secret` | | Its secret, 1 to 100 characters; sent for the service account token (`lazy_load_paths`) and the password grant |
+| `discovery` | | Keycloak's discovery URL (`.../.well-known/uma2-configuration` or `openid-configuration`) |
+| `token_endpoint` | | Token endpoint, instead of the discovered one. One of `discovery` or `token_endpoint` is required |
+| `resource_registration_endpoint` | | Resource registration endpoint, instead of the discovered one |
+| `grant_type` | `urn:ietf:params:oauth:grant-type:uma-ticket` | The only value accepted |
+| `policy_enforcement_mode` | `ENFORCING` | `ENFORCING` or `PERMISSIVE` |
+| `permissions` | `[]` | `resource#scope,...` entries, unique, 1 to 100 characters each |
+| `lazy_load_paths` | `false` | Find the resources by request path; needs `discovery` or `resource_registration_endpoint` |
+| `http_method_as_scope` | `false` | Add the request method as a scope |
+| `access_denied_redirect_uri` | | Answer 307 to this URL instead of 403 |
+| `timeout` | `3000` | Milliseconds per call to Keycloak, at least 1000 |
+| `ssl_verify` | `true` | Verify Keycloak's TLS certificate |
+| `cache_ttl_seconds` | `86400` | Seconds the service account session is kept, at least 1 |
+| `keepalive` | `true` | Keep connections to Keycloak open |
+| `keepalive_timeout` | `60000` | Milliseconds, at least 1000 |
+| `keepalive_pool` | `5` | Idle connections kept, at least 1 |
+| `access_token_expires_in` | `300` | Seconds the service account token lives when Keycloak does not say |
+| `access_token_expires_leeway` | `0` | Seconds it is renewed before expiry |
+| `refresh_token_expires_in` | `3600` | Seconds the refresh token lives when Keycloak does not say |
+| `refresh_token_expires_leeway` | `0` | Seconds it is renewed before expiry |
+| `password_grant_token_generation_incoming_uri` | | Path (with query) where a form `POST` of `username` and `password` is answered with a token from Keycloak's password grant |
+| `max_req_body_size` | `67108864` | Bytes of body read for the password grant |
+
+## Examples
+
+Read and write permissions on the `orders` resource, by method:
+
+```json
+{
+  "plugins": {
+    "authz-keycloak": {
+      "discovery": "https://sso.example.com/realms/acme/.well-known/uma2-configuration",
+      "client_id": "orders-api",
+      "permissions": ["orders"],
+      "http_method_as_scope": true
+    }
+  }
+}
+```
+
+A `GET` asks for `orders#GET`, a `POST` for `orders#POST`. Define those scopes on the
+resource in Keycloak and the policies that grant them.
+
+```bash
+curl -i https://api.example.com/orders -X POST -H "Authorization: Bearer $READER_TOKEN"
+# HTTP/1.1 403 Forbidden
+# {"error":"access_denied","error_description":"not_authorized"}
+```
+
+Resources resolved from the path, for a whole API under one route:
+
+```json
+{
+  "plugins": {
+    "authz-keycloak": {
+      "discovery": "https://sso.example.com/realms/acme/.well-known/uma2-configuration",
+      "client_id": "orders-api",
+      "client_secret": "$secret://vault/1/keycloak/orders-api",
+      "lazy_load_paths": true,
+      "http_method_as_scope": true
+    }
+  }
+}
+```
+
+Each resource in Keycloak lists its URIs (`/orders/*`, `/reports`); a path no resource
+matches answers 503.
+
+## Good practices
+
+- Every request costs a call to Keycloak. Put the gateway and Keycloak close together,
+  watch Keycloak's latency, and keep `timeout` short.
+- Reject obviously bad tokens before Keycloak sees them: put
+  [oidc-jwt](/plugins/oidc-jwt/) (with `consumer_required: false`) or
+  [openid-connect](/plugins/openid-connect/) on the route too. They run first and check
+  the signature and expiry locally.
+- Use `ENFORCING` (the default). `PERMISSIVE` lets through any request on a route with
+  no permissions configured.
+- Store `client_secret` as a `$secret://` reference.
+- The password grant endpoint receives users' passwords: serve it over HTTPS only and
+  rate-limit it.
+
+## Limits and differences
+
+- With `password_grant_token_generation_incoming_uri`, the route's request bodies are read
+  before the plugins run. A body without a declared length over 64 KiB answers 413.
+- The service account token is kept per token endpoint and client.
+- A non-JSON answer's 503 text says `JSON decoding failed: invalid JSON`.

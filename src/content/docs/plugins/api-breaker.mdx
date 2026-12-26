@@ -1,0 +1,145 @@
+---
+title: api-breaker
+description: A circuit breaker per host and path - stop calling an upstream that keeps failing, for a time that doubles with each run of failures.
+---
+
+`api-breaker` is a circuit breaker. When an upstream keeps answering errors for a host
+and path, the gateway stops calling it and answers in its place for a while, doubling
+the pause with each new run of failures, until the upstream answers well again. It keeps
+the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- **Give a failing service room to recover**: instead of every client retrying into a
+  service that is restarting or overloaded, the gateway answers at once and sends no
+  traffic for a few seconds.
+- **Fail fast for clients**: a broken endpoint answers 503 in microseconds instead of
+  after a 30-second upstream timeout.
+- **Isolate one broken endpoint**: the breaker is per host and path, so `/reports` can
+  be cut off while `/orders` on the same service keeps working.
+- **A friendly answer during an outage**: a short message and a `Retry-After` header
+  instead of the upstream's error page.
+
+api-breaker acts on the whole upstream for a host and path. To take single failing
+nodes out of a balanced upstream and keep the others serving, use
+[health checks and retries](/fuseone-gw/health-checks/); the two work well together.
+
+## How it works
+
+The breaker checks requests in the access phase (priority 1005) and counts the
+upstream's answers after the response.
+
+**Counting.** Each answer from the upstream for a host and path is compared with the
+lists:
+
+- A status in `unhealthy.http_statuses` adds a failure and resets the success count.
+  Every `unhealthy.failures` failures, the breaker trips.
+- A status in `healthy.http_statuses`, once there were failures, adds a success. After
+  `healthy.successes` successes in a row, the breaker forgets every failure.
+- Other statuses are ignored.
+
+When the upstream cannot be reached or does not answer in time, the status the client
+got (502 or 504) is what is counted, so list them in `unhealthy.http_statuses` to count
+those failures.
+
+**Breaking.** Once tripped, requests for that host and path get `break_response_code`
+without reaching the upstream. The pause is 2 seconds after the first `failures`
+failures, 4 after the next run, then 8, 16... up to `max_breaker_sec`. When the pause
+ends, requests go through again: `healthy.successes` good answers close the breaker for
+good, `unhealthy.failures` more errors open it for twice as long.
+
+**The answer.** With `break_response_body`, the gateway sends that body as `text/plain`
+with the `break_response_headers` (values may hold `$var` variables). The headers are
+added to the answer, so do not use them to change `Content-Type`. Without a body, it
+sends a plain error page with the status, and no extra headers.
+
+**State.** The state is keyed by host and path only (not by route), so every route that
+uses the plugin for the same host and path shares it. It lives in the data plane's
+memory; entries without failures for an hour are forgotten.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `break_response_code` | required | Status sent while the breaker is open, 200 to 599 |
+| `break_response_body` | | Body sent while open, as `text/plain` |
+| `break_response_headers` | | `[{"key": "...", "value": "..."}]` sent with the body; values may hold `$var`. Sent only when `break_response_body` is set |
+| `max_breaker_sec` | `300` | Longest pause in seconds, at least 3 |
+| `unhealthy.http_statuses` | `[500]` | Upstream statuses that count as failures: distinct, 500 to 599 |
+| `unhealthy.failures` | `3` | Failures that trip the breaker, at least 1 |
+| `healthy.http_statuses` | `[200]` | Upstream statuses that count as successes: distinct, 200 to 499 |
+| `healthy.successes` | `3` | Successes in a row that close the breaker, at least 1 |
+
+## Examples
+
+Trip after three 5xx answers or unreachable upstreams, answer 503 with a short message
+and a `Retry-After` header:
+
+```json
+{
+  "api-breaker": {
+    "break_response_code": 503,
+    "break_response_body": "Service temporarily unavailable, try again shortly",
+    "break_response_headers": [
+      { "key": "Retry-After", "value": "5" },
+      { "key": "X-Breaker-Route", "value": "$route_id" }
+    ],
+    "max_breaker_sec": 60,
+    "unhealthy": { "http_statuses": [500, 502, 503, 504], "failures": 3 },
+    "healthy": { "http_statuses": [200, 201, 204], "successes": 2 }
+  }
+}
+```
+
+```console
+$ curl -si localhost:9080/reports/daily
+HTTP/1.1 503 Service Unavailable
+Content-Type: text/plain
+Retry-After: 5
+X-Breaker-Route: reports
+
+Service temporarily unavailable, try again shortly
+```
+
+A sensitive payment endpoint: one failure is enough to stop for a short while, and the
+pause never grows beyond 30 seconds:
+
+```json
+{
+  "api-breaker": {
+    "break_response_code": 502,
+    "max_breaker_sec": 30,
+    "unhealthy": { "http_statuses": [500, 502, 503, 504], "failures": 1 },
+    "healthy": { "http_statuses": [200], "successes": 1 }
+  }
+}
+```
+
+## Good practices
+
+- **List 502 and 504 in `unhealthy.http_statuses`.** The default `[500]` misses an
+  upstream that is down or too slow, the most common outages.
+- **List every success status your API uses** in `healthy.http_statuses` (201, 204,
+  404 when it is a normal answer); a status in neither list neither opens nor closes the
+  breaker.
+- **Keep `max_breaker_sec` short for user-facing APIs** (30 to 60 seconds). A long pause
+  outlives the outage.
+- **Combine it with health checks**: health checks route around a single bad node;
+  the breaker covers the case where every node fails.
+- **Mind the shared state**: two routes that reach the same host and path share one
+  breaker, even if their upstreams differ.
+- **Send `Retry-After`** in `break_response_headers` so that well-behaved clients wait
+  instead of retrying at once.
+
+## Observability
+
+Requests answered by an open breaker appear in `fuseone_gw_http_status_total` with
+`code` set to `break_response_code`. They never reach the upstream, so they have no
+`node`.
+
+## Limits and differences
+
+- A host and path is forgotten after an hour without failures. APISIX keeps it in a
+  shared dictionary until the dictionary needs the room.
+- The state is per data plane: each replica counts the failures it sees and opens its
+  own breaker.

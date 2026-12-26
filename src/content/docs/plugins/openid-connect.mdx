@@ -1,0 +1,174 @@
+---
+title: openid-connect
+description: Validate OAuth 2.0 bearer tokens of an OpenID Connect provider, locally or by token introspection, and pass the claims upstream.
+---
+
+`openid-connect` validates the bearer token of each request against an OpenID Connect
+provider. JWTs are checked locally with the provider's keys, or any token (opaque ones
+too) is checked by the provider's introspection endpoint. Valid tokens go upstream with
+their claims. It keeps the configuration format of the APISIX plugin of the same name,
+with `bearer_only: true`.
+
+## When to use it
+
+- APIs called with users' access tokens, where the upstream wants the claims
+  (`X-Userinfo`, or chosen claims as headers).
+- Opaque access tokens that only the provider can validate (introspection).
+- Tokens that must be checked live with the provider, so revoked tokens are refused
+  (introspection without caching beyond `introspection_interval`).
+- Claims that must match a JSON Schema (`claim_schema`).
+
+Pick [oidc-jwt](/plugins/oidc-jwt/) when each OAuth2 client should be a
+[consumer](/plugins/authentication/#consumers) (per-application limits, plans,
+consumer-restriction), or when you need roles, Keycloak client roles, ES or PS
+signatures: `openid-connect` does not identify a consumer. Pick
+[authz-keycloak](/plugins/authz-keycloak/) for Keycloak's resource permissions.
+
+## How it works
+
+`openid-connect` runs in the rewrite phase, priority 2599, before every other auth
+plugin.
+
+1. The token is read from `Authorization: Bearer <token>`.
+2. It is checked one of three ways:
+   - **`public_key`**: verified locally with that PEM key or certificate.
+   - **`use_jwks: true`**: verified locally with the key of the provider's JWKS (named by
+     the `discovery` document) whose `kid` the token names. The JWKS is cached for
+     `jwk_expires_in` seconds and fetched again once when a `kid` is unknown.
+   - **Otherwise**: sent to the introspection endpoint (`introspection_endpoint`, else
+     the discovery document's) with `client_id` and `client_secret`, which must answer
+     `"active": true`. Answers are cached until the token's `exp` (or
+     `introspection_expiry_claim`), at most `introspection_interval` seconds when set.
+3. Locally checked JWTs must be signed with RS256 or RS512 (unsigned `none` tokens only
+   with `accept_none_alg`), carry an `iss` among `claim_validator.issuer.valid_issuers`
+   (default: the discovery document's `issuer`) and not be expired, with `iat_slack`
+   seconds of tolerance. Introspected tokens are checked against `valid_issuers` when
+   set.
+4. `required_scopes` must all be in the `scope` claim, and `claim_validator.audience`
+   rules hold, else **403**.
+5. With `claim_schema`, the claims must validate against that JSON Schema.
+6. The upstream gets the token in `X-Access-Token` (or `Authorization` with
+   `access_token_in_authorization_header`), the claims as base64 JSON in `X-Userinfo`,
+   and the `upstream_headers` claims.
+
+The headers `X-Access-Token`, `X-Userinfo`, `X-ID-Token`, `X-Refresh-Token`,
+`X-Raw-ID-Token` and those of `upstream_headers` are always removed from the client's
+request first, so a client cannot forge them.
+
+| Case | Answer |
+| --- | --- |
+| No bearer token | 401, `WWW-Authenticate: Bearer realm="apisix"` |
+| `Authorization` without a space | 400 |
+| Invalid, expired or inactive token, wrong issuer, `claim_schema` fails | 401, `WWW-Authenticate: Bearer realm="apisix", error="invalid_token", error_description="..."` |
+| Missing scope or audience | 403, `{"error":"required scopes ... not present"}`, `{"error":"required audience claim not present"}` or `{"error":"mismatched audience"}` |
+| Introspection endpoint unreachable or failing | 503 |
+
+The realm is `apisix` by default for compatibility with existing clients; set `realm` to
+your own.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `discovery` | required | URL of the provider's `.well-known/openid-configuration` |
+| `client_id` | required | The gateway's client at the provider (introspection, audience check) |
+| `client_secret` | | Required for introspection (no `public_key` and no `use_jwks`) |
+| `bearer_only` | `true` | Must be `true`: the browser login is not supported |
+| `public_key` | | PEM public key or certificate to verify JWTs locally |
+| `use_jwks` | `false` | Verify JWTs locally with the provider's JWKS |
+| `token_signing_alg_values_expected` | | The one `alg` accepted (`RS256` or `RS512`) |
+| `accept_none_alg` | `false` | Accept unsigned (`alg: none`) JWTs. Never enable in production |
+| `iat_slack` | `120` | Seconds of tolerance on `exp` for local checks |
+| `jwk_expires_in` | `86400` | Seconds the JWKS is cached |
+| `introspection_endpoint` | | Overrides the discovery document's |
+| `introspection_endpoint_auth_method` | `client_secret_basic` | `client_secret_basic` or `client_secret_post` |
+| `introspection_interval` | `0` | Upper bound, in seconds, on how long an introspection answer is cached (0: until expiry) |
+| `introspection_expiry_claim` | `exp` | Claim of the introspection answer that gives its expiry |
+| `introspection_addon_headers` | | Client headers also sent to the introspection endpoint |
+| `claim_validator.issuer.valid_issuers` | the discovery `issuer` | Accepted `iss` values |
+| `claim_validator.audience.claim` | `aud` | Claim that holds the audience |
+| `claim_validator.audience.required` | `false` | The audience claim must be present |
+| `claim_validator.audience.match_with_client_id` | `false` | The audience must contain `client_id` |
+| `required_scopes` | | Scopes that must all be in `scope` |
+| `claim_schema` | | JSON Schema the claims must validate against |
+| `set_access_token_header` | `true` | Send the token upstream |
+| `access_token_in_authorization_header` | `false` | Send it as `Authorization: Bearer` instead of `X-Access-Token` |
+| `set_userinfo_header` | `true` | Send the claims, base64 JSON, in `X-Userinfo` |
+| `upstream_headers` | | `[{"header": "X-User-Email", "path": ["email"]}]`: claims (by path of keys) sent as headers; objects and lists as base64 JSON |
+| `realm` | `apisix` | Realm of `WWW-Authenticate` |
+| `timeout` | `3` | Seconds for calls to the provider |
+| `ssl_verify` | `true` | Verify the provider's TLS certificate |
+
+## Examples
+
+JWT access tokens of a Keycloak realm, verified locally with its JWKS, with a scope
+required and the user's id and email sent upstream:
+
+```json
+{
+  "plugins": {
+    "openid-connect": {
+      "discovery": "https://sso.example.com/realms/acme/.well-known/openid-configuration",
+      "client_id": "orders-api",
+      "bearer_only": true,
+      "use_jwks": true,
+      "required_scopes": ["orders:read"],
+      "set_userinfo_header": false,
+      "upstream_headers": [
+        { "header": "X-User-ID", "path": ["sub"] },
+        { "header": "X-User-Email", "path": ["email"] }
+      ],
+      "realm": "orders"
+    }
+  }
+}
+```
+
+Opaque tokens checked by introspection, cached for at most 30 seconds so revocations take
+effect quickly:
+
+```json
+{
+  "plugins": {
+    "openid-connect": {
+      "discovery": "https://idp.example.com/.well-known/openid-configuration",
+      "client_id": "gateway",
+      "client_secret": "$secret://vault/1/idp/gateway-secret",
+      "bearer_only": true,
+      "introspection_endpoint_auth_method": "client_secret_post",
+      "introspection_interval": 30
+    }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/orders -H 'Authorization: Bearer 2YotnFZFEjr1zCsicMWpAA'
+# Inactive token:
+# HTTP/1.1 401 Unauthorized
+# WWW-Authenticate: Bearer realm="apisix", error="invalid_token", error_description="invalid token"
+```
+
+## Good practices
+
+- Prefer local checks (`use_jwks`) for JWTs: no call to the provider per request. Use
+  introspection for opaque tokens or when revocation must take effect at once.
+- Set `introspection_interval` to bound how long a revoked token keeps working.
+- Set `claim_validator.audience.match_with_client_id: true` (or a `claim_schema` on
+  `aud`) so tokens issued for another API are refused.
+- Leave `accept_none_alg` off.
+- Turn off `set_userinfo_header` and pick the claims you need with `upstream_headers`:
+  smaller requests, and the upstream does not depend on the whole token.
+- Store `client_secret` as a `$secret://` reference.
+
+## Limits and differences
+
+- Only `bearer_only: true` is supported. The browser login (authorization code flow,
+  session cookie, logout, PKCE, PAR, DPoP) is on the roadmap; routes that ask for it
+  answer 503, as do `proxy_opts` and introspection with `private_key_jwt` or
+  `client_secret_jwt`.
+- Locally checked JWTs signed with ES or PS algorithms are refused, as in the APISIX
+  plugin. Use [oidc-jwt](/plugins/oidc-jwt/) for those.
+- Caches (discovery for 24 hours, JWKS, introspection) are per gateway process.
+- The provider is called without a `User-Agent` and with `Accept: */*`.
+- The plugin does not identify a consumer.

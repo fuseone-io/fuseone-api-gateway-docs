@@ -1,0 +1,143 @@
+---
+title: http-logger
+description: POST a log entry for each request, in batches, to any HTTP or HTTPS endpoint.
+---
+
+`http-logger` sends a record of each request to an HTTP(S) endpoint, in batches, as a JSON
+array or as one JSON object per line. It keeps the configuration format of the APISIX plugin
+of the same name.
+
+## When to use it
+
+- Ship access logs to a collector with an HTTP input: Fluent Bit, Vector, Logstash, or a
+  SaaS log intake.
+- Feed your own service (audit trail, billing, usage analytics) with one entry per call.
+- Log only the requests that matter (errors, slow calls) with `match`.
+- Capture request and response bodies of one route while debugging.
+
+Pick another logger when the destination has its own protocol:
+[`elasticsearch-logger`](/plugins/elasticsearch-logger/),
+[`clickhouse-logger`](/plugins/clickhouse-logger/), [`kafka-logger`](/plugins/kafka-logger/).
+For every request of a data plane, kept and searchable in the console, use the
+[log store](/fuseone-gw/log-store/).
+
+## How it works
+
+`http-logger` builds the [log entry](/plugins/logging/#the-log-entry) after the response has
+been sent and queues it in the [batch processor](/plugins/logging/#batch-fields). Each batch
+is one `POST` to `uri`:
+
+- `concat_method: "json"` (the default): the body is a JSON array of entries, with
+  `Content-Type: application/json`. With `batch_max_size: 1` it is a single JSON object.
+- `concat_method: "new_line"`: one JSON object per line, separated by `\n`, with
+  `Content-Type: text/plain`.
+
+`auth_header`, when set, is sent as the `Authorization` header. Any answer with a status of
+`400` or more, a connection error or a timeout fails the batch, which is then retried
+`max_retry_count` times. Redirects are not followed, and proxy environment variables
+(`HTTP_PROXY`) are not used. The client never sees any of this.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `uri` | required | `http://` or `https://` URL the batches are posted to. Its query string is kept |
+| `auth_header` | | Value of the `Authorization` header sent with each batch |
+| `timeout` | `3` | Seconds for each POST, connection included (at least 1) |
+| `concat_method` | `json` | `json` (a JSON array) or `new_line` (one object per line) |
+| `ssl_verify` | `false` | Verify the endpoint's TLS certificate |
+
+Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
+`include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
+`include_resp_body_expr`, `max_resp_body_bytes`, `match`) and the
+[batch fields](/plugins/logging/#batch-fields) (`batch_max_size`, `inactive_timeout`,
+`buffer_duration`, `max_retry_count`, `retry_delay`, `name`; default `name`: `http logger`).
+
+## Examples
+
+Send the full entry to Vector's HTTP source, one object per line, verified TLS and a token:
+
+```json
+{
+  "plugins": {
+    "http-logger": {
+      "uri": "https://vector.internal:8443/gateway",
+      "auth_header": "Bearer $secret://vault/1/logging/vector-token",
+      "ssl_verify": true,
+      "concat_method": "new_line",
+      "batch_max_size": 500,
+      "inactive_timeout": 2,
+      "max_retry_count": 3
+    }
+  }
+}
+```
+
+Log only server errors and slow requests, with a small custom entry:
+
+```json
+{
+  "plugins": {
+    "http-logger": {
+      "uri": "http://alerts.internal:8080/slow-or-failed",
+      "log_format": {
+        "ts": "$time_iso8601",
+        "method": "$request_method",
+        "uri": "$uri",
+        "status": "$status",
+        "upstream_time": "$upstream_response_time",
+        "consumer": "$consumer_name"
+      },
+      "match": [
+        [["status", ">=", 500]],
+        [["request_time", ">", 2]]
+      ]
+    }
+  }
+}
+```
+
+A request that takes 3 seconds on this route produces, about 5 seconds later
+(`inactive_timeout`), a `POST` with this body (keys come out in alphabetical order):
+
+```json
+[{"consumer":"acme","method":"GET","route_id":"reports","status":200,"ts":"2026-12-26T14:02:11+00:00","upstream_time":2.981,"uri":"/reports"}]
+```
+
+Debug one route: log the request body only when the client sends `X-Debug: 1`, cut at 4 KB:
+
+```json
+{
+  "plugins": {
+    "http-logger": {
+      "uri": "http://debug-sink.internal:8080/",
+      "include_req_body": true,
+      "include_req_body_expr": [["http_x_debug", "==", "1"]],
+      "max_req_body_bytes": 4096,
+      "batch_max_size": 1
+    }
+  }
+}
+```
+
+## Good practices
+
+- Set `ssl_verify: true` for `https` endpoints. It is off by default, for compatibility.
+- Keep the token in a secret reference (`$secret://...` or `$env://...`), not in the route.
+- Use `log_format` to send only what the receiver needs: it keeps credentials and personal
+  data out (see [Keep secrets and bodies out of the logs](/plugins/logging/#keep-secrets-and-bodies-out-of-the-logs)).
+- Set `max_retry_count` to 2 or 3 so a collector restart does not drop whole batches.
+- Make the receiver answer `2xx` quickly and process asynchronously: a slow receiver holds
+  batches until `timeout`.
+
+## Observability
+
+Failures are written to the gateway's error log, for example
+`Batch Processor[http logger] failed to process entries: server returned status code[503] host[collector] port[8080] body[busy]`.
+
+## Limits and differences
+
+- Requests that match no route are not logged.
+- `server.version` in the full entry is the fuseone-gw version.
+- The loggers' plugin metadata (a `log_format` set for every route at once) is not supported
+  yet: set `log_format` on each route, or put the logger in a global rule.

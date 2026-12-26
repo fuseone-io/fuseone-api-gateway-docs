@@ -1,0 +1,129 @@
+---
+title: uri-blocker
+description: Refuse requests whose path and query match a regex, before authentication runs.
+---
+
+`uri-blocker` refuses requests whose URI (path and query string) matches one of your
+regexes. It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Close paths an upstream exposes but should not be public: `/actuator`, `/debug`,
+  `/.git/`, `/phpinfo.php`, `/swagger-ui` in production.
+- Turn away noisy scanners that probe for files your stack never serves (`\.php$`,
+  `wp-login`, `/cgi-bin/`).
+- Retire an endpoint quickly with `410 Gone` while the upstream still has it.
+- Refuse a query parameter you no longer accept (`[?&]debug=`).
+
+Pick another tool when:
+
+- you can avoid routing the path at all. A route per operation proxies only what is
+  mapped; anything else is a 404 that never reaches the upstream. That is stronger than a
+  deny list;
+- you need attack detection in arguments and bodies: [`threat-protection`](/plugins/threat-protection/)
+  or the [WAF](/plugins/security/#waf-and-named-lists);
+- the rule is about who calls, not what they ask for:
+  [`ip-restriction`](/plugins/access-restrictions/).
+
+## How it works
+
+`uri-blocker` runs in the rewrite phase at priority 2900: after
+[`cors`](/plugins/cors/) (4000), before [`request-validation`](/plugins/request-validation/)
+(2800) and the authentication plugins (2000 to 2620). Blocked requests are refused
+before anyone is authenticated.
+
+The rules are joined into one regex (`rule1|rule2|...`), with `(?i)` in front when
+`case_insensitive` is true. It is searched (not anchored) in:
+
+- the path, as the gateway normalized it for routing: `%XX` decoded, `.` and `..`
+  resolved, repeated slashes merged. `/a/%2e%2e/admin` and `//admin` are both checked
+  as `/admin`;
+- followed by `?` and the query string as the client sent it (not decoded), when there
+  is one.
+
+A match answers `rejected_code`. With `rejected_msg` the body is JSON,
+`{"error_msg": rejected_msg}`; without it, the body is the gateway's plain error page for
+that status.
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"error_msg":"Access denied"}
+```
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `block_rules` | required | Regexes (Rust `regex` syntax). A request whose URI matches any of them is refused |
+| `rejected_code` | `403` | Status of the refusal, `200` or more |
+| `rejected_msg` | | Message sent as `{"error_msg": ...}`; without it, the status's plain error page |
+| `case_insensitive` | `false` | Match the rules without regard to case |
+
+A regex that does not compile, or a `rejected_code` under 200, is refused: the route
+answers 503.
+
+## Examples
+
+Hide the management endpoints of a Spring Boot or Node upstream and common leaks:
+
+```json
+{
+  "plugins": {
+    "uri-blocker": {
+      "block_rules": ["^/actuator", "^/debug/", "/\\.git/", "/\\.env$", "^/swagger-ui"],
+      "case_insensitive": true,
+      "rejected_code": 404,
+      "rejected_msg": "Not found"
+    }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/Actuator/env
+# HTTP/1.1 404 Not Found
+# {"error_msg":"Not found"}
+
+curl -i --path-as-is 'https://api.example.com/v1/../actuator/health'
+# HTTP/1.1 404 Not Found   (the path is checked after normalization)
+```
+
+Retire an old endpoint and a query option:
+
+```json
+{
+  "plugins": {
+    "uri-blocker": {
+      "block_rules": ["^/v1/reports/export", "[?&]format=xml(&|$)"],
+      "rejected_code": 410,
+      "rejected_msg": "This endpoint was removed; use /v2/reports"
+    }
+  }
+}
+```
+
+## Good practices
+
+- Anchor rules with `^` when you mean a prefix. `admin` also blocks `/products/admin-chair`.
+- Escape dots and other metacharacters: `\\.php$` in JSON, not `.php`.
+- Use `case_insensitive: true` for paths an attacker would vary in case. Routing is
+  case-sensitive, but some upstreams are not.
+- Remember the query string is not decoded. A rule on a parameter name should allow for
+  encodings you care about, or leave query checks to the WAF.
+- For many APIs, put the plugin in a `pre` platform flow so every route gets the same
+  rules.
+- Prefer `404` to `403` for paths whose existence you do not want to confirm.
+
+## Observability
+
+No metrics of its own: refusals show in `fuseone_gw_http_status_total` with the
+configured `code` and in the access log.
+
+## Limits and differences
+
+- Regexes use Rust's `regex` engine: linear time, no lookaround or backreferences. A
+  pattern it cannot compile makes the route answer 503.
+- Set at least one rule. An empty `block_rules` list is not refused and blocks every
+  request.

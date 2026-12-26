@@ -14,18 +14,19 @@ for a working setup.
 | `ai-request-rewrite` | access | 1073 | Rewrites the request body with a model |
 | `ai-prompt-guard` | access | 1072 | Refuses prompts that match deny patterns or miss allow patterns |
 | `ai-rag` | access | 1060 | Adds documents found by Azure AI Search to the prompt |
-| `ai-proxy` | access | 1040 | Calls one provider |
+| `ai-proxy` | access, log | 1040 | Calls one provider |
 | `ai-cache` | access, log | 1035 | Answers repeated and similar prompts from Redis |
-| `ai-proxy-multi` | access | 1041 | Calls one of several providers, with balancing and fallback |
+| `ai-proxy-multi` | access, log | 1041 | Calls one of several providers, with balancing and fallback |
 | `ai-aws-content-moderation` | access, body | 1031 | Checks prompts and answers with Amazon Comprehend |
 | `ai-rate-limiting` | access, log | 1030 | Token budgets, checked before the call and charged after it |
 | `ai-aliyun-content-moderation` | access, body | 1029 | Checks prompts and answers with Aliyun text moderation |
 | `ai-lakera-guard` | access, body | 1028 | Scans prompts and answers with Lakera Guard |
 
 :::note
-These plugins have the names and configuration of Apache APISIX's, and the conformance
-bench compares both gateways' answers against a stand-in provider. The differences are
-listed in [Differences from APISIX](/fuseone-gw/differences/).
+These plugins keep the configuration format of the APISIX plugins of the same name, which
+helps when migrating routes. The conformance bench checks their answers against a
+stand-in provider; the few differences are listed in
+[Differences](/fuseone-gw/differences/).
 :::
 
 A route with `ai-proxy` or `ai-proxy-multi` needs no upstream: the plugin answers.
@@ -35,7 +36,7 @@ A route with `ai-proxy` or `ai-proxy-multi` needs no upstream: the plugin answer
 | `provider` | Host | Protocols |
 | --- | --- | --- |
 | `openai` | `api.openai.com` | chat completions, responses, embeddings |
-| `openai-compatible` | none: set `override.endpoint` | chat completions (vLLM, Ollama, LiteLLM, LM Studio...) |
+| `openai-compatible` | none: set `override.endpoint` | chat completions, responses, embeddings (vLLM, Ollama, LiteLLM, LM Studio...) |
 | `deepseek` | `api.deepseek.com` | chat completions |
 | `openrouter` | `openrouter.ai` | chat completions |
 | `aimlapi` | `api.aimlapi.com` | chat completions |
@@ -57,7 +58,16 @@ The client's protocol is detected from the path and the body, in this order:
 | anything | with `input` | OpenAI embeddings |
 | anything | any other non-empty JSON | passed through as is |
 
-A body that is not JSON is refused with **400**. When the provider does not offer the
+Requests are checked before any call:
+
+- a `Content-Type` other than `application/json` is **400**
+  `unsupported content-type: <type>, only application/json is supported`;
+- an empty body is **400** `could not get body: request body is empty`;
+- a body that is not JSON is **400** `could not parse JSON request body: ...`;
+- a JSON number, boolean or `null` is **500**;
+- a body that matches no protocol is **400** `no matching AI protocol for the request`.
+
+When the provider does not offer the
 client's protocol, the gateway converts it if it can (see
 [Protocol conversion](#protocol-conversion)). Otherwise the request is refused with
 **400** `provider X does not support P protocol (supported: ...)`.
@@ -78,24 +88,30 @@ client's protocol, the gateway converts it if it can (see
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `provider` | required | One of the providers above |
-| `auth.header`, `auth.query` | | Headers or query arguments sent to the provider. They replace the client's own. Use a `$secret://` or `$env://` reference for each value. fuseone-gw also resolves a reference after literal text, as in `"Bearer $secret://vault/1/openai/key"`; APISIX needs the whole value in the secret |
-| `auth.gcp` | | Vertex AI: `service_account_json` (the key file's content), `max_ttl` (seconds an access token is kept at most) and `expire_early_secs` (default 60). `{}` reads the service account from the gateway's `GCP_SERVICE_ACCOUNT` environment variable |
+| `auth` | required | `header`, `query`, `gcp` or `aws`, below. `{}` when the provider needs no credentials |
+| `auth.header`, `auth.query` | | Headers or query arguments sent to the provider. They replace the client's own. Use a `$secret://` or `$env://` reference for each value; a reference after literal text also works, as in `"Bearer $secret://vault/1/openai/key"`. `auth.header` cannot set `Host`, `Content-Length`, `Accept-Encoding`, `Content-Type` or hop-by-hop headers |
+| `auth.gcp` | | Vertex AI: `service_account_json` (the key file's content; its `token_uri` is used, default `https://oauth2.googleapis.com/token`), `max_ttl` (seconds an access token is kept at most) and `expire_early_secs` (default 60). `{}` reads the service account from the gateway's `GCP_SERVICE_ACCOUNT` environment variable |
 | `auth.aws` | | Bedrock: `access_key_id`, `secret_access_key` and, for temporary credentials, `session_token`. Required for Bedrock |
 | `provider_conf` | | `project_id` and `region` for Vertex AI, `region` for Bedrock |
-| `options` | | Fields merged into the request body. `model` here wins over the client's |
+| `options` | | Top-level fields set in the request body, replacing the client's (`model` included) |
 | `override.endpoint` | | Full URL of the provider, for self-hosted models and Azure. Checked when configured |
-| `override.llm_options.max_tokens` | | Caps the answer. OpenAI, Gemini and Vertex AI receive it as `max_completion_tokens`, Bedrock as `inferenceConfig.maxTokens` |
-| `override.request_body` | | Per protocol (`openai-chat`, `anthropic-messages`...), JSON merged deep into the body |
+| `override.llm_options.max_tokens` | | Caps the answer (at least 1), replacing the client's value. `openai` receives it as `max_completion_tokens` (the client's `max_tokens` is removed), `gemini` and `vertex-ai` as `max_completion_tokens`, other OpenAI chat providers and Anthropic messages as `max_tokens`, OpenAI responses as `max_output_tokens`, Bedrock as `inferenceConfig.maxTokens` |
+| `override.request_body` | | Per protocol sent to the provider, after any conversion (`openai-chat`, `openai-embeddings`, `openai-responses`, `anthropic-messages`, `bedrock-converse`, `passthrough`): JSON merged deep into the body. Objects merge; other values are added only where the client sent none |
+| `override.request_body_force_override` | `false` | Let `override.request_body` values replace the client's own |
 | `timeout` | 30000 | Milliseconds to connect and between reads (1 to 600000) |
 | `max_req_body_size` | 64 MiB | Larger client bodies are refused with 413 |
-| `max_stream_duration_ms` | | A stream that lasts longer is cut (504 if it has not started yet) |
-| `max_response_bytes` | | A larger plain answer is refused with 502 |
+| `max_stream_duration_ms` | | At least 1. A stream that lasts longer is cut (504 if it has not started yet) |
+| `max_response_bytes` | | At least 1. A larger plain answer is refused with 502 `max_response_bytes exceeded`; a longer stream is cut (502 if it has not started yet) |
 | `ssl_verify` | `true` | Verify the provider's certificate |
-| `keepalive`, `keepalive_timeout`, `keepalive_pool` | `true`, 60000, 30 | Connection reuse to the provider |
+| `keepalive`, `keepalive_timeout`, `keepalive_pool` | `true`, 60000, 30 | Connection reuse to the provider (`keepalive_timeout` at least 1000 ms, `keepalive_pool` at least 1) |
+| `streaming_flush_interval_ms` | | Accepted (at least 0) for compatibility; it has no effect, events are sent as they arrive |
 
 The client's headers go on to the provider, except `Host`, `Content-Length`,
-`Accept-Encoding`, hop-by-hop headers and any header that `auth` sets. `X-Forwarded-Proto`,
-`-Host` and `-Port` are added.
+`Accept-Encoding`, `Content-Type` (always `application/json`), `Forwarded`, hop-by-hop
+headers, the client's own `X-Forwarded-Proto`, `-Host` and `-Port`, and any header that
+`auth` sets. The gateway sets `X-Forwarded-Proto`, `-Host` and `-Port`. The client's query
+string is not forwarded, except on passthrough requests. Of the provider's answer
+headers, only `Content-Type` is relayed.
 
 ### Self-hosted and Azure
 
@@ -139,9 +155,8 @@ are sent to Anthropic's OpenAI-compatible endpoint.
 
 `POST .../v1/messages/count_tokens` is sent to Anthropic's token-counting endpoint, so
 clients that count tokens before sending, such as coding tools, work through the same
-route. Its answer carries no usage, so nothing is charged to token budgets. On other providers it is refused
-with **400**. This is a fuseone-gw addition: APISIX sends these requests to
-`/v1/messages`.
+route. Its answer carries no usage, so nothing is charged to token budgets. On other
+providers it is refused with **400**.
 
 ### Gemini
 
@@ -216,12 +231,13 @@ change. The key is a Google AI Studio API key, sent as a bearer token.
   (`application/vnd.amazon.eventstream`), relayed as they arrive. The gateway reads the
   frames on the way to count tokens from the final `metadata` event.
 - `region` is required (`bedrock requires provider_conf.region`), and so is `auth.aws`.
-  A request without a model is refused with **400** `could not resolve upstream path`.
+  A request without a model is refused with **400**
+  `{"error_msg":"could not resolve upstream path: ensure the route or request body specifies a model, or that override.endpoint includes a path"}`.
 
 ### Protocol conversion
 
 When the provider does not speak the client's protocol, the gateway converts it both
-ways, as APISIX does:
+ways:
 
 | Client | Provider | Conversion |
 | --- | --- | --- |
@@ -239,8 +255,9 @@ providers cannot run them. The headers follow too: a client's `x-api-key` become
 `Authorization: Bearer` when the request has no `Authorization`, and `anthropic-*` and
 `x-stainless-*` headers are dropped. Headers set in `auth` still win.
 
-A provider answer the converter cannot use (not a JSON object, or OpenAI chat without
-`choices`) is **500**. An answer that is not JSON at all is relayed as it came. A converted stream that
+A request the converter cannot use (for example Anthropic messages without `messages`)
+is **400** `{"error_msg":"missing messages"}` or similar. A provider answer the converter
+cannot use (not a JSON object, or OpenAI chat without `choices`) is **500**. An answer that is not JSON at all is relayed as it came. A converted stream that
 ends without any output is **502** `streaming response completed without producing any
 output`.
 
@@ -279,25 +296,37 @@ failure is 500. A stream that ends before its first event is 502
 }
 ```
 
-- **Priorities.** The instances of the highest `priority` are tried first. A lower group
-  is reached only when every instance above it has failed.
-- **Balancing.** Within a priority, the default is weighted round robin over `weight`.
-  `balancer: {"algorithm": "chash", "hash_on": "header", "key": "x-user"}` keeps a key on the
-  same instance (`hash_on`: `vars`, `header`, `cookie`, `consumer` or `vars_combinations`).
+- **Priorities.** The instances of the highest `priority` (default 0) are tried first. A
+  lower group is reached only when every instance above it has failed. With `chash`,
+  priorities are ignored: the hash ring covers every instance, 160 points per unit of
+  weight.
+- **Balancing.** `balancer.algorithm` is `roundrobin` (the default when `balancer` is
+  absent; required when it is set), `chash` or `semantic`. Round robin is weighted by
+  `weight`. `balancer: {"algorithm": "chash", "hash_on": "header", "key": "x-user"}` keeps
+  a key on the same instance. `hash_on` is `vars` (default), `header`, `cookie`,
+  `consumer` or `vars_combinations`; `key` is required unless `hash_on` is `consumer`. A
+  request without a value for the key hashes on the client's address.
 - **Fallback.** `fallback_strategy` names what moves a request to the next instance:
   `http_429`, `http_5xx`, and `rate_limiting` (the instance's
   [token budget](#ai-rate-limiting) is spent). The string
-  `instance_health_and_rate_limiting` means `rate_limiting`. `fallback_http_statuses`
-  adds statuses from 400 to 599.
-- `max_retries` limits the number of instances tried after the first.
-  `retry_on_failure_within_ms` stops retrying once that much time has passed.
+  `instance_health_and_rate_limiting` means `rate_limiting`; a single string
+  (`"http_429"`) is accepted as well as a list. `fallback_http_statuses` adds statuses
+  from 400 to 599, and makes them retryable even without `fallback_strategy`.
+- `max_retries` (at least 0; no limit by default) limits the number of instances tried
+  after the first. `retry_on_failure_within_ms` (at least 1): no retry after an attempt
+  that took longer than this to fail.
 - When the fallback stops (`max_retries`, the time limit, or a status not listed), the
   last failure is relayed. When no instance is left to try, the answer is **502** with the
-  last failure's body.
+  last failure's body. With a single instance there is no fallback.
+- When the first pick finds no instance with budget left (the `rate_limiting` fallback),
+  the answer is **503** `all servers tried` (`all upstream servers tried` when unhealthy
+  instances were skipped).
 
-Each instance takes the same fields as `ai-proxy` (`provider`, `auth`, `options`,
-`override`). The call fields (`timeout`, `max_*`, `ssl_verify`, `keepalive*`) are set once
-for the plugin.
+Each instance takes the same fields as `ai-proxy` (`provider`, `auth` (required),
+`options`, `override`, `provider_conf`), plus `name` (required, 1 to 100 characters,
+unique; used in headers, metrics and budgets), `weight` (required, at least 0; 0 never
+takes traffic), `priority` (default 0) and `checks`. The call fields (`timeout`, `max_*`,
+`ssl_verify`, `keepalive*`) are set once for the plugin.
 
 ### Instance health checks
 
@@ -363,14 +392,14 @@ together. The request goes to the instance with the example closest to the promp
 | Field | Meaning |
 | --- | --- |
 | `semantic_opts.embeddings.provider` | `openai` or `azure-openai`. Required |
-| `semantic_opts.embeddings.model` | Embedding model, e.g. `text-embedding-3-small` |
+| `semantic_opts.embeddings.model` | Embedding model, e.g. `text-embedding-3-small`. Required |
 | `semantic_opts.embeddings.endpoint` | Default `https://api.openai.com/v1/embeddings`. Any OpenAI-compatible embeddings API (vLLM, Ollama, LiteLLM...) works with `openai`. For `azure-openai` it is required, with the full deployment path and `api-version` |
-| `semantic_opts.embeddings.auth` | `header` and `query`, as in an instance |
+| `semantic_opts.embeddings.auth` | `header` and `query`, as in an instance. Required |
 | `semantic_opts.embeddings.timeout` | Milliseconds, default 3000 |
 | `semantic_opts.embeddings.ssl_verify` | Default `true` |
 | `semantic_opts.threshold` | Lowest score, from -1 to 1, that an instance must reach. Default 0 |
 | `semantic_opts.fallback` | Instance used when no instance reaches its threshold or the embedding call fails. Default: the first instance |
-| `semantic_opts.debugging` | Adds the score headers below to the answer |
+| `semantic_opts.debugging` | Adds the score headers below to the answer. Default `false` |
 | `instances[].examples` | 1 to 64 prompts. Required on every instance |
 | `instances[].threshold` | This instance's own threshold, instead of the global one |
 
@@ -400,8 +429,9 @@ the embedding call fails or the request has no user message, the fallback answer
 neither header is sent.
 
 The semantic balancer picks one instance per request. Priorities, weights, health
-checks, token budgets and `fallback_strategy` do not apply to it: a failed answer is
-relayed as it came.
+checks and `fallback_strategy` (the `rate_limiting` skip included) do not apply to it: a
+failed answer is relayed as it came. An `ai-rate-limiting` budget on the picked instance
+still refuses the request when it is spent.
 
 ## ai-rate-limiting
 
@@ -425,13 +455,15 @@ has no tokens left. After the answer, the tokens it used are charged.
 
 | Field | Meaning |
 | --- | --- |
-| `limit`, `time_window` | A budget for the whole route |
-| `instances` | A budget for each named instance of ai-proxy-multi (for ai-proxy, the instance is `ai-proxy-<provider>`) |
-| `rules` | Budgets per key, as in [limit-count](/fuseone-gw/plugins/): `count`, `time_window`, `key` with variables, e.g. one budget per consumer |
+| `limit`, `time_window` | A budget shared by all the route's instances; set both or neither (integers, or strings such as `$env://` references) |
+| `instances` | `[{name, limit, time_window}]`, a budget for each named instance of ai-proxy-multi (for ai-proxy, the instance is `ai-proxy-<provider>`); an instance not listed uses `limit` if it is set |
+| `rules` | Budgets per key, as in [limit-count](/fuseone-gw/plugins/): `count`, `time_window`, `key` with variables, e.g. one budget per consumer. Cannot be combined with `limit` or `instances` |
 | `limit_strategy` | `total_tokens` (default), `prompt_tokens`, `completion_tokens` or `expression` |
-| `cost_expr` | With `expression`: a formula over the provider's usage fields |
+| `cost_expr` | Required with `expression`: a formula over the provider's usage fields |
 | `policy` | `local` (default), `redis`, `redis-cluster` or `redis-sentinel`, with limit-count's Redis fields |
 | `rejected_code`, `rejected_msg`, `show_limit_quota_header`, `allow_degradation` | As in limit-count |
+
+One of `limit`, `instances` or `rules` is required.
 
 Answers carry the budget's state in headers (unless `show_limit_quota_header` is false):
 
@@ -458,9 +490,11 @@ provider returns. Nested fields are joined with `__`, and a missing field counts
 }
 ```
 
-The expression is Lua arithmetic: `+ - * / % ^`, comparisons, `and`, `or`, `not`, and
-`abs`, `ceil`, `floor`, `max`, `min` (also as `math.*`). The result is rounded, and a
-negative result counts as 0.
+The expression is arithmetic: `+ - * / % ^`, comparisons, `and`, `or`, `not`, and
+`abs`, `ceil`, `floor`, `max`, `min` (also as `math.*`), plus `math.sqrt`, `math.exp`,
+`math.log`, `math.fmod` and `math.pow`. The result is rounded, and a negative result
+counts as 0. A result that is not a finite number, an evaluation error, or an answer
+without usage charges nothing (the error is logged).
 
 ## ai-prompt-guard
 
@@ -476,16 +510,34 @@ negative result counts as 0.
 }
 ```
 
-By default, only the last message is checked, and only if it is the user's.
-`match_all_conversation_history` checks every message, and `match_all_roles` checks system
-and assistant messages too. A match of `deny_patterns` is refused with **400**
-`Request contains prohibited content`. When `allow_patterns` is set, a prompt that matches
-none of them is refused with **400** `Request doesn't match allow patterns`. Patterns are
-Rust regular expressions, so look-around is not supported.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `deny_patterns` | `[]` | A prompt that matches one is refused |
+| `allow_patterns` | `[]` | When set, a prompt must match one of them |
+| `match_all_roles` | `false` | Check system, assistant and tool messages too, not only the user's |
+| `match_all_conversation_history` | `false` | Check every message, not only the last one |
+| `fail_mode` | `skip` | Bodies the guard cannot read: `skip`, `warn` or `error` |
+| `max_req_body_size` | 67108864 | Largest body read, in bytes (at least 1) |
+
+The guard runs before `ai-proxy` and detects the protocol itself, so it needs no other
+AI plugin on the route. By default, only the last message is checked, and only if it is
+the user's. For OpenAI responses and embeddings, every input item is checked.
+`match_all_conversation_history` checks every message, and `match_all_roles` checks
+messages of every role. The responses API's `instructions` and Anthropic's `system` count
+as system messages. The texts checked are joined with spaces and matched as one string.
+
+Allow patterns are tested first: when `allow_patterns` is set, a prompt that matches none
+of them is refused with **400** `{"message": "Request doesn't match allow patterns"}`.
+Then a match of `deny_patterns` is refused with **400**
+`{"message": "Request contains prohibited content"}`. A body that is empty or larger than
+`max_req_body_size` is **400** `Empty request body`. Patterns are Rust regular
+expressions: case-sensitive (use `(?i)`), with no look-around or backreferences. An
+invalid pattern is a configuration error: the route answers 503.
 
 `fail_mode` decides what happens to a body the guard cannot read, such as invalid JSON or
 an unknown protocol. `skip` (the default) and `warn` let it through and log a warning.
-`error` refuses it with 400.
+`error` refuses it with 400 (`Request format not recognized by ai-prompt-guard` for an
+unknown protocol).
 
 ## ai-prompt-decorator
 
@@ -498,8 +550,24 @@ an unknown protocol. `skip` (the default) and `warn` let it through and log a wa
 }
 ```
 
-Messages are added before and after the client's. On Anthropic messages, a `system`
-prompt goes into the `system` field.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `prepend` | | Messages added before the client's: `{role, content}`, with `role` one of `system`, `user`, `assistant` and a non-empty `content` |
+| `append` | | Messages added after the client's, same form |
+| `max_req_body_size` | 67108864 | Largest body read, in bytes (at least 1) |
+
+At least one of `prepend` and `append` is required.
+
+- **OpenAI chat and Anthropic messages:** the messages are added to `messages` as given;
+  a `system` entry is added as a message (Anthropic's `system` field is not changed).
+- **OpenAI responses:** `prepend` texts are joined into `instructions`, `append` texts
+  into `input`.
+- **Bedrock Converse:** `system` prompts go into the `system` field, the others into
+  `messages`.
+- **Embeddings and other bodies** pass unchanged.
+
+An empty body is **400** `could not get body: request body is empty`, and invalid JSON
+is **400** `could not parse JSON request body: ...`.
 
 ## ai-prompt-template
 
@@ -517,14 +585,34 @@ prompt goes into the `system` field.
 }
 ```
 
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `templates` | required | At least one `{name, template}`. `name` must not be empty. `template` is the request body to send: its `model`, if present, a non-empty string; its `messages`, if present, at least one, as in `ai-prompt-decorator` |
+| `max_req_body_size` | 67108864 | Largest body read, in bytes (at least 1) |
+
 The client sends `{"template_name": "summary", "lang": "English", "text": "..."}`, and the
-provider receives the rendered template. `{{ x }}` inserts an HTML-escaped value and
-`{* x *}` a raw one. `_escape_json(x)` and `_escape_xml(x)` are available, `{# #}` is a
-comment and `{-raw-}...{-raw-}` is kept literally. Lua blocks (`{% %}`) and includes are
-refused at configuration.
+provider receives the rendered template only: fields of the client's body that the
+template does not insert (such as `stream`) are dropped.
+
+- `{{ x }}` inserts a value escaped for HTML (`& < > " ' /`), `{* x *}` a raw one.
+- Paths reach into the body: `a.b`, `a[1]` (counted from 1), `a["k"]`; `_body` is the
+  whole body.
+- `_escape_json(x)` and `_escape_xml(x)` are available, `{# #}` is a comment,
+  `{-raw-}...{-raw-}` is kept literally and `\{{` prints `{{`.
+- Code blocks (`{% %}`) and includes are configuration errors (the route answers 503).
+
+:::caution
+The template is rendered as JSON text. A raw value (`{* x *}`) that holds a quote, a
+backslash or a line break makes the body invalid, and `ai-proxy` refuses it with **400**
+`could not parse JSON request body`. `{{ x }}` turns quotes into HTML entities but keeps
+backslashes and line breaks. Insert free text only from clients you control, or check it
+first.
+:::
 
 A missing `template_name` is **400** `template name is missing in request.`, and an
-unknown one is **400** `template: <name> not configured.`
+unknown one is **400** `template: <name> not configured.` A `template_name` that is not a
+string or a number is **500**. A rendering error (such as `_escape_xml` of a value that is
+not a string) is **503** `request template rendering: <error>`.
 
 ## ai-request-rewrite
 
@@ -543,23 +631,28 @@ unknown one is **400** `template: <name> not configured.`
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `prompt` | required | Instructions for the rewrite model, sent as its system prompt |
-| `provider` | required | Any `ai-proxy` provider |
-| `auth` | | `header` and `query` values, as in `ai-proxy` |
+| `provider` | required | `openai`, `openai-compatible`, `deepseek`, `openrouter`, `aimlapi`, `azure-openai`, `anthropic`, `gemini`, `vertex-ai` or `bedrock` |
+| `auth` | required | `header` and `query` values, as in `ai-proxy`; `{}` when the model needs none |
 | `options` | | Sent in the body, such as `model` and `temperature` |
-| `override.endpoint` | | The model's URL. Required for `openai-compatible` |
+| `override.endpoint` | | The model's URL. Required for `openai-compatible`. Other `override` fields are ignored |
 | `timeout` | 30000 | Milliseconds, 1 to 60000 |
 | `ssl_verify` | true | Check the model's certificate |
-| `max_req_body_size` | | Largest client body read, in bytes |
+| `max_req_body_size` | 67108864 | Largest client body read, in bytes (at least 1) |
 
-The client's raw body is the user message, and the model's answer replaces it before the
-other AI plugins run. A failed call is **500**, and an empty answer **400**. See
+The client's raw body is the user message (sent with `stream: false`), and the model's
+answer replaces it before `ai-prompt-guard`, `ai-rag`, `ai-proxy` and the guardrails run.
+`ai-prompt-template` and `ai-prompt-decorator` run earlier (rewrite phase), so the rewrite
+model sees their output. A missing request body is **400**. A provider error, an
+unreachable provider or an answer the gateway cannot read is **500**. See
 [Rewriting requests with a model](/ai-gateway/guardrails/#rewriting-requests-with-a-model).
 
 ## Guardrail fields
 
 The three guards below refuse in the client's protocol, with status `deny_code`
-(default **200**). They need `ai-proxy` or `ai-proxy-multi` on the route. The concepts
-are explained in [Guardrails](/ai-gateway/guardrails/).
+(default **200**; a refusal of a streamed answer keeps the stream's status). They need
+`ai-proxy` or `ai-proxy-multi` on the route. Answers with an error status (400 or more)
+are passed on unchecked. The concepts are explained in
+[Guardrails](/ai-gateway/guardrails/).
 
 ### ai-lakera-guard
 
@@ -577,7 +670,7 @@ are explained in [Guardrails](/ai-gateway/guardrails/).
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `api_key` | required | Lakera API key, sent as a Bearer token |
-| `lakera_endpoint` | `https://api.lakera.ai/v2/guard` | The screening API, or a self-hosted one |
+| `lakera_endpoint` | `https://api.lakera.ai/v2/guard` | The screening API, or a self-hosted one; `http://` or `https://` |
 | `project_id` | | The Lakera project whose policy applies |
 | `direction` | `input` | `input`, `output` or `both` |
 | `action` | `block` | `block` refuses, `alert` logs and lets through |
@@ -585,13 +678,16 @@ are explained in [Guardrails](/ai-gateway/guardrails/).
 | `request_failure_message` | `Request blocked by Lakera Guard` | Refusal of a prompt |
 | `response_failure_message` | `Response blocked by Lakera Guard` | Refusal of an answer |
 | `reveal_failure_categories` | false | Append the detectors that fired to the refusal |
-| `deny_code` | 200 | Status of a refusal |
+| `deny_code` | 200 | Status of a refusal, 200 to 599 |
 | `fail_mode` | `skip` | Requests the guard cannot read: `skip`, `warn` or `error` (500) |
-| `timeout` | 5000 | Milliseconds per call |
+| `timeout` | 5000 | Milliseconds per call, at least 1 |
 | `ssl_verify` | true | Check Lakera's certificate |
 
-Lakera gets the conversation's messages with `breakdown: true`. When answers are scanned,
-streamed answers are held until they end.
+Lakera gets the conversation's messages (role and text) with `breakdown: true` and
+`project_id`; an answer is sent as one `assistant` message. A status other than 200, a
+timeout or invalid JSON from Lakera counts as a failure (see `fail_open`). When answers
+are scanned, streamed answers are held until they end, unless `action` is `alert` and
+`fail_open` is true.
 
 ### ai-aws-content-moderation
 
@@ -613,13 +709,16 @@ streamed answers are held until they end.
 | `comprehend.ssl_verify` | true | Check the endpoint's certificate |
 | `moderation_threshold` | 0.5 | Overall toxicity above which text is refused, 0 to 1 |
 | `moderation_categories` | | Per-category thresholds: `PROFANITY`, `HATE_SPEECH`, `INSULT`, `HARASSMENT_OR_ABUSE`, `SEXUAL`, `VIOLENCE_OR_THREAT` |
-| `request_check_roles` | user, tool, system, assistant | Messages checked |
+| `request_check_roles` | user, tool, system, assistant | Messages checked; at least one, no repeats |
 | `request_check_mode` | `all` | `all` messages or the `last` one |
 | `request_check_length_limit`, `response_check_length_limit` | 1000 | Bytes per text segment, 4 to 1024 |
 
-Plus the [common moderation fields](#common-moderation-fields). The refusal reads
-`request body exceeds <CATEGORY> threshold` (or `toxicity`), or `deny_message`. A failed
-Comprehend call is **500**.
+Plus the [common moderation fields](#common-moderation-fields). Text is refused when a
+score is above its threshold; categories are checked before the overall toxicity. The
+refusal reads `request body exceeds <CATEGORY> threshold` (or `toxicity`; `response body
+...` for answers), or `deny_message`. A failed Comprehend call is **500** for prompts and
+plain answers; in streams it is logged and the stream goes on. The top-level `ssl_verify`
+is not used: set `comprehend.ssl_verify`.
 
 ### ai-aliyun-content-moderation
 
@@ -658,14 +757,14 @@ through.
 | --- | --- | --- |
 | `check_request` | true | Check prompts |
 | `check_response` | false | Check answers |
-| `stream_check_mode` | `final_packet` | `final_packet` checks the whole stream at its end and adds `risk_level` to the events; `realtime` checks in batches and cuts the stream on a finding |
-| `stream_check_cache_size` | 128 | Characters per `realtime` batch |
-| `stream_check_interval` | 3 | Seconds after which a `realtime` batch is checked anyway |
-| `deny_code` | 200 | Status of a refusal |
+| `stream_check_mode` | `final_packet` | `final_packet` checks the whole stream at its end and adds `risk_level` (Aliyun: and `deny_message`) to the events once the answer is complete; `realtime` checks in batches and cuts the stream on a finding |
+| `stream_check_cache_size` | 128 | Bytes of new text that trigger a `realtime` check, at least 1 |
+| `stream_check_interval` | 3 | Seconds after which a `realtime` batch is checked at the next part, at least 0.1 |
+| `deny_code` | 200 | Status of a refusal, 200 to 599 (streamed answers keep the stream's status) |
 | `deny_message` | | Refusal text instead of the service's |
-| `fail_mode` | `skip` | Requests the guard cannot read: `skip`, `warn` or `error` (500) |
-| `timeout` | 10000 | Milliseconds per call |
-| `ssl_verify` | true | Check the service's certificate |
+| `fail_mode` | `skip` | Requests the guard cannot read: `skip`, `warn` or `error` (500; 400 for a body that is not `application/json`) |
+| `timeout` | 10000 | Milliseconds per call, at least 1 |
+| `ssl_verify` | true | Check the Aliyun service's certificate (Comprehend uses `comprehend.ssl_verify`) |
 
 ## ai-cache
 
@@ -677,24 +776,32 @@ See [Caching answers](/ai-gateway/caching/) for how it works.
 | `redis_port`, `redis_username`, `redis_password`, `redis_database` | 6379, none, none, 0 | Connection |
 | `redis_timeout` | 1000 | Milliseconds per command |
 | `redis_ssl`, `redis_ssl_verify` | false, false | TLS to Redis |
-| `redis_keepalive_timeout`, `redis_keepalive_pool` | 10000, 100 | Kept connections |
-| `layers` | `["exact"]` | Add `"semantic"` for the semantic layer |
-| `exact.ttl` | 3600 | Seconds an exact entry is kept |
+| `redis_server_name` | | TLS server name sent with `redis_ssl` |
+| `policy` | `redis` | The store; `redis` is the only one |
+| `redis_keepalive_timeout`, `redis_keepalive_pool` | 10000, 100 | Kept connections (`redis_keepalive_timeout` at least 1000) |
+| `layers` | `["exact"]` | Must contain `"exact"`; add `"semantic"` for the semantic layer. Each at most once |
+| `exact.ttl` | 3600 | Seconds an exact entry is kept, at least 1 |
 | `cache_key.share_across_routes` | false | Share entries between routes |
 | `cache_key.include_consumer` | false | One scope per consumer |
 | `cache_key.include_vars` | `[]` | One scope per value of these variables |
-| `max_cache_body_size` | 1048576 | Largest answer stored, in bytes |
+| `max_cache_body_size` | 1048576 | Largest answer stored, in bytes (at least 0) |
 | `cache_headers` | true | Send `X-AI-Cache-Status`, `X-AI-Cache-Age` and `X-AI-Cache-Similarity` |
-| `bypass_on` | | `[{"header": "...", "equals": "..."}]`: requests that skip the cache |
+| `bypass_on` | | `[{"header": "...", "equals": "..."}]`: requests whose header has exactly that value skip the cache. A non-empty list |
 | `fail_mode` | `skip` | On a route without `ai-proxy`: `skip`, `warn` or `error` (500) |
 | `semantic.similarity_threshold` | 0.95 | Lowest cosine similarity of a hit, 0 to 1 |
-| `semantic.top_k` | 1 | Neighbours searched |
-| `semantic.ttl` | 86400 | Seconds a semantic entry is kept |
-| `semantic.match.message_countback` | 1 | Last messages compared by meaning |
+| `semantic.top_k` | 1 | Neighbours searched, at least 1 |
+| `semantic.ttl` | 86400 | Seconds a semantic entry is kept, at least 1 |
+| `semantic.distance_metric` | `cosine` | The only metric |
+| `semantic.match.message_countback` | 1 | Last messages compared by meaning, at least 1 |
 | `semantic.match.ignore_system_prompts`, `ignore_assistant_prompts`, `ignore_tool_prompts` | true | Roles left out of the comparison (they go into the partition) |
-| `semantic.embedding.openai` | | `model` and `api_key` required; `endpoint`, `dimensions`, `timeout` (5000), `ssl_verify` |
-| `semantic.embedding.azure_openai` | | `endpoint` and `api_key` required; `dimensions`, `timeout`, `ssl_verify` |
+| `semantic.embedding.openai` | | `model` and `api_key` (sent as `Authorization: Bearer`) required; `endpoint` (default `https://api.openai.com/v1/embeddings`), `dimensions`, `timeout` (5000), `ssl_verify` |
+| `semantic.embedding.azure_openai` | | `endpoint` and `api_key` (sent as `api-key`) required; `model`, `dimensions`, `timeout` (5000), `ssl_verify` |
 | `semantic.vector_search.redis.index` | `ai-cache` | Prefix of the vector indexes |
+
+`semantic` is required when `layers` has `"semantic"`, with exactly one of
+`embedding.openai` and `embedding.azure_openai`, and `vector_search.redis`. A `semantic`
+block without `"semantic"` in `layers` is ignored, with a warning. Embedding `dimensions`
+and `timeout` are at least 1.
 
 ## ai-rag
 
@@ -702,12 +809,13 @@ See [Retrieval (RAG)](/ai-gateway/rag/) for how it works.
 
 | Field | Meaning |
 | --- | --- |
-| `embeddings_provider.azure_openai.endpoint`, `api_key` | Azure OpenAI embeddings deployment, full URL with `api-version` |
-| `vector_search_provider.azure_ai_search.endpoint`, `api_key` | Azure AI Search `docs/search` URL with `api-version` |
+| `embeddings_provider.azure_openai.endpoint`, `api_key` | Required. Azure OpenAI embeddings deployment, full URL with `api-version`; the key is sent as `api-key` |
+| `vector_search_provider.azure_ai_search.endpoint`, `api_key` | Required. Azure AI Search `docs/search` URL with `api-version`; the key is sent as `api-key` |
 | `ssl_verify` | Check the services' certificates (default true) |
 
-The client sends `ai_rag.embeddings` (with `input`) and `ai_rag.vector_search` (with
-`fields`). Without them the answer is **400**; service errors are relayed.
+The client sends `ai_rag.embeddings` (with a string `input`) and `ai_rag.vector_search`
+(with a string `fields`). Without them the answer is **400**. Service errors are relayed
+with their status. Each service call has 60 seconds; the timeout is not configurable.
 
 ## Variables and metrics
 
@@ -717,12 +825,15 @@ After the call, these variables can be used in loggers and in `vars` conditions:
 | --- | --- |
 | `request_type` | `ai_chat`, `ai_stream` or `traditional_http` |
 | `llm_model` | Model sent to the provider |
+| `request_llm_model` | Model the client asked for |
 | `llm_prompt_tokens`, `llm_completion_tokens`, `llm_total_tokens` | Token counts |
 | `llm_cache_read_input_tokens`, `llm_cache_creation_input_tokens`, `llm_reasoning_tokens` | Detailed counts, when the provider gives them |
-| `llm_time_to_first_token` | Milliseconds until the first byte of the answer |
-| `llm_stream`, `llm_tool_count`, `llm_has_tool_calls`, `llm_end_user_id` | About the request and answer |
-| `llm_content_risk_level` | The moderation plugins' result, such as `none` or `high` |
+| `llm_time_to_first_token` | Milliseconds until the first bytes of a stream, or until a plain answer was read whole |
+| `llm_stream`, `llm_tool_count`, `llm_has_tool_calls`, `llm_end_user_id` | About the request and answer: `llm_tool_count` is the length of `tools`; `llm_end_user_id` comes from the body's `safety_identifier`, else `user` (Anthropic: `metadata.user_id`) |
+| `llm_content_risk_level` | The moderation plugins' result: `none` or `high` for Comprehend, Aliyun's level (`none` to `max`); empty when neither ran |
 
-The Prometheus endpoint adds `fuseone_gw_llm_prompt_tokens_total` and
-`fuseone_gw_llm_completion_tokens_total` (by route, node and model), and
-`fuseone_gw_llm_latency_seconds` (by route, node and `type`: `total` until the answer starts, `ttft` until the first event of a stream).
+The Prometheus endpoint (port 9091 of the data plane) adds
+`fuseone_gw_llm_prompt_tokens_total` and `fuseone_gw_llm_completion_tokens_total` (by
+`route`, `node` (the instance), `provider` and `model`, cut at 128 characters), and
+`fuseone_gw_llm_latency_seconds` (by `route`, `node` and `type`: `total` until the answer
+ends, `ttft` until the first bytes of a stream; only answers with a status below 400).

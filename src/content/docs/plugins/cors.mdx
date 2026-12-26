@@ -1,0 +1,167 @@
+---
+title: cors
+description: Answer CORS preflights and add the Access-Control headers, so browsers on other origins can call the API.
+---
+
+`cors` lets web pages on other origins call your API from a browser. It answers the
+preflight (`OPTIONS`) itself and adds the `Access-Control-*` headers to every answer.
+It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- A single-page app on `https://app.example.com` calls an API on `https://api.example.com`.
+- Several front ends (production, staging, preview deployments) share one API: list them,
+  or match them with a regex.
+- A browser app sends cookies or an `Authorization` header to the API
+  (`allow_credential`).
+- Front-end monitoring needs resource timings of API calls (`timing_allow_origins`).
+
+CORS is not access control. It tells browsers which pages may read the answers; it does
+not stop a request. A client that is not a browser (curl, a script, a server) ignores it.
+To refuse callers, use authentication, [`ip-restriction`](/plugins/access-restrictions/)
+or [`referer-restriction`](/plugins/access-restrictions/). For forged requests from a
+browser that carries the user's cookies, add [`csrf`](/plugins/csrf/).
+
+## How it works
+
+`cors` runs in the rewrite phase at priority 4000, before the authentication plugins.
+
+1. If `allow_origins` is not `*`, the answer gets `Vary: Origin` (appended).
+2. The request's `Origin` is compared with the allowed origins. When it is allowed, the
+   answer gets `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods`,
+   `Access-Control-Max-Age`, `Access-Control-Allow-Headers`, and, when configured,
+   `Access-Control-Expose-Headers` and `Access-Control-Allow-Credentials: true`.
+   An origin that is not allowed gets none of them; the request still goes on.
+3. If `timing_allow_origins` (or its regex form) allows the origin, `Timing-Allow-Origin`
+   is added.
+4. Every `OPTIONS` request is answered here: `200`, empty body,
+   `Content-Type: text/plain`, with the headers above. It never reaches the upstream or
+   the authentication plugins, so preflights need no credentials.
+
+The headers are set on proxied answers and on answers from other plugins (a 401 from an
+auth plugin carries them too), so the browser can read the error.
+
+How origins match:
+
+| `allow_origins` | Result |
+| --- | --- |
+| `*` (default) | `Access-Control-Allow-Origin: *` for everyone, even without an `Origin` header |
+| `**` | The request's `Origin` echoed back (`*` when there is none) |
+| `null` | Only the literal origin `null` (sandboxed iframes, `file://` pages) |
+| `https://a.test` | That origin, compared exactly |
+| `https://a.test,https://b.test` | The request's origin when it is in the list. No spaces around the commas |
+
+With `allow_origins_by_regex`, the regexes decide and `allow_origins` is ignored (it must
+still be valid). A regex matches anywhere in the origin, so anchor it: `^https://.*\.example\.com$`.
+
+On [gRPC-Web](/fuseone-gw/grpc-web/) routes, the grpc-web handler leaves CORS headers to
+this plugin when it allowed the origin.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allow_origins` | `*` | `*`, `**`, `null`, or one or more origins `scheme://host[:port]` separated by commas |
+| `allow_origins_by_regex` | | List of regexes matched against `Origin`; when set, `allow_origins` is ignored. Must not be empty |
+| `allow_methods` | `*` | Value of `Access-Control-Allow-Methods`. `**` sends `GET,POST,PUT,DELETE,PATCH,HEAD,OPTIONS,CONNECT,TRACE` |
+| `allow_headers` | `*` | Value of `Access-Control-Allow-Headers`. `**` echoes the request's `Access-Control-Request-Headers` |
+| `expose_headers` | | Value of `Access-Control-Expose-Headers`; empty or absent sends none |
+| `max_age` | `5` | Seconds the browser may cache the preflight (`Access-Control-Max-Age`) |
+| `allow_credential` | `false` | Send `Access-Control-Allow-Credentials: true`. Then no other field may be `*` |
+| `timing_allow_origins` | | Origins for `Timing-Allow-Origin`, same format as `allow_origins` |
+| `timing_allow_origins_by_regex` | | Regexes for `Timing-Allow-Origin`; win over `timing_allow_origins` |
+
+Configurations that are refused (the route answers 503):
+
+- `allow_credential: true` with `*` in `allow_origins`, `allow_methods`, `allow_headers`,
+  `expose_headers` or `timing_allow_origins`;
+- an origin list that is not `scheme://host` items separated by commas (`a.test`,
+  `https://a.test, https://b.test` with a space);
+- a regex that does not compile (Rust `regex` syntax: no lookaround or backreferences);
+- `allow_origins_by_metadata`, which fuseone-gw does not support.
+
+## Examples
+
+A browser app with cookies, on two known origins:
+
+```json
+{
+  "plugins": {
+    "cors": {
+      "allow_origins": "https://app.example.com,https://admin.example.com",
+      "allow_methods": "GET,POST,PUT,DELETE",
+      "allow_headers": "Content-Type,Authorization,X-Request-Id",
+      "expose_headers": "X-Request-Id",
+      "max_age": 600,
+      "allow_credential": true
+    }
+  }
+}
+```
+
+```bash
+curl -i -X OPTIONS https://api.example.com/orders \
+  -H 'Origin: https://app.example.com' \
+  -H 'Access-Control-Request-Method: POST'
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/plain
+Vary: Origin
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: GET,POST,PUT,DELETE
+Access-Control-Max-Age: 600
+Access-Control-Expose-Headers: X-Request-Id
+Access-Control-Allow-Headers: Content-Type,Authorization,X-Request-Id
+Access-Control-Allow-Credentials: true
+```
+
+The same request from `https://evil.example` gets `200` with only `Vary: Origin`, and
+the browser refuses to send the real request.
+
+Every preview deployment of a front end, matched by a regex:
+
+```json
+{
+  "plugins": {
+    "cors": {
+      "allow_origins_by_regex": ["^https://[a-z0-9-]+\\.preview\\.example\\.com$"],
+      "allow_methods": "GET,POST",
+      "allow_headers": "Content-Type"
+    }
+  }
+}
+```
+
+A public, read-only API that any page may read, without credentials:
+
+```json
+{
+  "plugins": {
+    "cors": { "allow_methods": "GET,HEAD", "max_age": 3600 }
+  }
+}
+```
+
+## Good practices
+
+- List the origins you serve. `*` is fine for public data without credentials; it is
+  wrong for anything a logged-in user reads.
+- Never pair `allow_origins: "**"` with `allow_credential: true`. The gateway accepts it
+  (`**` is not `*`), but it lets any site read your users' authenticated answers.
+- Anchor regexes with `^` and `$`, and escape the dots. `example\.com` alone also matches
+  `https://example.com.evil.net`.
+- Raise `max_age` (600 to 3600) so browsers do not send a preflight before every call.
+- Put `cors` on the route or service, not on a consumer: preflights carry no credentials,
+  so a consumer's plugins never run for them.
+- If a shared cache sits in front of the gateway and you use only
+  `allow_origins_by_regex`, add `Vary: Origin` yourself (for example with
+  `response-rewrite`): the plugin adds it only when `allow_origins` is not `*`.
+
+## Limits and differences
+
+- `allow_origins_by_metadata` is not supported; a route using it answers 503.
+- Regexes use Rust's `regex` engine: linear time, no lookaround or backreferences.
+- Every `OPTIONS` request on the route is answered by the plugin, not only CORS
+  preflights. An API that serves `OPTIONS` itself needs a route without `cors` for it.

@@ -1,0 +1,109 @@
+---
+title: request-id
+description: Give every request an ID header, passed to the upstream and returned to the client, to follow a request across logs and services.
+---
+
+`request-id` gives every request an ID in a header (`X-Request-Id` by default). The
+header goes to the upstream and, by default, back to the client, so one value ties
+together the client's report, the gateway's log and the services' logs. A request that
+already carries the header keeps its value. It keeps the configuration format of the
+APISIX plugin of the same name.
+
+## When to use it
+
+- **Support tickets**: a client quotes the `X-Request-Id` of a failed call and you find
+  it in every log.
+- **Correlate logs across services** that pass the header on to the services they call.
+- **Idempotency and deduplication** in backends that need a unique value per request.
+- **Time-ordered IDs** (`uuidv7`, `ksuid`) that sort by creation time in databases and
+  log stores.
+
+For distributed traces with spans and timings, use the [tracing plugins](/plugins/tracing/);
+request-id is a single value, not a trace.
+
+## How it works
+
+request-id runs in the rewrite phase at priority 12015, before nearly every other plugin,
+so that the ID exists before authentication, limits and logging.
+
+- If the request has the header with a non-empty value, that value is kept and sent
+  upstream unchanged.
+- Otherwise the gateway generates an ID with `algorithm` and sets the header on the
+  request sent upstream.
+- With `include_in_response` (the default), the same value is set on the response to
+  the client, unless the response already has that header.
+
+| Algorithm | Example | Notes |
+| --- | --- | --- |
+| `uuid` | `3f2b8c1e-9a4d-4f6b-8e2a-5c7d9b0a1e34` | Random (version 4) UUID |
+| `uuidv7` | `0194f6a2-7c3e-7b1d-9f20-4a6e8c2d1b57` | Time-ordered UUID: the first 48 bits are the Unix time in milliseconds |
+| `nanoid` | `V1StGXR8_Z5jdHi6B-myT` | 21 URL-safe characters |
+| `ksuid` | `2NQx0yJwqYz8mB3kH5vTpL9cRdA` | 27 base62 characters, ordered by second |
+| `range_id` | `aZ3kP9qL2mX8vB4n` | `length` characters drawn from `char_set` |
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `header_name` | `X-Request-Id` | Header that carries the ID |
+| `include_in_response` | `true` | Also set the header on the response |
+| `algorithm` | `uuid` | `uuid`, `uuidv7`, `nanoid`, `ksuid` or `range_id` |
+| `range_id.length` | `16` | Characters in a `range_id`, at least 6 |
+| `range_id.char_set` | letters and digits | Characters to draw from, at least 6 |
+
+## Examples
+
+A UUID on every request, returned to the client:
+
+```json
+{
+  "request-id": {}
+}
+```
+
+```console
+$ curl -si localhost:9080/orders | grep -i request-id
+X-Request-Id: 3f2b8c1e-9a4d-4f6b-8e2a-5c7d9b0a1e34
+$ curl -si -H 'X-Request-Id: my-own-id' localhost:9080/orders | grep -i request-id
+X-Request-Id: my-own-id
+```
+
+Time-ordered IDs in a header the backends already log, not sent to clients:
+
+```json
+{
+  "request-id": {
+    "header_name": "X-Correlation-Id",
+    "algorithm": "uuidv7",
+    "include_in_response": false
+  }
+}
+```
+
+Short IDs that are easy to read over the phone, without look-alike characters:
+
+```json
+{
+  "request-id": {
+    "algorithm": "range_id",
+    "range_id": { "length": 10, "char_set": "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" }
+  }
+}
+```
+
+## Good practices
+
+- **Enable it as a global rule** so that every route, including the ones that answer
+  from plugins, gets an ID.
+- **Do not trust a client's ID.** The plugin keeps a value the client sent, so the ID is
+  neither guaranteed unique nor safe for authorization, or for deduplication across
+  clients. Treat it as a correlation value only.
+- **Have every service pass it on** to the services it calls and write it in its logs;
+  the ID is only as useful as the logs that carry it.
+- **Pick `uuidv7` or `ksuid` for IDs stored in databases**: they sort by time and index
+  better than random UUIDs.
+
+## Observability
+
+The ID is the header named by `header_name`, on the upstream request and, with
+`include_in_response`, on the response.

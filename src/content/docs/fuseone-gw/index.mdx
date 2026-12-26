@@ -1,80 +1,135 @@
 ---
 title: fuseone-gw
-description: FuseOne's own data plane, in Rust on Pingora. Experimental.
+description: The data plane of FuseOne API Gateway, in Rust on Pingora - what it does, how it runs, the order plugins run in, platform flows, lists and secrets.
 ---
 
-import { Aside } from "@astrojs/starlight/components";
+fuseone-gw is the gateway of FuseOne API Gateway: the data plane that serves every API
+request. It is written in Rust on Cloudflare's [Pingora](https://github.com/cloudflare/pingora),
+and gets its configuration from FuseOne's control plane over mutual TLS. It holds no
+database credentials and keeps nothing on disk but an optional cache of its last
+configuration.
 
-<Aside type="caution" title="In development">
-fuseone-gw is not ready for production. Apache APISIX remains the default and recommended
-gateway. fuseone-gw is opt-in, for evaluation.
-</Aside>
+## What it does
 
-fuseone-gw is a data plane written in Rust on Cloudflare's
-[Pingora](https://github.com/cloudflare/pingora). It is meant to replace APISIX (nginx and
-OpenResty) with a memory-safe gateway, configured from PostgreSQL through FuseOne's control
-plane, without etcd.
+- **Routing** on hosts, paths, methods, `vars` conditions and client addresses, with
+  routes, services, upstreams, consumers, consumer groups, plugin configs and plugin
+  metadata. The configuration format is APISIX's, so existing definitions carry over (see
+  [Migrating from APISIX](/fuseone-gw/differences/)).
+- **[Plugins](/fuseone-gw/plugins/)**: authentication (key, JWT, Basic, HMAC, LDAP,
+  OpenID Connect, client certificates), rate limiting, transformations, security, loggers,
+  caching, gRPC, the AI gateway and the [FuseOne plugins](/plugins/), JavaScript
+  [`script`](/plugins/script/) included.
+- **[Platform flows](#platform-flows)** that every API runs, and **[lists](#lists)** that
+  many policies share.
+- **[Load balancing](/fuseone-gw/load-balancing/)** by weighted round robin or consistent
+  hashing, and [health checks and retries](/fuseone-gw/health-checks/), active and
+  passive.
+- **[gRPC](/fuseone-gw/grpc/)** over HTTP/2, with or without TLS,
+  [gRPC-Web](/fuseone-gw/grpc-web/) for browsers and
+  [gRPC transcoding](/fuseone-gw/grpc-transcode/) for HTTP and JSON clients;
+  [WebSocket](#websocket).
+- A **[stream proxy](/fuseone-gw/stream-proxy/)** for TCP and UDP services (databases,
+  brokers, DNS...), with TLS termination and passthrough by SNI, whose ports open and close
+  as stream routes need them, without a restart.
+- **[TLS](/fuseone-gw/tls/)** with SNI certificates, client certificates (mTLS) and
+  post-quantum key exchange (X25519MLKEM768) by default.
+- A **[response cache](/fuseone-gw/response-cache/)** in memory or on disk, GraphQL
+  queries included.
+- A **web application firewall** running the OWASP Core Rule Set on the routes bound to a
+  WAF profile.
+- **Observability**: Prometheus [metrics](/observability/#metrics) for every request,
+  OpenTelemetry traces, [syslog](/fuseone-gw/syslog/) and the other loggers, and its own
+  [log store](/fuseone-gw/log-store/) on a bucket.
 
-## What works
+## Running a data plane
 
-- APISIX-compatible routing, upstreams, services, consumers, consumer groups, plugin
-  configs, global rules and plugin metadata.
-- The APISIX plugins FuseOne uses, and every [FuseOne plugin](/plugins/). See
-  [Plugin support](/fuseone-gw/plugins/).
-- [Load balancing](/fuseone-gw/load-balancing/) by weighted round robin or consistent
-  hashing (`chash`, with APISIX's ring), and upstream
-  [health checks and retries](/fuseone-gw/health-checks/), active and passive.
-- [gRPC](/fuseone-gw/grpc/) over HTTP/2, with or without TLS,
-  [gRPC-Web](/fuseone-gw/grpc-web/) for browsers,
-  [gRPC transcoding](/fuseone-gw/grpc-transcode/) for HTTP and JSON clients, and a
-  [response cache](/fuseone-gw/response-cache/).
-- A [stream proxy](/fuseone-gw/stream-proxy/) for TCP and UDP services (databases,
-  brokers, DNS...), with TLS termination and passthrough by SNI, `traffic-split` and
-  [`syslog`](/fuseone-gw/syslog/), whose ports open and close as stream routes need them,
-  without a restart.
-- TLS with SNI certificates and post-quantum key exchange. See
-  [TLS and post-quantum](/fuseone-gw/tls/).
-- The [AI gateway](/ai-gateway/): LLM providers with fallback, token budgets and prompt
-  policies.
-- Its own control plane: the configuration lives in PostgreSQL and is streamed to the data
-  planes over mutually authenticated gRPC. Data planes keep serving their last
-  configuration when the control plane is down.
-- The same plugin execution order as APISIX 3.21.
-
-A conformance bench sends the same requests to APISIX and fuseone-gw and compares status,
-headers and bodies: **1404 of 1404 cases behave identically**. Where fuseone-gw differs on
-purpose, [Differences from APISIX](/fuseone-gw/differences/) lists it.
-
-## What is missing
-
-- Production hardening, a published image and a Helm chart.
-
-## Try it
-
-Start the platform with the `fuseone-gw` profile. fuseone-gw serves the same routes as
-APISIX on port 9081, and its metrics on 9095:
-
-```bash
-docker compose --profile fuseone-gw up -d
-curl http://localhost:9081/your/route     # fuseone-gw
-curl http://localhost:9080/your/route     # APISIX
-```
-
-To run the binary yourself:
+In the platform, the [Helm chart](/install/helm/) and the
+[Compose setup](/install/docker-compose/) run fuseone-gw for you. To run the binary
+yourself, give it the control plane's address and the certificate issued for its
+environment (`control-plane dp issue`):
 
 ```bash
 fuseone-gw --control-plane cp.example.com:9443 \
   --control-plane-ca ca.crt --control-plane-cert edge-1.crt --control-plane-key edge-1.key \
-  --control-plane-cache /var/lib/fuseone-gw/config.json
-fuseone-gw --admin-url http://apisix:9180 --admin-key "$KEY"   # or --config snapshot.json
-fuseone-gw ... --listen-tls 0.0.0.0:9443 --tls-cert-dir /etc/fuseone/certs
+  --control-plane-cache /var/lib/fuseone-gw/config.json \
+  --listen-tls 0.0.0.0:9443
 ```
 
-`--help` lists every option; each has a `FUSEONE_GW_*` environment variable.
+Every option has a `FUSEONE_GW_*` environment variable (`--listen-tls` is
+`FUSEONE_GW_LISTEN_TLS`); `fuseone-gw --help` lists them all. The ones you are most
+likely to need:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--control-plane` | | The control plane, `host:port` |
+| `--control-plane-ca`, `--control-plane-cert`, `--control-plane-key` | | The control plane's CA (the only one trusted for it), and this data plane's certificate and key |
+| `--control-plane-server-name` | the host of `--control-plane` | Name the control plane's certificate must carry |
+| `--control-plane-cache` | | File keeping the last configuration received, served at startup when the control plane cannot be reached. It holds TLS private keys: mode 0600, protect the volume |
+| `--control-plane-startup-timeout-secs` | `30` | How long to wait for the control plane at startup before falling back to the cache |
+| `--listen` | `0.0.0.0:9080` | HTTP listener. It also takes HTTP/2 without TLS (h2c) for gRPC clients, unless `--http2 false` |
+| `--listen-tls` | | HTTPS listener (TLS 1.2 and 1.3, HTTP/2 by ALPN), with the certificates of the configuration |
+| `--tls-cert-dir` | | Extra `<name>.crt` / `<name>.key` pairs, watched for changes |
+| `--metrics-listen` | `127.0.0.1:9091` | Prometheus `/metrics` |
+| `--trusted-addresses` | none | Proxies in front of the gateway (addresses or CIDRs): their `X-Forwarded-*` headers are believed |
+| `--real-ip-header` | | The header those proxies name the client in (`X-Forwarded-For`, `CF-Connecting-IP`...) |
+| `--uri-params` | off | Route URIs take `:name` parameters (`/users/:id`) |
+| `--stream-ports`, `--stream-udp-ports` | | Ports stream routes may open; see [Stream proxy](/fuseone-gw/stream-proxy/) |
+| `--proxy-cache` | two default zones | Response cache zones; see [Response cache](/fuseone-gw/response-cache/#configuring-the-zones) |
+| `--log-store`, `--log-store-token` | | Send access records to the [log store](/fuseone-gw/log-store/) |
+| `--waf-rules` | | The WAF's SecLang rule file (the Core Rule Set). Routes bound to a profile are not served without it |
+| `--geoip-database` | the control plane's | A MaxMind database of its own, for `geoip-restriction` and the `geoip_*` variables |
+| `--upstream-timeout-secs` | `60` | Upstream connect, send and read timeout when the upstream sets none |
+| `--shutdown-grace-secs` | `300` | On SIGTERM, how long requests under way get to finish. Keep it under the orchestrator's kill timeout (the chart sets 30) |
+| `--threads` | one per CPU | Worker threads |
+
+`--config snapshot.json` runs the gateway from a JSON file instead of a control plane,
+which suits tests and local experiments.
+
+### Client connections
+
+The limits follow nginx's defaults:
+
+| Limit | Default | Option |
+| --- | --- | --- |
+| Request headers sent within | 60 s | `--client-header-timeout-secs` |
+| Idle kept-alive connection, HTTP/2 included | 60 s | `--keepalive-timeout-secs` |
+| Requests per HTTP/1.1 connection | 1000 | `--keepalive-requests` |
+| Request line, one header line, all headers | 8 KiB, 8 KiB, 32 KiB (then 414 or 400) | |
+
+A `Transfer-Encoding` other than `chunked` is answered 501. Header names with characters
+outside the token set, the absolute form (`GET http://host/path`) and HTTP/0.9 are
+answered 400.
+
+### The client's address behind proxies
+
+Behind an ingress, a load balancer or a CDN, the connection comes from the last proxy.
+With `--real-ip-header`, the gateway takes the client from the header those proxies set,
+but only on connections from `--trusted-addresses`:
+
+```bash
+fuseone-gw --trusted-addresses 10.0.0.0/8 --real-ip-header X-Forwarded-For
+```
+
+The address is taken as the request comes in, before the route is chosen, so routes'
+`remote_addrs` and `vars`, platform flows, the WAF, every plugin and the logs see the
+client. `X-Forwarded-For` is read right to left: the first address that is not a trusted
+proxy is the client, so what a client writes on the left is not believed. Stream routes
+keep the connection's address.
+
+## Request paths
+
+Routes are matched on the normalized path: `%XX` decoded, `.` and `..` segments resolved,
+repeated slashes merged; matching is case-sensitive. A path that cannot be normalized (a
+bad `%` escape, `%00`, `..` above the root) is answered 400. So `/public/../admin` is
+routed, authorized and proxied as `/admin`, never through the `/public/*` route.
+
+Route URIs are exact (`/health`), prefixes (`/api/*`) or patterns (`*name`). With
+`--uri-params`, `:name` matches one segment and its value is the variable
+`uri_param_<name>`. Exact URIs win, then the longest literal start, then priority. Among
+the routes that match host, path and method, the first whose `vars` and `remote_addrs`
+accept the request wins.
 
 ## Execution model
-
-Same order as APISIX 3.21:
 
 1. global rules, rewrite phase
 2. route plugins (route, then plugin config, then service), rewrite phase
@@ -83,5 +138,130 @@ Same order as APISIX 3.21:
 4. global rules, access phase
 5. merged plugins, access phase
 
-A route, global rule or consumer whose plugins cannot be built (unknown plugin, invalid
-configuration) answers 503 instead of running without them.
+[Platform flows](#platform-flows) add two steps to each phase: `pre` flows run right after
+global rules, and `post` flows right after the route's (and the consumer's) plugins.
+
+Within a phase, plugins run by priority, highest first. On the response, the same chain
+runs its header, body and log phases, on proxied answers and on plugin replies alike. A
+plugin that rewrites the body gets it whole.
+
+A plugin's `_meta.disable` turns it off; `_meta.filter` (a `vars` expression) runs it only
+on the requests that match.
+
+A route, platform flow, global rule or consumer whose plugins cannot be built (unknown
+plugin, invalid configuration, missing plugin config or consumer group) answers **503**
+instead of running without them. The data plane's report names each such resource and
+why, and the console shows them on the **Data Planes** page.
+
+## Platform flows
+
+Policies the platform runs on every API, which an API can neither override nor turn off:
+a deny list, a security header, a platform-wide rate limit, authentication for a whole
+domain, a WAF profile. The console edits them under **Platform Flows**.
+
+```json
+{"platform_flows": [
+  {"id": "deny-internal", "name": "Internal paths stay internal",
+   "stage": "pre", "priority": 100, "uris": ["/internal/*", "/admin/*"],
+   "plugins": {"ip-restriction": {"whitelist": ["10.0.0.0/8"]}}},
+  {"id": "hsts", "stage": "post",
+   "plugins": {"response-rewrite": {"headers": {"set": {"Strict-Transport-Security": "max-age=31536000"}}}}}
+]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `stage` | `pre` (default): before the route's plugins. `post`: after them |
+| `priority` | Higher runs first within its stage; ties by `id` |
+| `uris`, `hosts`, `methods` | As on routes; empty means any |
+| `vars` | Conditions, as on routes |
+| `status` | `0` turns the flow off |
+| `plugins` | Any plugin, configured as on a route (`_meta.filter` included) |
+
+- **Order**, in each phase: `pre` flows, then the route (merged with the consumer's
+  plugins once known), then `post` flows.
+- **Enforced.** A flow's plugins are their own instances, with their own state: a flow's
+  `limit-count` counts across every route it covers. A route that configures, or
+  disables, a plugin of the same name changes only its own copy.
+- **Only matched traffic.** Flows run on requests that matched a route; a request that
+  matches none gets 404 and nothing else.
+- **Authentication** in a `pre` flow identifies the consumer for every route it covers.
+- **Fail closed.** A flow that cannot be built makes every request it applies to answer
+  503.
+
+Global policies are platform flows too: a `pre` flow with no condition runs exactly where
+a global rule would. The platform's own flow, `fuseone_platform` (request ID, metrics,
+tracing, set from the tracing settings), runs first and is read-only.
+
+## Lists
+
+Named sets of values that many policies share: office networks, partner ranges, blocked
+countries, unwanted user agents. Edit a list once and every policy naming it follows. The
+console edits them under **Lists**.
+
+```json
+{"lists": [
+  {"id": "offices", "name": "Office networks", "kind": "ip",
+   "items": [{"value": "10.1.0.0/16", "comment": "Recife"}, {"value": "2001:db8::/32"}]},
+  {"id": "latam", "kind": "country", "items": [{"value": "BR"}, {"value": "AR"}]}
+],
+ "routes": [{"id": "admin", "uri": "/admin/*", "plugins": {
+   "ip-restriction": {"whitelist": ["$list://offices", "192.0.2.7"]},
+   "geoip-restriction": {"allow": ["$list://latam", {"continent": "EU"}]}}}]}
+```
+
+| `kind` | Entries |
+| --- | --- |
+| `ip` | An IPv4 or IPv6 address or CIDR range |
+| `country` | An ISO 3166-1 alpha-2 code, uppercase (`BR`) |
+| `string` | Any text, 1 to 512 bytes, trimmed |
+
+An array item that is exactly `"$list://<id>"`, in the plugins of any resource, is
+replaced by the list's values before the plugin is built. A plugin naming a list that is
+missing, or holding an entry its kind refuses, is not built: its route answers 503 rather
+than let traffic through with a shorter list. IP lists of up to 100 000 entries are
+looked up by binary search.
+
+## Secrets
+
+Plugin settings and certificates can name a secret instead of holding it:
+`$env://NAME` (`$env://NAME/field` for a field of a JSON value) or
+`$secret://<manager>/<id>/<key>`, where `<manager>/<id>` is a **Secrets** resource:
+
+| Manager | Settings | Key |
+| --- | --- | --- |
+| `vault` | `uri`, `prefix`, `token`, `namespace` | `<path>/<field>` of the KV engine under `prefix` (versions 1 and 2) |
+| `aws` | `access_key_id`, `secret_access_key`, `session_token`, `region`, `endpoint_url` | `<secret>` or `<secret>/<field>` (Secrets Manager) |
+| `gcp` | `auth_config` (service account) or `auth_file`, `ssl_verify` | `<secret>` or `<secret>/<field>` (Secret Manager, latest version) |
+
+A reference may follow literal text, to the end of the value:
+`"Authorization": "Bearer $secret://vault/1/openai/key"`. Each data plane resolves the
+references itself when it builds a configuration; values are kept 300 seconds, a missing
+one 60, and a value whose refresh fails is kept until the manager answers again. The
+backend seals the managers' credentials in PostgreSQL with `GATEWAY_CONFIG_KEY`.
+
+With `"auth_method": "workload_identity"`, a manager carries no credentials at all: each
+data plane uses the identity of the workload it runs as (Vault's Kubernetes auth, AWS
+IRSA, EKS Pod Identity or the instance role, GKE workload identity or the VM's service
+account). Give that identity to the data planes' service account, not the control
+plane's.
+
+## WebSocket
+
+A route with `enable_websocket: true` (or whose service has it) passes an HTTP/1.1
+upgrade on: after the upstream's `101`, the connection is a tunnel both ways until either
+side closes it. Elsewhere the upstream gets the request without `Upgrade`.
+
+```json
+{"id": "chat", "uri": "/chat/ws", "enable_websocket": true, "upstream_id": "chat"}
+```
+
+## Request bodies
+
+Plugins that read the request body (request-validation with a `body_schema`, hmac-auth
+with `validate_request_body`, forward-auth with `POST`, the GraphQL guards,
+threat-protection, the WAF) get it before any plugin runs, up to the plugin's own limit.
+On those routes, a body without a declared length (HTTP/1.1 chunked, HTTP/2 without
+`content-length`) over 64 KiB answers **413**; with `Content-Length`, bodies of any size up
+to the plugin's limit are sent whole. Upstream failures answer 502 or 504 and run the
+response phases.

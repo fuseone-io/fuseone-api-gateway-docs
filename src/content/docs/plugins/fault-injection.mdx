@@ -1,0 +1,129 @@
+---
+title: fault-injection
+description: Delay or fail a share of requests on purpose, optionally only those that match a condition, to test how clients and services handle errors.
+---
+
+`fault-injection` makes the gateway misbehave on purpose: it delays requests, answers
+them with an error instead of proxying, or both, for a percentage of the requests or
+only those that match a condition. It keeps the configuration format of the APISIX
+plugin of the same name.
+
+## When to use it
+
+- **Test client timeouts and retries**: add 3 seconds to 10% of the requests and check
+  that the mobile app shows a spinner, not a crash.
+- **Chaos tests in staging**: fail 5% of the calls to a dependency with 503 and watch the
+  callers' circuit breakers and fallbacks.
+- **Rehearse an outage for one tester**: only requests with `X-Chaos: on` fail.
+- **Check alerts and dashboards**: inject 500s and confirm that the error-rate alert
+  fires.
+
+To answer a route with fixed content because the backend does not exist yet, use
+[mocking](/plugins/mocking/). To stop calling a backend that really fails, use
+[api-breaker](/plugins/api-breaker/).
+
+## How it works
+
+fault-injection runs in the rewrite phase at priority 11000, before authentication and
+almost every other plugin: an aborted request never reaches the auth or limit plugins.
+
+- **`delay`**: when its condition holds, the request waits `duration` seconds. Delays of
+  all plugins are added and waited once, after the plugins ran, before the request is
+  proxied or answered.
+- **`abort`**: when its condition holds, the gateway answers `http_status` instead of
+  proxying. With `body`, the body is sent as `text/plain` (it may hold `$var`
+  variables); without it, a plain error page. `headers` are added to the answer, so
+  they cannot replace its `Content-Type`.
+
+Both can be set: a request may be delayed and then aborted.
+
+Each fault's condition is its `percentage` and its `vars`, both of which must hold:
+
+- `percentage`: the share of requests affected, drawn at random per request. Unset means
+  every request.
+- `vars`: a list of expressions; the fault applies when any of them holds. Each
+  expression is a list of conditions that must all hold, as in route `vars`. An empty
+  list never holds.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `abort.http_status` | required with `abort` | Status sent, 200 or more |
+| `abort.body` | | Body sent as `text/plain`; may hold `$var` |
+| `abort.headers` | | Headers added to the answer, `{"name": "value"}`; values are strings or numbers and may hold `$var` |
+| `abort.percentage` | every request | Share of requests aborted, 0 to 100 |
+| `abort.vars` | | Up to 20 expressions; any of them selects the request |
+| `delay.duration` | required with `delay` | Seconds to wait, >= 0 (`0.5` is 500 ms) |
+| `delay.percentage` | every request | Share of requests delayed, 0 to 100 |
+| `delay.vars` | | Up to 20 expressions; any of them selects the request |
+
+At least one of `abort` and `delay` must be set.
+
+## Examples
+
+Fail 5% of the requests with 503 and a marker header:
+
+```json
+{
+  "fault-injection": {
+    "abort": {
+      "http_status": 503,
+      "body": "injected fault",
+      "headers": { "X-Fault-Injected": "true" },
+      "percentage": 5
+    }
+  }
+}
+```
+
+Add two seconds to 20% of the requests:
+
+```json
+{
+  "fault-injection": {
+    "delay": { "duration": 2, "percentage": 20 }
+  }
+}
+```
+
+Fail only the tester's requests, chosen by a header or by an argument:
+
+```json
+{
+  "fault-injection": {
+    "abort": {
+      "http_status": 500,
+      "body": "chaos test for $http_x_tester",
+      "vars": [
+        [["http_x_chaos", "==", "on"]],
+        [["arg_chaos", "==", "on"]]
+      ]
+    }
+  }
+}
+```
+
+```console
+$ curl -s localhost:9080/orders
+[{"id":1}]
+$ curl -s -H 'X-Chaos: on' -H 'X-Tester: ana' localhost:9080/orders
+chaos test for ana
+```
+
+## Good practices
+
+- **Keep it out of production routes**, or limit it with `vars` to requests that only
+  testers can produce. A forgotten `percentage: 100` is an outage.
+- **Remember it runs before authentication**: an abort answers even unauthenticated
+  requests, and a condition on `consumer_name` never holds because the consumer is not
+  known yet. Select by header, argument or address instead.
+- **Prefer a dedicated route or a global rule with `vars`** for chaos tests, so that
+  they are switched off in one place.
+- **Delays hold connections.** A long delay on a busy route keeps many requests open in
+  the gateway; start with small percentages.
+
+## Observability
+
+Aborted requests appear in `fuseone_gw_http_status_total` with their `code`. They are not
+proxied, so they have no `node`.

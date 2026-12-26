@@ -73,8 +73,8 @@ calls `/grpc/helloworld.Greeter/SayHello`, and the service receives
 `/helloworld.Greeter/SayHello`.
 
 ```bash
-curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/greeter-web \
-  -H "X-API-KEY: $ADMIN_KEY" -d '{
+curl -X PUT http://localhost:8080/api/apisix/routes/greeter-web \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
     "uri": "/grpc/*",
     "methods": ["POST", "OPTIONS"],
     "plugins": {

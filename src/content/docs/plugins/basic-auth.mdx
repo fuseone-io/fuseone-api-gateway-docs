@@ -1,0 +1,115 @@
+---
+title: basic-auth
+description: Identify the consumer by an HTTP Basic username and password.
+---
+
+`basic-auth` checks the `Authorization: Basic` header against the usernames and
+passwords stored on consumers. It keeps the configuration format of the APISIX plugin of
+the same name.
+
+## When to use it
+
+- Internal tools, scripts and monitoring probes that only speak HTTP Basic.
+- Legacy clients you cannot change to send keys or tokens.
+- A quick password in front of a staging API.
+
+Pick another plugin when the passwords live in a directory:
+[ldap-auth](/plugins/ldap-auth/) checks the same header with an LDAP bind. For machine
+clients, [key-auth](/plugins/key-auth/) is simpler, and [hmac-auth](/plugins/hmac-auth/)
+never sends the secret at all.
+
+## How it works
+
+`basic-auth` runs in the rewrite phase, priority 2520.
+
+1. It reads `Authorization`, matches `Basic <base64>` (the word `Basic` in any case),
+   and decodes `username:password`. Whitespace is removed from both.
+2. It looks the username up among the consumers' `basic-auth` credentials and compares
+   the password in constant time.
+3. On a match, the request goes on as that consumer.
+
+```json
+{
+  "username": "reporting",
+  "plugins": {
+    "basic-auth": { "username": "reporting-bot", "password": "$secret://vault/1/reporting/password" }
+  }
+}
+```
+
+Refusals answer **401** with `WWW-Authenticate: Basic realm="basic"`, so browsers show
+their login prompt:
+
+| Case | Body |
+| --- | --- |
+| No `Authorization` header | `{"message":"Missing authorization in request"}` |
+| Not Basic, or not valid base64 `user:password` | `{"message":"Invalid authorization in request"}` |
+| Unknown user or wrong password | `{"message":"Invalid user authorization"}` |
+
+With `anonymous_consumer`, these cases go on as that consumer instead.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `hide_credentials` | `false` | Remove `Authorization` before proxying |
+| `realm` | `basic` | Realm of `WWW-Authenticate`: printable ASCII without `"` or `\`, 1 to 128 characters |
+| `anonymous_consumer` | | Consumer used when the credentials are missing or wrong |
+
+Credential on the consumer:
+
+| Field | Description |
+| --- | --- |
+| `username` | Required. Unique across consumers |
+| `password` | Required, not empty |
+
+## Examples
+
+Basic credentials checked and kept from the upstream, with a realm named after the API:
+
+```json
+{
+  "plugins": {
+    "basic-auth": { "hide_credentials": true, "realm": "reports" }
+  }
+}
+```
+
+```bash
+curl -i -u reporting-bot:s3cret https://api.example.com/reports
+# HTTP/1.1 200 OK
+
+curl -i -u reporting-bot:wrong https://api.example.com/reports
+# HTTP/1.1 401 Unauthorized
+# WWW-Authenticate: Basic realm="reports"
+# {"message":"Invalid user authorization"}
+```
+
+Health checks of a monitoring tool, allowed only for GET:
+
+```json
+{
+  "plugins": {
+    "basic-auth": { "hide_credentials": true },
+    "consumer-restriction": {
+      "allowed_by_methods": [{ "user": "monitoring", "methods": ["GET", "HEAD"] }]
+    }
+  }
+}
+```
+
+## Good practices
+
+- Basic sends the password on every request: serve the route over TLS only.
+- Set `hide_credentials: true` unless the upstream needs the header, so the password does
+  not reach upstream logs.
+- Store passwords as `$secret://` references. They are compared in clear text on the
+  gateway, so the reference keeps them out of the configuration database.
+- Rate-limit the route (`limit-count` keyed on the client address) to slow down password
+  guessing.
+
+## Limits and differences
+
+- Usernames and passwords lose their whitespace before the comparison, as in APISIX.
+- The consumer `credentials` resource is not supported yet: credentials live in the
+  consumer's `plugins`.

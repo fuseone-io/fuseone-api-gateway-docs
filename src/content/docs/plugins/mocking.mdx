@@ -1,0 +1,134 @@
+---
+title: mocking
+description: Answer a route with a fixed or generated response instead of calling an upstream - for API design, frontend work and tests.
+---
+
+`mocking` answers the request itself, without calling an upstream: with a fixed example
+that may hold request variables, or with random JSON generated from a JSON Schema. It
+keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- **Design first**: publish a route and its contract before the backend exists, so that
+  frontend and mobile teams can start.
+- **Stable test fixtures**: an integration test suite gets the same answer every time,
+  without the real dependency.
+- **Stand-ins for third-party APIs** in staging: a payment or shipping provider answered
+  by the gateway.
+- **Slow-dependency simulation**: a fixed answer after a delay, to test client timeouts.
+- **Retired endpoints**: answer `410 Gone` with an explanation.
+
+To fail or delay real traffic on purpose, use [fault-injection](/plugins/fault-injection/).
+To serve cached answers of a real upstream, use the
+[response cache](/fuseone-gw/response-cache/).
+
+## How it works
+
+mocking runs in the access phase at priority 10900: after the rewrite-phase plugins
+(authentication included), and before the route's other access-phase plugins: the limit
+plugins, api-breaker and traffic-split do not run on mocked requests. No upstream is
+called.
+
+- **`response_example`**: the body, sent as written. `$name` and `${name}` are replaced
+  with gateway variables (`$arg_id`, `$http_x_user`, `$uri`...).
+- **`response_schema`**: a JSON Schema of an object. Each request gets a new object with
+  every property of the schema: a property's `example` is used when it has one,
+  otherwise a random value of its `type` (`string`, `number`, `integer`, `boolean`,
+  `array` with 1 to 3 `items`, nested `object`). Other keywords (`required`, `enum`,
+  `format`, `minimum`...) are not used.
+- When both are set, `response_example` wins.
+
+The answer carries `content_type`, an `x-mock-by: fuseone-gw/<version>` header (unless
+`with_mock_header` is false) and the `response_headers`, whose values may hold
+variables. With `delay`, the answer is sent after that many seconds. Response plugins
+(response-rewrite, CORS, loggers) still run on it.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `response_example` | | Body, with `$var` references. One of `response_example` and `response_schema` is required |
+| `response_schema` | | JSON Schema of the object to generate (JSON content types only) |
+| `response_status` | `200` | Status, 100 or more |
+| `content_type` | `application/json;charset=utf8` | Media type: `application/json`, `application/xml`, `text/plain`, `text/html` or `text/xml`, with optional parameters |
+| `response_headers` | | `{"name": "value"}` added to the answer; values are strings or numbers and may hold `$var` |
+| `with_mock_header` | `true` | Send `x-mock-by` |
+| `delay` | `0` | Seconds to wait before answering, an integer |
+
+## Examples
+
+A fixed answer that echoes the requested ID:
+
+```json
+{
+  "mocking": {
+    "response_status": 200,
+    "response_example": "{\"id\": \"$arg_id\", \"name\": \"Sample product\", \"price\": 19.9}",
+    "response_headers": { "Cache-Control": "no-store" }
+  }
+}
+```
+
+```console
+$ curl -si 'localhost:9080/products?id=42'
+HTTP/1.1 200 OK
+Content-Type: application/json;charset=utf8
+x-mock-by: fuseone-gw/0.1.0
+Cache-Control: no-store
+
+{"id": "42", "name": "Sample product", "price": 19.9}
+```
+
+Random customers that follow the contract, for a frontend under development:
+
+```json
+{
+  "mocking": {
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "example": "Ana Souza" },
+        "active": { "type": "boolean" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "address": {
+          "type": "object",
+          "properties": { "city": { "type": "string", "example": "Recife" } }
+        }
+      }
+    }
+  }
+}
+```
+
+A retired endpoint:
+
+```json
+{
+  "mocking": {
+    "response_status": 410,
+    "content_type": "text/plain",
+    "response_example": "This endpoint was removed. Use /v2/orders.",
+    "with_mock_header": false
+  }
+}
+```
+
+## Good practices
+
+- **Give every schema property an `example`** when clients depend on realistic values;
+  random strings are 1 to 10 lowercase letters and random numbers go up to 10,000.
+- **Turn off `x-mock-by`** (`with_mock_header: false`) on answers real clients see, such
+  as the 410 above; keep it in development so that nobody mistakes a mock for the
+  backend.
+- **Keep authentication on mocked routes** that stand for protected APIs: it runs before
+  mocking, so clients exercise the same flow they will use for real.
+- **Do not put `$var` from client input in HTML answers**: values are inserted as sent,
+  without escaping.
+- **Use `delay` sparingly**: it holds the connection for that many seconds.
+
+## Limits and differences
+
+- `response_schema` with an XML content type is not supported: the route answers 503.
+  `response_example` works with any of the content types.
+- The mock header is `x-mock-by: fuseone-gw/<version>` (APISIX: `APISIX/<version>`).

@@ -1,0 +1,127 @@
+---
+title: graphql-complexity
+description: Give GraphQL fields a cost and refuse queries whose estimated cost is over a budget.
+---
+
+`graphql-complexity` estimates what a GraphQL query costs the server and refuses it with
+400 when the estimate is over `max_complexity`. Each field costs one point, or the price
+you give it, times the list size the query asks for.
+
+## When to use it
+
+- Public APIs where a shallow query can still be huge:
+  `{ products(first: 1000) { reviews { author { name } } } }`.
+- Schemas with a few expensive fields (full-text search, reports, aggregations) that
+  should count for more than a scalar.
+- A fair budget per request, next to a rate limit on requests per consumer.
+- Use [graphql-depth-limit](/plugins/graphql-depth-limit/) as well for deep queries, and
+  [graphql-allowlist](/plugins/graphql-allowlist/) when clients may send only known
+  queries.
+
+## How it works
+
+The plugin runs in the access phase at priority 504, after
+[graphql-depth-limit](/plugins/graphql-depth-limit/) and before
+[graphql-introspection-guard](/plugins/graphql-introspection-guard/). It reads the `query`
+field of a JSON request body, as described in
+[How they work](/plugins/graphql/#how-they-work); requests without one go through
+unchecked.
+
+The estimate is a scan of the query text, not an analysis against the schema:
+
+1. **Fields.** Every word that follows `{`, `,` or whitespace and comes before `{`, `(`,
+   `:`, `,`, `}` or whitespace counts as a field. The keywords `query`, `mutation`,
+   `subscription`, `fragment`, `on`, `true`, `false` and `null` do not count. Operation
+   names, aliases and some argument names do (the scan cannot tell them apart).
+2. **Cost.** Each field costs its entry in `field_costs`, or `default_field_cost`.
+3. **List size.** If the query has a `(`, the first `<list_size_argument>: N` anywhere in
+   it is the list size, and **every** field's cost is multiplied by it. Only literal
+   numbers count: `first: $n` (a variable) multiplies nothing.
+
+| Query (`field_costs`: `{"orders": 10}`) | Fields counted | Cost |
+| --- | --- | --- |
+| `{ me { id name } }` | `me`, `id`, `name` | 3 |
+| `query { me { id } }` | `me`, `id` | 2 |
+| `query GetOrders { orders(first: 20) { id total customer { name } } }` | `GetOrders`, `orders`, `id`, `total`, `customer`, `name` | (1 + 10 + 1 + 1 + 1 + 1) × 20 = 300 |
+
+A query over the budget answers:
+
+```
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"message":"GraphQL query complexity (300) exceeds maximum of 200"}
+```
+
+With `action: "log"`, the request goes on and the gateway logs
+`graphql-complexity: GraphQL query complexity (300) exceeds maximum of 200 (log-only mode)`.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `max_complexity` | `1000` | Highest cost allowed, at least 1 |
+| `default_field_cost` | `1` | Cost of a field not listed in `field_costs`, at least 0 |
+| `field_costs` | `{}` | Cost per field name, at least 0 each: `{"orders": 10, "search": 25}`. A name matches wherever the field appears |
+| `list_size_argument` | `first` | Name of the argument that gives a list's size (`first`, `limit`, `count`...) |
+| `action` | `reject` | `reject` answers 400; `log` only logs a warning |
+
+## Examples
+
+A storefront API where searches, orders and reviews are priced higher than plain fields;
+`{ search(first: 20) { id name } }` costs (25 + 1 + 1) × 20 = 540 and is refused:
+
+```json
+{
+  "plugins": {
+    "graphql-complexity": {
+      "max_complexity": 500,
+      "field_costs": { "search": 25, "orders": 10, "reviews": 5 },
+      "list_size_argument": "first"
+    }
+  }
+}
+```
+
+An API that paginates with `limit`, with free scalar fields so only objects are counted:
+
+```json
+{
+  "plugins": {
+    "graphql-complexity": {
+      "max_complexity": 2000,
+      "default_field_cost": 0,
+      "field_costs": { "users": 1, "posts": 2, "comments": 2 },
+      "list_size_argument": "limit"
+    }
+  }
+}
+```
+
+## Good practices
+
+- **Calibrate on real traffic.** Run with `action: "log"`, collect the costs your apps
+  produce, and set `max_complexity` comfortably above the highest one.
+- **Price what is expensive, not everything.** With `default_field_cost: 0` and costs
+  only on fields that load objects or call other services, the number tracks the
+  server's work more closely.
+- **Mind variables.** A page size passed as a variable (`first: $n`) is not multiplied.
+  If your clients send sizes as variables, cap the size in the server too.
+- **Remember the single multiplier.** The first list size applies to the whole query,
+  nested lists included; nested pagination is under-counted and a large first page
+  over-counts every field. Treat the result as a coarse filter.
+- Pair it with [graphql-depth-limit](/plugins/graphql-depth-limit/) and a per-consumer
+  rate limit.
+
+## Observability
+
+The plugin has no metrics. Refusals are in the access log with status 400; in log mode,
+look for the `graphql-complexity:` warnings in the gateway's log.
+
+## Limits and differences
+
+- The scan and the query-wide list size are the heuristics of FuseOne's earlier Lua
+  plugin, kept so migrated routes answer the same; they are not a GraphQL cost analysis.
+- Fragments are counted where they are defined, not where they are spread.
+- Only the `query` of a JSON body is checked (see
+  [How they work](/plugins/graphql/#how-they-work)).

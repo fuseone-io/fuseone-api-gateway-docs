@@ -29,8 +29,10 @@ The client adds an `ai_rag` object to a normal chat request:
    required, and other fields such as `dimensions` go along with it.
 2. The vector it returns is sent to Azure AI Search as a vector query over
    `ai_rag.vector_search.fields`, the index's vector field.
-3. Search's answer, the JSON with the documents found, is added to the conversation as a
-   **user message** after the client's messages.
+3. Search's answer, the JSON with the documents found (as Search sent it), is added as a
+   **user message** after the client's messages (on the Responses API, appended to
+   `input`; on Bedrock Converse, a user message with a text block). Embeddings and
+   passthrough requests get nothing added.
 4. `ai_rag` is removed, and the request continues to the model.
 
 Configure the services on the route:
@@ -62,10 +64,12 @@ fields the model should read retrievable, and leave the vectors out.
 
 | Situation | Answer |
 | --- | --- |
-| No `ai_rag` in the body | **400** |
-| `ai_rag` without `embeddings.input` or `vector_search.fields` | **400** |
-| Azure OpenAI or Azure AI Search answers with an error | That status and body, unchanged |
-| A service cannot be reached | **500** with the error |
+| No `ai_rag` in the body (or `null`, `false`) | **400** |
+| `ai_rag` without a string `embeddings.input` or `vector_search.fields` | **400** |
+| A body that is not JSON | **400** `could not parse JSON request body: ...` |
+| Azure OpenAI or Azure AI Search answers with a status other than 200 | That status and body (as `text/plain`) |
+| The embeddings answer is not JSON, or has no `data` | **500** |
+| A service cannot be reached or does not answer within 60 s | **500** with the error |
 
 ## In the gateway or in the application?
 
@@ -81,10 +85,25 @@ sources.
 
 ## With other plugins
 
-- `ai-prompt-template`, `ai-prompt-decorator` and `ai-prompt-guard` run before `ai-rag`.
-  They see the client's request, without the documents.
+- `ai-request-rewrite`, `ai-prompt-template`, `ai-prompt-decorator` and `ai-prompt-guard`
+  run before `ai-rag`. They see the client's request, without the documents.
+  `ai-prompt-template` replaces the body, so a templated route loses the client's
+  `ai_rag` (and `ai-rag` answers **400**) unless the template carries it.
 - The guardrails that check prompts with a service (Lakera Guard, Comprehend, Aliyun)
   run after it. They check the documents too.
 - `ai-cache` runs after it, so the same question with the same documents is a cache hit.
   The retrieval calls are still made on a hit.
 - The added documents count as prompt tokens in `ai-rate-limiting` budgets.
+
+## Good practices
+
+- **Return only what the model needs.** Mark only those fields retrievable in the index,
+  never the vector field: the whole Search answer becomes prompt tokens.
+- **Keep the number of results small** on the index side; the gateway sends only the
+  vector, the fields and the query kind.
+- **Add `ai-cache`** on routes with repeated questions. Retrieval still runs on a hit,
+  but the model call is saved.
+- **Budget with `ai-rate-limiting`**, counting the documents as prompt tokens.
+- **Keep the keys in secrets** (`$secret://`); clients never see them.
+- **Expect up to 60 s per service call** when Azure is slow, and set client timeouts
+  accordingly.

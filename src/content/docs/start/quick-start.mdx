@@ -1,61 +1,126 @@
 ---
 title: Quick start
-description: Run FuseOne API Gateway on your machine with Docker Compose.
+description: Run FuseOne API Gateway and fuseone-gw on your machine with Docker Compose.
 ---
 
 import { Steps } from "@astrojs/starlight/components";
 
-This guide runs the whole platform on one machine for local development. For anything
-reachable from a network, follow the [hardening checklist](/security/hardening/) first.
+This guide runs the whole platform on one machine for local development: PostgreSQL, the
+backend, the Admin Console, the Developer Portal, the control plane and one fuseone-gw
+data plane. For anything reachable from a network, follow the
+[hardening checklist](/security/hardening/) first.
 
 ## Prerequisites
 
-- Docker 24+ and Docker Compose v2
-- 4 GB of RAM
-- Go 1.24+, Node.js 22 and pnpm, to run the backend and the console from source
+- Docker 24+ with Docker Compose v2, and enough RAM to build the gateway (it is compiled
+  from source, in Rust, the first time)
+- Go 1.24.1 or later, Node.js 22, pnpm and OpenSSL, to run the backend and the consoles
+  from source
+- Optionally [Air](https://github.com/air-verse/air), for hot reload of the backend
 
 ## Run it
 
 <Steps>
 
-1. Clone the repository and create your environment file:
+1. Clone the repository, create your environment file and install the console's and the
+   portal's dependencies:
 
    ```bash
    git clone https://github.com/fuseone-io/fuseone-api-gateway.git
    cd fuseone-api-gateway
    cp .env.example .env
+   (cd frontend && pnpm install --frozen-lockfile)
+   (cd developer-portal && pnpm install --frozen-lockfile)
    ```
 
-2. Edit `.env` and set at least `JWT_SECRET` and `DB_PASSWORD`:
+2. Edit `.env`. Give `JWT_SECRET` and `GATEWAY_CONFIG_KEY` two different random values
+   (`openssl rand -hex 32` for each), and set `DB_PASSWORD` to a URL-safe value, such as
+   another random hex string, before PostgreSQL starts for the first time. Keep
+   `GATEWAY_CONFIG_KEY` across restarts: it seals certificate keys and secret credentials
+   in the database.
+
+3. In a first terminal, export the settings and start PostgreSQL, the backend (port
+   8080), the Admin Console (port 3000) and the Developer Portal (port 3001):
 
    ```bash
-   JWT_SECRET=$(openssl rand -hex 32)
+   set -a; . ./.env; set +a
+   make dev
    ```
 
-3. Start the gateway, etcd and PostgreSQL:
+   The backend applies the database migrations when it starts. Only source a `.env` file
+   you trust.
+
+4. Once the backend is up, open a second terminal in the repository root, export the
+   same settings, and start the control plane and the gateway:
 
    ```bash
-   make infra
+   set -a; . ./.env; set +a
+   make infra-gw
+   curl --retry 10 --retry-connrefused -fsS http://localhost:9095/metrics
    ```
 
-4. In two more terminals, start the backend (port 8080) and the Admin Console (port 3000):
-
-   ```bash
-   make backend
-   make frontend
-   ```
+   `make infra-gw` runs `scripts/dev-control-plane.sh` once, which creates a development
+   CA, the control plane's server certificate and a data plane certificate for the
+   `default` environment in `.dev/`. It then builds and starts the `fuseone-gw` Compose
+   profile. The first build takes several minutes.
 
 5. Open http://localhost:3000 and sign in as `admin` with the password `changeme`. Change
    the password right away.
 
 </Steps>
 
-The gateway listens on port 9080 for HTTP and 9443 for HTTPS. Create a route in the
-console, then call it:
+## The ports
+
+| Port | Service |
+| --- | --- |
+| 9081 | fuseone-gw, HTTP (the container's 9080) |
+| 9095 | fuseone-gw, Prometheus metrics (the container's 9091) |
+| 9443 | Control plane, gRPC with mutual TLS, inside the Compose network |
+| 3000 | Admin Console |
+| 3001 | Developer Portal |
+| 8080 | Backend |
+| 5432 | PostgreSQL |
+
+## Your first route
+
+In the console, open **APIs** and create one: a path, an upstream and the plugins you
+want. When you save it, the backend writes it to PostgreSQL and the control plane streams
+it to the gateway in a moment. Then call it on port 9081:
 
 ```bash
-curl http://localhost:9080/your/route
+curl -i http://localhost:9081/your/route
 ```
+
+You can do the same from a script, through the backend's API. Sign in for a token, then
+write a route in the gateway's format (here to [httpbin.org](https://httpbin.org), with
+a key-auth consumer):
+
+```bash
+TOKEN=$(curl -s http://localhost:8080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username": "admin", "password": "<your password>"}' | jq -r .data.access_token)
+
+curl -X PUT http://localhost:8080/api/apisix/consumers/alice \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"username": "alice", "plugins": {"key-auth": {"key": "alice-key"}}}'
+
+curl -X PUT http://localhost:8080/api/apisix/routes/hello \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "uri": "/get",
+    "plugins": {"key-auth": {}},
+    "upstream": {"type": "roundrobin", "pass_host": "node",
+                 "nodes": {"httpbin.org:80": 1}}
+  }'
+
+curl -i http://localhost:9081/get -H 'apikey: alice-key'   # 200
+curl -i http://localhost:9081/get                          # 401
+```
+
+The API writes to the default environment; send `X-Environment-ID: <environment id>` to
+write to another one. The resources are `routes`, `services`, `upstreams`, `consumers`,
+`consumer-groups`, `ssls`, `plugin-configs`, `plugin-metadata`, `stream-routes`,
+`secrets` and `protos`, under `/api/apisix/`.
 
 ## Optional services
 
@@ -63,15 +128,20 @@ curl http://localhost:9080/your/route
 
 | Profile | Adds |
 | --- | --- |
-| `kafka` | Kafka, ZooKeeper and the Event Gateway (`make infra-kafka`) |
+| `fuseone-gw` | The control plane and a fuseone-gw data plane (`make infra-gw`) |
+| `kafka` | Kafka, ZooKeeper and the Event Gateway on port 8090 (`make infra-kafka`) |
 | `nats` | NATS and the Event Gateway |
 | `clickhouse` | ClickHouse for analytics |
 | `elasticsearch` | Elasticsearch |
-| `prometheus` | Prometheus |
-| `fuseone-gw` | The experimental [fuseone-gw](/fuseone-gw/) on port 9081 |
+| `prometheus` | Prometheus on port 9099, scraping the gateway |
 
 ```bash
-docker compose --profile kafka --profile prometheus up -d
+docker compose --profile fuseone-gw --profile prometheus up -d
 ```
 
-The Developer Portal runs with `make portal` on port 3001.
+Start the gateway first with `make infra-gw`, so that its certificates exist.
+
+## Stopping
+
+`make stop` stops the backend, the consoles and the Compose services. The certificates
+stay in `.dev/` for the next start.

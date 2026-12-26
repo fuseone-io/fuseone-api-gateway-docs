@@ -1,0 +1,140 @@
+---
+title: Authentication and authorization
+description: The plugins that check who calls an API and what they may do, how they compare, and how consumers and several auth plugins on one route behave.
+---
+
+These plugins decide who may call a route. Some check a credential against a
+**consumer** the gateway knows. Some check a token issued by an identity provider. Some
+ask an outside service or policy engine for the decision. Others check something
+narrower: a webhook signature or a client certificate.
+
+## Which plugin
+
+| Plugin | Credential | Where it is checked | Best for |
+| --- | --- | --- | --- |
+| [key-auth](/plugins/key-auth/) | API key in a header or query argument | In the gateway, against consumers | Server-to-server APIs, partner keys, the simplest setup |
+| [basic-auth](/plugins/basic-auth/) | `Authorization: Basic` user and password | In the gateway, against consumers | Internal tools, legacy clients that only speak Basic |
+| [jwt-auth](/plugins/jwt-auth/) | JWT signed with the consumer's own secret or key | In the gateway, against consumers | Clients that sign their own tokens (HS256, RS256, ES256, EdDSA) |
+| [hmac-auth](/plugins/hmac-auth/) | `Authorization: Signature` HMAC over the request | In the gateway, against consumers | Signed requests, protection against tampering and replays |
+| [oidc-jwt](/plugins/oidc-jwt/) | Access token from Keycloak, Okta, Auth0, Entra ID or another OIDC provider | In the gateway, with the provider's public keys; the client is a consumer | OAuth2 client applications with plans per application |
+| [openid-connect](/plugins/openid-connect/) | OIDC bearer token | In the gateway (JWKS or public key), or by the provider's introspection endpoint | Users' tokens, opaque tokens, APIs that need the claims upstream |
+| [ldap-auth](/plugins/ldap-auth/) | `Authorization: Basic` user and password | An LDAP server (simple bind); the user is a consumer | Corporate directories (OpenLDAP, Active Directory) |
+| [forward-auth](/plugins/forward-auth/) | Anything the auth service reads | An external HTTP service, on each request | Reusing an existing auth service or session check |
+| [opa](/plugins/opa/) | Anything in the request | An Open Policy Agent server, on each request | Policies as code, decisions over path, method, headers and consumer |
+| [authz-keycloak](/plugins/authz-keycloak/) | Keycloak access token | Keycloak's authorization services, on each request | Fine-grained resource and scope permissions managed in Keycloak |
+| [consumer-restriction](/plugins/consumer-restriction/) | None of its own: the consumer found by another plugin | In the gateway | Letting only some consumers, groups or methods through |
+| [client-cert](/plugins/client-cert/) | Client TLS certificate (from the handshake, a proxy header or the body) | In the gateway, against a CA, with optional CRL or OCSP | Partner mTLS, devices, tokens bound to a certificate |
+| [hmac-signature](/plugins/hmac-signature/) | HMAC of the body (GitHub, Stripe, Slack, Shopify or plain) | In the gateway, with a shared secret | Incoming webhooks |
+
+Rules of thumb:
+
+- For machine clients with a key you hand out, start with `key-auth`. Move to
+  `hmac-auth` when requests must not be replayed or changed in transit.
+- When the clients already get tokens from an identity provider, use `oidc-jwt`. It also
+  maps each OAuth2 client to a consumer, so rate limits and restrictions can differ per
+  application.
+- When the decision lives somewhere else (an existing service, a Rego policy, Keycloak
+  permissions), use `forward-auth`, `opa` or `authz-keycloak`. All three call out on each
+  request, so they add latency. They fail closed when the service cannot be reached.
+
+## Consumers
+
+A consumer is a client the gateway knows: an application, a partner, a user. It has a
+`username`, optional `labels` and `group_id`, and plugins. The auth plugins in a
+consumer's plugins are its **credentials**:
+
+```json
+{
+  "username": "acme",
+  "labels": { "custom_id": "crm-4711" },
+  "group_id": "partners",
+  "plugins": {
+    "key-auth": { "key": "$secret://vault/1/acme/api-key" },
+    "limit-count": { "count": 1000, "time_window": 60 }
+  }
+}
+```
+
+| Plugin | Credential on the consumer |
+| --- | --- |
+| key-auth | `{"key": "..."}` |
+| basic-auth | `{"username": "...", "password": "..."}` |
+| jwt-auth | `{"key": "...", "secret": "..."}` or `{"key": "...", "algorithm": "RS256", "public_key": "..."}` |
+| hmac-auth | `{"key_id": "...", "secret_key": "..."}` |
+| oidc-jwt | `{"client_id": "..."}` |
+| ldap-auth | `{"user_dn": "cn=ann,ou=users,dc=example,dc=org"}` |
+
+A credential must be unique: two consumers with the same key, username, `key_id`,
+`client_id` or `user_dn` are reported as a configuration warning, and only one of them
+keeps it. Credentials can be `$secret://` or `$env://` references. A credential whose
+reference cannot be resolved is dropped, so it never authenticates.
+
+Once an auth plugin identifies the consumer:
+
+- The consumer's other plugins, and its consumer group's, run on the request. They
+  replace the route's plugins of the same name. This is how one route gives each
+  consumer its own `limit-count`.
+- The upstream gets `X-Consumer-Username` and, when the consumer has a `custom_id`
+  label, `X-Consumer-Custom-ID`. The gateway always removes these headers and
+  `X-Credential-Identifier` when the client sends them, so the upstream can trust them.
+- `$consumer_name` and `$consumer_group_id` are available to later plugins and to log
+  formats.
+
+`openid-connect`, `forward-auth`, `opa`, `authz-keycloak`, `client-cert` and
+`hmac-signature` do not identify a consumer. Put `key-auth`, `oidc-jwt` or another
+consumer plugin next to them if you need one.
+
+### Anonymous consumer
+
+`key-auth`, `basic-auth`, `jwt-auth`, `hmac-auth` and `oidc-jwt` take an
+`anonymous_consumer`. When the credential is missing or wrong, the request goes on as
+that consumer instead of answering 401. Give the anonymous consumer a strict
+`limit-count` to offer a free tier, and the identified consumers a bigger one. A name
+that matches no consumer answers 401 `Invalid user authorization`.
+
+## Several auth plugins on one route
+
+The auth plugins run in the rewrite phase, by priority, highest first. The plugins that
+call out, the restrictions and the certificate checks run in the access phase, after
+all of them:
+
+| Phase | Order (priority) |
+| --- | --- |
+| rewrite | openid-connect (2599), ldap-auth (2540), hmac-auth (2530), basic-auth (2520), jwt-auth (2510), oidc-jwt (2505), key-auth (2500) |
+| access | client-cert (2620), hmac-signature (2540), consumer-restriction (2400), forward-auth (2002), opa (2001), authz-keycloak (2000) |
+
+Every plugin on the route must pass. The first one that refuses answers, and the
+request goes no further. Two auth plugins on a route therefore mean **both**
+credentials, not either one. When both identify a consumer, the one that runs last
+(lowest priority) wins.
+
+:::caution
+`multi-auth` (one of several credentials) is not supported: a route with it answers
+503. To accept either an API key or a JWT, use two routes that match the same path
+and tell the requests apart with `vars` (for example on `http_apikey`). Do not put
+`anonymous_consumer` on two stacked auth plugins: the later plugin's failure replaces
+the consumer the earlier one found.
+:::
+
+Typical combinations:
+
+- `key-auth` (or `jwt-auth`, `oidc-jwt`) with `consumer-restriction`, to let only some
+  consumers or groups call the route.
+- `oidc-jwt` or `jwt-auth` with `client-cert` and `token_binding`, for
+  certificate-bound tokens (RFC 8705).
+- `key-auth` with `opa` and `with_consumer: true`, so the policy can decide by consumer.
+- `hmac-signature` alone on a webhook route: senders such as GitHub or Stripe are not
+  consumers.
+
+## Answers
+
+The consumer plugins answer **401** with a JSON body `{"message": "..."}` and a
+`WWW-Authenticate` header whose realm each plugin lets you set (`realm`). Permission
+checks (`oidc-jwt` roles and scopes, `openid-connect` scopes, `consumer-restriction`,
+`opa`, `authz-keycloak`) answer **403** by default.
+
+Plugins that depend on another service refuse the request when it cannot be reached:
+forward-auth answers `status_on_error` (403), opa 403, authz-keycloak, openid-connect
+and oidc-jwt 503, client-cert its `rejected_code`. They let the request through only
+when you ask for it (forward-auth's `allow_degradation`, client-cert's
+`on_unavailable: pass`).

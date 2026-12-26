@@ -1,0 +1,145 @@
+---
+title: limit-conn
+description: Cap the requests in flight at the same moment per key; delay a few over the cap and refuse the rest.
+---
+
+`limit-conn` caps how many requests of one key (a client address, a consumer, a whole
+route) are in flight at the same moment. Up to `conn` run at once, the next `burst` are
+delayed, and the rest are refused. A request's place is released when it ends. It keeps
+the configuration format of the APISIX plugin of the same name, and works on
+[stream routes](/fuseone-gw/stream-proxy/) too.
+
+## When to use it
+
+- **Slow or heavy endpoints**: reports, exports and uploads that hold a backend worker
+  for seconds. Ten at a time per consumer protects the pool better than a per-second rate.
+- **Backends with a fixed number of workers**: a service with 32 threads gets at most 32
+  requests, the gateway refusing the 33rd instead of queueing it in the backend.
+- **Long polling, streaming and WebSocket**: connections that stay open for minutes are
+  counted while they last.
+- **TCP and UDP services** on stream routes: concurrent connections per client address.
+
+To limit how many requests arrive per second, use [limit-req](/plugins/limit-req/); to
+give a quota per window, [limit-count](/plugins/limit-count/).
+
+## How it works
+
+limit-conn runs in the access phase at priority 1003, before
+[limit-count](/plugins/limit-count/) (1002) and [limit-req](/plugins/limit-req/) (1001).
+
+For each request it resolves the key and takes one place:
+
+- **Up to `conn` in flight**: the request goes on at once.
+- **Between `conn` and `conn + burst`**: the request waits `default_conn_delay` seconds
+  for each full `conn` already in flight (with `conn: 10`, the 11th to 20th wait one
+  delay), then goes on.
+- **Over `conn + burst`**: the gateway answers `rejected_code` (503 by default). With
+  `rejected_msg` the body is `{"error_msg": "<rejected_msg>"}`; without it, a plain error
+  page.
+
+The place is released when the request ends (the response sent or the client gone).
+Refused requests take no place.
+
+**Keys.** With `key_type: var`, `key` names one variable; with `var_combination` it is a
+template such as `$consumer_name $route_id`. A key that resolves to nothing falls back to
+the client address.
+
+**Rules.** Instead of `conn`, `burst` and `key`, `rules` lists several limits, each with
+its own key template. A rule whose key resolves to nothing, or whose `conn` or `burst`
+does not resolve, is skipped; every other rule must accept the request.
+
+**Values from the request.** `conn` and `burst` may be templates (`"$http_x_max_conn"`).
+In the single form, a value that does not resolve to a suitable integer answers 500. When
+no rule applies at all, the request also gets 500. `allow_degradation` lets those
+requests through instead.
+
+The counts live in the data plane's memory. They are kept by the plugin's owner and
+configuration, so they survive unrelated configuration changes, and a limit on a service
+is shared by all its routes.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `conn` | | Requests in flight allowed: an integer > 0 or a template. Required unless `rules` is set |
+| `burst` | | Requests over `conn` that are delayed instead of refused: an integer >= 0 or a template. Required unless `rules` is set |
+| `key` | | The variable or template that identifies the counter. Required unless `rules` is set |
+| `key_type` | `var` | `var` or `var_combination` |
+| `default_conn_delay` | required | Seconds a request over `conn` waits per full `conn` in flight, > 0 (`0.1` is 100 ms) |
+| `rules` | | List of `{conn, burst, key}`; `key` is a template. Not allowed with `conn`, `burst` and `key` |
+| `rejected_code` | `503` | Status of refused requests, 200 to 599 |
+| `rejected_msg` | | Body of refused requests, as `{"error_msg": ...}` |
+| `allow_degradation` | `false` | Let requests through when the limit cannot be resolved |
+| `policy` | `local` | Only `local` |
+
+## Examples
+
+At most 5 exports in flight per consumer, 2 more delayed by 200 ms, the rest refused:
+
+```json
+{
+  "limit-conn": {
+    "conn": 5,
+    "burst": 2,
+    "default_conn_delay": 0.2,
+    "key": "consumer_name",
+    "rejected_code": 429,
+    "rejected_msg": "Too many exports in progress"
+  }
+}
+```
+
+Protect a backend with 64 workers whatever the client, and also keep each client to 8:
+
+```json
+{
+  "limit-conn": {
+    "default_conn_delay": 0.1,
+    "rejected_code": 503,
+    "rules": [
+      { "conn": 64, "burst": 0, "key": "$route_id" },
+      { "conn": 8, "burst": 0, "key": "$remote_addr" }
+    ]
+  }
+}
+```
+
+On a stream route (TCP), at most 20 connections per client address:
+
+```json
+{
+  "limit-conn": {
+    "conn": 20,
+    "burst": 0,
+    "default_conn_delay": 0.1,
+    "key": "remote_addr"
+  }
+}
+```
+
+## Good practices
+
+- **Use `burst: 0` in front of a backend with a hard worker limit**, so that the gateway
+  refuses fast instead of holding requests it will send to a full backend anyway.
+- **Count per consumer or route, not only per address.** A per-address limit does not
+  protect a backend from many clients at once; add a rule keyed by `$route_id`.
+- **Answer 429 for per-client limits and 503 for capacity limits**, so that clients and
+  dashboards can tell "you are sending too much" from "the service is full".
+- **Remember it is per data plane.** With N replicas the backend may get up to N ×
+  `conn` requests at once; divide by the replica count for a backend-wide cap.
+- **Combine with timeouts.** A request that never ends keeps its place; the upstream's
+  `timeout` (`connect`, `send`, `read`) bounds how long it can hold it.
+
+## Observability
+
+Refused requests appear in `fuseone_gw_http_status_total` with their `code`
+(`rejected_code`).
+
+## Limits and differences
+
+- Only the `local` policy. A route with a Redis policy answers 503 (unsupported plugin
+  configuration).
+- The delay is always computed from `default_conn_delay`; it does not adapt to the
+  measured request latency.
+- On stream routes the key may be `remote_addr`, `server_addr`, `server_port` or
+  `remote_port`, or a combination of them.

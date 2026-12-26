@@ -1,50 +1,154 @@
 ---
 title: data-masking
-description: Mask sensitive fields of JSON responses before they reach the client.
+description: Mask sensitive fields of JSON responses (documents, e-mails, phones, secrets) before they reach the client.
 ---
 
-`data-masking` rewrites JSON response bodies and hides the fields you name, for LGPD and
-GDPR compliance. It runs late in the body filter (priority 110), after other
-transformations.
+`data-masking` rewrites JSON response bodies and hides the fields you name: replaced,
+partly shown, hashed, or masked as an e-mail or a phone number. Use it for LGPD and GDPR
+data minimization without changing the upstream. It is FuseOne's own plugin, with the
+same rules as its Lua predecessor.
+
+## When to use it
+
+- An internal service returns full CPFs, card numbers or e-mails, and a partner or a
+  front end should see only the last digits.
+- Remove secrets an upstream leaks by accident (`password`, `token`, `api_key` fields)
+  from every answer of a route.
+- Replace identifiers by a stable hash (`hash`), so a consumer can join records without
+  seeing the value.
+- The same upstream serves two audiences: mask on the public route, not on the internal
+  one.
+
+It is not an access control. If a client must never get a field, prefer an upstream
+that does not send it, or [`response-rewrite`](/plugins/response-rewrite/) for small
+fixed changes. To keep sensitive data out of request logs, configure the loggers; this
+plugin changes only what the client receives.
+
+## How it works
+
+The plugin runs on the response only, in the body filter at priority 110, late, after
+other response transformations.
+
+1. When the response's `Content-Type` contains one of `content_types`, the plugin
+   removes `Content-Length`, `Last-Modified` and `ETag` and buffers the whole body. Other
+   responses pass untouched.
+2. If `enabled_for_debug` is true and the request has an `X-FuseOne-Debug` header (any
+   value), the body is sent unmasked.
+3. A gzip body is decoded first, and sent decoded.
+4. The body is parsed as JSON. Each rule walks its path from the root object and
+   replaces every value it reaches with the masked text. Masked values are always
+   strings.
+5. The result is written back as JSON. A body that is not JSON is sent as it came, with
+   a warning in the log.
+
+Paths are simple: `$.field`, `$.a.b.c`, and `field[*]` to walk every item of an array
+(`$.data[*].email`, `$.orders[*].card.number`, `$.tags[*]`). A path that does not exist
+in a response is ignored. Bracket indexes (`[0]`) and a top-level array (`$[*]`) are not
+supported.
+
+| Strategy | What it does | Input | Output |
+| --- | --- | --- | --- |
+| `full` | Replaces the value with `replacement` | `123.456.789-00` | `***` |
+| `partial` | Keeps the last `visible_chars` bytes, one `*` per byte before them | `123.456.789-00` (`visible_chars: 4`) | `**********9-00` |
+| `hash` | `sha256:` and the SHA-256 of the value, in hex | `john@example.com` | `sha256:` + 64 hex digits |
+| `email` | Keeps the first character and the domain | `john@example.com` | `j***@example.com` |
+| `phone` | Keeps punctuation, the first 2 digits (3 when the value starts with `+`) and the last 4 | `+55 11 99999-0000` | `+55 1* *****-0000` |
+
+Edge cases: `partial` of a value no longer than `visible_chars` is all stars. `email` of
+a value without `@`, or starting with it, gives `replacement`; a one-letter local part
+becomes `*@domain`. `phone` of a value with 4 digits or fewer is all stars. Numbers and
+booleans are masked as their text (`42`, `true`).
 
 ## Configuration
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `rules` | required | One or more masking rules |
-| `rules[].path` | required | Field path: `$.cpf`, `$.user.email`, `$.data[*].phone` |
+| `rules` | required | One or more masking rules; must not be empty |
+| `rules[].path` | required | The field to mask: `$.cpf`, `$.user.email`, `$.data[*].phone` |
 | `rules[].strategy` | `full` | `full`, `partial`, `hash`, `email` or `phone` |
-| `rules[].replacement` | `***` | Replacement for the `full` strategy |
-| `rules[].visible_chars` | `4` | Characters left visible at the end, for `partial` |
-| `content_types` | `["application/json"]` | Response types to mask |
-| `enabled_for_debug` | `false` | When `true`, requests with an `X-FuseOne-Debug` header are not masked |
+| `rules[].replacement` | `***` | The text for `full`, and for `email` values without a usable `@` |
+| `rules[].visible_chars` | `4` | Bytes left visible at the end with `partial`, `1` or more |
+| `content_types` | `["application/json"]` | Response types to mask; each matches when the response's `Content-Type` contains it |
+| `enabled_for_debug` | `false` | When true, requests with an `X-FuseOne-Debug` header get the body unmasked |
 
-## Strategies
+## Examples
 
-| Strategy | Input | Output |
-| --- | --- | --- |
-| `full` | `123.456.789-00` | `***` |
-| `partial` (`visible_chars: 4`) | `123.456.789-00` | `***9-00` |
-| `hash` | `john@example.com` | `sha256:a1b2c3d4...` |
-| `email` | `john@example.com` | `j***@example.com` |
-| `phone` | `+55 11 99999-0000` | `+55 11 *****-0000` |
-
-## Example
+A customer API seen by partners: document partly shown, contacts masked, secrets
+removed:
 
 ```json
 {
-  "data-masking": {
-    "rules": [
-      { "path": "$.cpf", "strategy": "partial", "visible_chars": 3 },
-      { "path": "$.data[*].email", "strategy": "email" },
-      { "path": "$.data[*].phone", "strategy": "phone" },
-      { "path": "$.password", "strategy": "full", "replacement": "[REDACTED]" }
-    ]
+  "plugins": {
+    "data-masking": {
+      "rules": [
+        { "path": "$.cpf", "strategy": "partial", "visible_chars": 2 },
+        { "path": "$.contacts[*].email", "strategy": "email" },
+        { "path": "$.contacts[*].phone", "strategy": "phone" },
+        { "path": "$.password_hash", "strategy": "full", "replacement": "[REDACTED]" }
+      ]
+    }
   }
 }
 ```
 
-:::caution
-`enabled_for_debug` lets anyone who sends the header see unmasked data. Keep it off on
-public routes.
-:::
+The upstream answers:
+
+```json
+{
+  "name": "Maria Silva",
+  "cpf": "123.456.789-00",
+  "contacts": [{ "email": "maria@example.com", "phone": "+55 11 98765-4321" }],
+  "password_hash": "$2b$12$..."
+}
+```
+
+The client gets:
+
+```json
+{"contacts":[{"email":"m****@example.com","phone":"+55 1* *****-4321"}],"cpf":"************00","name":"Maria Silva","password_hash":"[REDACTED]"}
+```
+
+Stable pseudonyms for an analytics export, on JSON and on a vendor type:
+
+```json
+{
+  "plugins": {
+    "data-masking": {
+      "rules": [
+        { "path": "$.events[*].user_id", "strategy": "hash" },
+        { "path": "$.events[*].ip", "strategy": "full" }
+      ],
+      "content_types": ["application/json", "application/vnd.example.events+json"]
+    }
+  }
+}
+```
+
+## Good practices
+
+- Keep `enabled_for_debug` off on any route the public can reach: anyone who sends the
+  header sees the data unmasked. Turn it on only on internal routes, and protect them.
+- Make sure the upstream answers uncompressed or gzip on masked routes. Other encodings
+  (Brotli, zstd, deflate) are not decoded, so the body is not masked. If needed, set
+  `Accept-Encoding: gzip` toward the upstream with [`proxy-rewrite`](/plugins/proxy-rewrite/).
+- `hash` is unsalted SHA-256: values with few possibilities (CPFs, phone numbers) can be
+  recovered by trying them all. Use it for joining records, not for secrecy.
+- The whole body is held in memory. Keep the plugin off routes with large downloads or
+  streams; scope `content_types` tightly.
+- Point paths at text or numbers. A path that reaches an object or array replaces it
+  with a string.
+- Test each rule against a real answer: a typo in a path masks nothing and raises no
+  error.
+
+## Observability
+
+No metrics. A body that is not JSON, or that cannot be decoded, is logged at `warn`
+(`data-masking: the body is not JSON: not masked`).
+
+## Limits and differences
+
+- The masked JSON is written by serde: keys come out sorted and numbers stay exact. The
+  Lua plugin's cjson kept 14 significant digits and wrote keys in hash order.
+- Gzip responses are decoded and masked. The Lua plugin dropped their `Content-Encoding`
+  and masked nothing.
+- Only `$.a.b` and `field[*]` paths; no filters, indexes or recursive descent.

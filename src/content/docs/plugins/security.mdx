@@ -1,0 +1,187 @@
+---
+title: Security plugins
+description: What each security plugin decides on, the order they run in, and how to layer them for an internet-facing API.
+---
+
+The security plugins decide whether a request may go on, and limit what it may carry
+or what the client sees. Each looks at one thing: the client's address, its location,
+its headers, the path, the body, or the response. None of them replaces authentication;
+they narrow what an authenticated or anonymous client can do.
+
+## The plugins at a glance
+
+| Plugin | Decides on | Phase, priority | Refusal | Notes |
+| --- | --- | --- | --- | --- |
+| [`real-ip`](/plugins/real-ip/) | Sets the client address from a trusted proxy's header | rewrite, 23000 | none | Prefer the `--real-ip-header` flag |
+| [`client-control`](/plugins/client-control/) | Body size | rewrite, 22000 | 413 | Also while a chunked body streams |
+| [`cors`](/plugins/cors/) | Which browser origins may read answers | rewrite, 4000 | none (headers only) | Answers `OPTIONS` itself |
+| [`uri-blocker`](/plugins/uri-blocker/) | Path and query, by regex | rewrite, 2900 | 403 (configurable) | Before authentication |
+| [`request-validation`](/plugins/request-validation/) | Headers and body against JSON Schemas | rewrite, 2800 | 400 (configurable) | Before authentication |
+| [`ip-restriction`](/plugins/access-restrictions/) | Client address, CIDR allow or deny list | access, 3000 | 403 or 404 | Also on stream routes |
+| [`ua-restriction`](/plugins/access-restrictions/) | `User-Agent`, regexes | access, 2999 | 403 | |
+| [`geoip-restriction`](/plugins/geoip-restriction/) | Country, continent or distance | access, 2995 | 403 (configurable) | fuseone-gw only; needs a MaxMind database |
+| [`referer-restriction`](/plugins/access-restrictions/) | `Referer` host | access, 2990 | 403 | |
+| [`csrf`](/plugins/csrf/) | Signed double-submit token on unsafe methods | access, 2980 | 401 | For cookie-authenticated browser apps |
+| [`client-ip-allowlist`](/plugins/client-ip-allowlist/) | Each client's own source networks | access, 2410 | 403 (configurable), 400, 401, 413 | fuseone-gw only; OAuth2 clients or consumers |
+| [`threat-protection`](/plugins/threat-protection/) | Body size, JSON structure, SQL injection and XSS patterns | access, 510 | 403 | `action: log` to observe first |
+| [`data-masking`](/plugins/data-masking/) | Fields of JSON responses | body filter, 110 | none (rewrites the answer) | |
+
+Related plugins covered elsewhere: the authentication plugins (`key-auth`, `jwt-auth`,
+[`oidc-jwt`](/plugins/oidc-jwt/), `client-cert`, `hmac-signature`...),
+`consumer-restriction` (which consumers may call a route) and the rate limits
+(`limit-count`, `limit-req`, `limit-conn`).
+
+## Order of execution
+
+Each phase runs global rules, then `pre` platform flows, then the route's plugins
+(merged with the consumer's once it is known), then `post` flows. Within a phase,
+plugins run by priority, highest first. For one route, that gives:
+
+1. The WAF, if a profile covers the route: before any plugin.
+2. Rewrite phase: `real-ip`, `client-control`, `cors`, `uri-blocker`,
+   `request-validation`, then the authentication plugins (priorities 2000 to 2620).
+3. Access phase: `ip-restriction`, `ua-restriction`, `geoip-restriction`,
+   `referer-restriction`, `csrf`, `client-ip-allowlist`, `consumer-restriction`, the
+   rate limits, `threat-protection`.
+4. The upstream, then the response phases: `data-masking` last among the body
+   rewriters.
+
+Two consequences worth knowing:
+
+- The address, location and `User-Agent` checks run **after** authentication. A client
+  from a refused network without credentials gets `401`, not `403`. Use the WAF, or the
+  network, to refuse it before authentication.
+- `uri-blocker`, `request-validation` and `cors` run **before** authentication, so
+  blocked paths, malformed requests and preflights never reach the auth plugins.
+
+A plugin whose configuration is invalid makes its route answer 503 rather than run
+without it. That includes a missing GeoIP database, a missing list, and a regex that
+does not compile.
+
+## Layering for an internet-facing API
+
+A public JSON API should stack cheap, broad checks first and specific ones after:
+
+1. **Get the client's address right.** Behind a load balancer or CDN, start the gateway
+   with `--trusted-addresses` and `--real-ip-header`. Every address-based plugin, rate
+   limit and log depends on it.
+2. **Platform-wide rules in a `pre` platform flow**, so no API can turn them off:
+   `uri-blocker` for paths that must never be public, `geoip-restriction` deny lists for
+   compliance, `ip-restriction` deny lists for known bad networks.
+3. **Size and shape** on the route or service: `client-control` with a real limit;
+   `request-validation` on write routes; `threat-protection` for JSON structure limits
+   (and its patterns where the payloads allow it).
+4. **Authentication and authorization**: an auth plugin, `consumer-restriction`, and
+   `client-ip-allowlist` for machine clients with fixed networks.
+5. **Rate limits** per consumer or per address.
+6. **Browser concerns**: `cors` with exact origins; `csrf` if the API takes cookies.
+7. **What leaves**: `data-masking` on routes that return personal data to partners.
+8. **The WAF** in `detect` mode on the routes that face the most risk, moved to `block`
+   once its exceptions are tuned.
+
+The platform flow:
+
+```json
+{
+  "platform_flows": [
+    {
+      "id": "edge-baseline",
+      "stage": "pre",
+      "priority": 100,
+      "plugins": {
+        "uri-blocker": {
+          "block_rules": ["^/actuator", "^/debug/", "/\\.git/", "/\\.env$"],
+          "case_insensitive": true,
+          "rejected_code": 404
+        },
+        "ip-restriction": { "blacklist": ["$list://blocked-networks"] }
+      }
+    }
+  ]
+}
+```
+
+A public write route:
+
+```json
+{
+  "uri": "/v1/orders",
+  "methods": ["POST", "OPTIONS"],
+  "plugins": {
+    "client-control": { "max_body_size": 262144 },
+    "cors": {
+      "allow_origins": "https://app.example.com",
+      "allow_methods": "POST",
+      "allow_headers": "Content-Type,Authorization",
+      "max_age": 600
+    },
+    "request-validation": {
+      "body_schema": {
+        "type": "object",
+        "required": ["sku", "quantity"],
+        "additionalProperties": false,
+        "properties": {
+          "sku": { "type": "string", "maxLength": 32 },
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 999 }
+        }
+      },
+      "max_req_body_size": 262144
+    },
+    "oidc-jwt": { "provider": "keycloak", "issuer": "https://sso.example.com/realms/shop" },
+    "limit-count": { "count": 60, "time_window": 60, "key_type": "var", "key": "consumer_name", "rejected_code": 429 },
+    "threat-protection": { "json": { "max_depth": 8, "max_body_size": 262144 } }
+  }
+}
+```
+
+Note that the route lists `OPTIONS` so `cors` can answer preflights, and that
+`client-control` refuses oversized bodies before any other plugin reads them.
+
+## WAF and named lists
+
+These two fuseone-gw resources work with the plugins above; neither is a plugin you put
+on a route by name, with one exception noted below.
+
+**Web application firewall (experimental).** A WAF profile runs SecLang rules, such as
+the OWASP Core Rule Set, on the coraza-rs engine. Profiles name the routes and services
+they inspect; a platform flow can also bind one with `"waf": {"profile": "<id>"}` among
+its plugins, which covers every route the flow covers and cannot be turned off. A profile
+sets the mode (`detect` logs, `block` refuses with the matched rule's status, 403 by
+default), the Core Rule Set paranoia level (1 to 4), excluded rule groups and rules, and
+extra directives.
+
+How it relates to the plugins:
+
+- It runs once the route is found and before every plugin, authentication included, on
+  the request as the client sent it. It sees the address from `--real-ip-header`, not
+  from the `real-ip` plugin.
+- It is the deeper version of `threat-protection` and `uri-blocker`: anomaly scoring,
+  decoding of evasions, a maintained rule set, at a much higher cost (on the bench, a
+  JSON POST through a paranoia level 1 profile ran at a small fraction of the plain
+  route's throughput). Use the plugins everywhere and the WAF where the risk justifies
+  it.
+- Its verdict is counted in `fuseone_gw_waf_requests_total{profile, verdict}` (`pass`,
+  `detected`, `blocked`), and the access log records `waf_profile`, `waf_verdict` and
+  `waf_rules` for each request a profile covered.
+
+**Named lists.** A list is a named set of values (`ip`, `country` or `string`) that many
+plugins share. In any plugin of a route, service, consumer, plugin config, global rule,
+platform flow or stream route, an array item that is exactly `"$list://<id>"` is
+replaced by the list's entries before the plugin is built:
+
+```json
+{
+  "ip-restriction": { "whitelist": ["$list://offices", "192.0.2.7"] },
+  "geoip-restriction": { "allow": ["$list://latam", { "continent": "EU" }] }
+}
+```
+
+- `ip` lists suit `ip-restriction`, `client-ip-allowlist` and `real-ip`'s
+  `trusted_addresses`; `ip-restriction` keeps them as sorted ranges, so a list of
+  100 000 entries costs a binary search.
+- `country` lists suit `geoip-restriction`, where a bare country code is a country rule.
+- `string` lists suit `ua-restriction` (each entry is a regex) and
+  `referer-restriction`.
+- A plugin naming a missing list, or one with an entry its kind refuses, is not built:
+  its route answers 503 instead of running with a shorter list. The control plane
+  refuses to delete a list that something still names.

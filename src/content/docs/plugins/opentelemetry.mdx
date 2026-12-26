@@ -1,0 +1,211 @@
+---
+title: opentelemetry
+description: A server span per request sent over OTLP/HTTP, W3C trace context read from the client and passed upstream, samplers, extra attributes and FuseOne's timing attributes.
+---
+
+`opentelemetry` makes a server span for each request, sends it to an OpenTelemetry collector
+over OTLP/HTTP, and passes W3C trace context (`traceparent`, `tracestate`) to the upstream so
+the services' own spans join the same trace. It keeps the configuration format of the APISIX
+plugin of the same name, with FuseOne's addition: the span carries the gateway's phase and
+per-plugin times from [fuseone-timing](/plugins/fuseone-timing/).
+
+## When to use it
+
+- See the gateway as one hop of a distributed trace, in Jaeger, Tempo, Honeycomb, Datadog,
+  Elastic APM or any OTLP backend.
+- Start traces at the edge for clients that send none, and continue the traces of clients
+  that do.
+- Find which plugin or which upstream made a request slow, with
+  [fuseone-timing](/plugins/fuseone-timing/) and the console's trace view.
+- Put the trace id in the access logs (`set_ngx_var`) to go from a log line to its trace.
+
+For metrics, use the built-in [Prometheus endpoint](/plugins/prometheus/). For Zipkin, see
+[zipkin](/plugins/zipkin/).
+
+## How it works
+
+The plugin has two parts: the **plugin metadata**, set once per environment, which says where
+spans go; and the **route plugin**, which says which requests are sampled.
+
+1. **Rewrite phase (priority 12009)**, before authentication and most plugins:
+   - Without metadata, nothing is traced and the gateway logs a warning
+     (`plugin_metadata is required for opentelemetry plugin to working properly`).
+   - A valid `traceparent` from the client makes the span a child of the client's span; the
+     trace id and a valid `tracestate` are kept. Otherwise a new trace id is made (or taken
+     from `X-Request-Id`, see `trace_id_source`).
+   - The sampler decides whether the span is recorded.
+   - The upstream request gets a `traceparent` with the gateway's span id (flags `01` when
+     sampled, `00` when not) and the `tracestate`. This happens even when the span is not
+     sampled, so the services keep the trace context.
+2. **Log phase**, after the response: a sampled span gets its end time, status and
+   attributes, and is queued for export. A status of `500` or more marks the span as an
+   error.
+3. **Export**: spans leave in batches, as protobuf `POST`s to `<collector.address>/v1/traces`,
+   when `batch_span_processor.max_export_batch_size` spans are waiting, after
+   `inactive_timeout` seconds without new spans, or after `batch_timeout` seconds. A failed
+   export is tried three times in all, one second apart. The client is never affected.
+
+The span is named `<METHOD> <route uri>`, for example `GET /orders/:id` (just the method
+when there is no route), with kind `SERVER`.
+
+## Configuration
+
+### Route plugin
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `sampler.name` | `always_off` | `always_on`, `always_off`, `trace_id_ratio` or `parent_base` |
+| `sampler.options.fraction` | `0` | For `trace_id_ratio`: share of traces sampled, `0` to `1` |
+| `sampler.options.root.name` | `always_off` | For `parent_base`: sampler for requests without a parent (`always_on`, `always_off`, `trace_id_ratio`) |
+| `sampler.options.root.options.fraction` | `0` | Its fraction, for `trace_id_ratio` |
+| `additional_attributes` | `[]` | Variables added to the span as attributes, by name (`route_id`, `upstream_addr`, `http_x_tenant`...) |
+| `additional_header_prefix_attributes` | `[]` | Request headers added as attributes: a name (`X-Tenant`) or a prefix ending in `*` (`x-acme-*`) |
+
+The default sampler is `always_off`: `{"opentelemetry": {}}` passes trace context but records
+nothing. `parent_base` follows the client's decision (the sampled flag of its `traceparent`)
+and uses `root` for requests that come without one.
+
+### Plugin metadata
+
+Set the metadata for the plugin `opentelemetry` (the `plugin_metadata` resource with id
+`opentelemetry`, at `/api/apisix/plugin-metadata/opentelemetry` in the gateway API):
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `collector.address` | `127.0.0.1:4318` | Collector's OTLP/HTTP address: `host:port` (plain HTTP) or a URL (`https://otel.example.com`). `/v1/traces` is appended |
+| `collector.request_timeout` | `3` | Seconds per export request |
+| `collector.request_headers` | `{}` | Headers sent with each export (an API key for a SaaS backend) |
+| `resource` | | Resource attributes (`service.name`, `deployment.environment`...): strings, numbers or booleans |
+| `trace_id_source` | `random` | `x-request-id`: use the request's `X-Request-Id` as the trace id when it is 32 hex characters; anything else: random ids |
+| `set_ngx_var` | `false` | Fill the `opentelemetry_trace_id`, `opentelemetry_span_id` and `opentelemetry_context_traceparent` variables for the loggers |
+| `batch_span_processor.batch_timeout` | `5` | Seconds the oldest span may wait before its batch is sent |
+| `batch_span_processor.inactive_timeout` | `2` | Seconds without a new span before the batch is sent |
+| `batch_span_processor.max_export_batch_size` | `256` | Spans per export request |
+
+The resource always has `telemetry.sdk.language` (`rust`), `telemetry.sdk.name` and
+`telemetry.sdk.version` (fuseone-gw and its version) and `hostname` (the data plane's host
+name). With a `resource` that has no `service.name`, `service.name` is `fuseone-gw`.
+
+## Span attributes
+
+| Attribute | Value |
+| --- | --- |
+| `net.host.name` | Request host |
+| `http.method`, `http.request.method` | Method |
+| `http.scheme`, `url.scheme` | `http` or `https` |
+| `http.target` | Path and query string |
+| `url.path` | Path |
+| `http.user_agent`, `user_agent.original` | `User-Agent` |
+| `http.route` | The route's URI pattern (`/orders/:id`) |
+| `apisix.route_id`, `apisix.route_name` | Route ID and name |
+| `apisix.service_id`, `apisix.service_name` | Service ID and name, when the route has a service |
+| `http.status_code`, `http.response.status_code` | Status sent to the client |
+| `apisix.response_source` | `upstream` (the upstream answered), `nginx` (an upstream was tried but did not answer: 502, 504) or `apisix` (the gateway or a plugin answered) |
+| `fuseone.rewrite_ms`, `fuseone.access_plus_upstream_ms`, `fuseone.header_filter_ms`, `fuseone.plugin_timing` | With [fuseone-timing](/plugins/fuseone-timing/) |
+| additional | One per `additional_attributes` variable that has a value, and per matched header |
+
+The `apisix.*` names are kept so that existing queries and dashboards keep working.
+
+## Examples
+
+Metadata for a collector in the same cluster, and a service name:
+
+```json
+{
+  "resource": {
+    "service.name": "api-gateway",
+    "deployment.environment": "production"
+  },
+  "collector": { "address": "otel-collector.observability:4318", "request_timeout": 3 },
+  "set_ngx_var": true
+}
+```
+
+Sample 10% of new traces, follow the client's decision when it sends a `traceparent`, and
+record the tenant and the upstream:
+
+```json
+{
+  "plugins": {
+    "opentelemetry": {
+      "sampler": {
+        "name": "parent_base",
+        "options": { "root": { "name": "trace_id_ratio", "options": { "fraction": 0.1 } } }
+      },
+      "additional_attributes": ["upstream_addr", "consumer_name"],
+      "additional_header_prefix_attributes": ["X-Tenant-Id"]
+    },
+    "fuseone-timing": {}
+  }
+}
+```
+
+Every request, sent directly to a SaaS OTLP endpoint with an API key:
+
+```json
+{
+  "collector": {
+    "address": "https://otlp.example-apm.com",
+    "request_headers": { "x-api-key": "<key>" }
+  },
+  "resource": { "service.name": "api-gateway" }
+}
+```
+
+```json
+{ "plugins": { "opentelemetry": { "sampler": { "name": "always_on" } } } }
+```
+
+What the upstream receives for a client that sent no trace context:
+
+```bash
+curl -i https://api.example.com/orders/42
+```
+
+```text
+GET /orders/42 HTTP/1.1
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+```
+
+Put the trace id in the access log, with `set_ngx_var: true` in the metadata:
+
+```json
+{
+  "http-logger": {
+    "uri": "http://vector.internal:8080/",
+    "log_format_extra": { "trace_id": "$opentelemetry_trace_id" }
+  }
+}
+```
+
+## Good practices
+
+- Set a sampler: the default `always_off` records nothing. `parent_base` with a
+  `trace_id_ratio` root is the usual production choice; `always_on` for low-traffic or
+  critical routes.
+- Put the plugin in a global rule (or a platform flow) to trace every API with one setting.
+- Send spans to an OpenTelemetry Collector close to the data planes rather than straight to a
+  SaaS backend: the collector batches, retries, samples by tail and holds the API keys.
+- Always set `resource.service.name`, so the gateway does not show as `fuseone-gw` or
+  `unknown_service` in your backend.
+- Do not add credential headers (`Authorization`, `Cookie`) to
+  `additional_header_prefix_attributes`, and avoid broad prefixes like `X-*`: span attributes
+  are stored and shown to everyone who can read traces.
+- `trace_id_source: x-request-id` only uses ids of exactly 32 hex characters. UUIDs, such as
+  those of the [request-id](/plugins/request-id/) plugin, have dashes and are not used.
+
+## Observability
+
+Export failures are written to the gateway's error log as
+`Batch Processor[opentelemetry] failed to process entries: request failed: ...`.
+
+## Limits and differences
+
+- The resource and instrumentation scope are named `fuseone-gw`, and the default
+  `service.name` (when `resource` has none) is `fuseone-gw`.
+- Spans leave in batches, after `inactive_timeout` without spans or `batch_timeout`.
+- Only the server span is made; there are no internal spans per phase (the per-phase times
+  are attributes, with fuseone-timing).
+- OTLP over HTTP with protobuf only; no gRPC export.
+- `$secret://` references in plugin metadata are not resolved. Keep backend API keys in an
+  OpenTelemetry Collector next to the data planes rather than in `collector.request_headers`.

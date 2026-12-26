@@ -103,10 +103,11 @@ The two kinds of tools can also be combined: put LiteLLM behind fuseone-gw as an
 `openai-compatible` provider. The gateway then handles authentication, budgets per
 consumer and audit, and LiteLLM handles protocol conversion for rare providers.
 
-### What fuseone-gw adds over APISIX
+### Coming from APISIX
 
-The AI plugins accept APISIX's configuration, and a conformance bench sends the same
-requests to both gateways and compares the answers. On top of that:
+The AI plugins keep the configuration format of the APISIX plugins of the same name, so
+routes migrate as they are; a conformance bench sends the same requests to fuseone-gw
+and to APISIX, as the reference, and compares the answers. On top of that:
 
 - **The same configuration everywhere.** Routes, consumers, budgets and secrets are
   edited in the FuseOne console and stored in PostgreSQL. No etcd, no Admin API to
@@ -123,7 +124,7 @@ requests to both gateways and compares the answers. On top of that:
 - **Memory-safe data plane** in Rust, with HTTP/2 and post-quantum TLS towards clients.
 
 The places where it behaves differently on purpose are listed in
-[Differences from APISIX](/fuseone-gw/differences/).
+[Differences](/fuseone-gw/differences/).
 
 ## What is supported today
 
@@ -146,9 +147,9 @@ The places where it behaves differently on purpose are listed in
   `ai-prompt-decorator`, `ai-prompt-template`, `ai-request-rewrite`, `ai-lakera-guard`,
   `ai-aws-content-moderation`, `ai-aliyun-content-moderation`, `ai-cache`, `ai-rag`.
 - **Observability:** `llm_*` variables for loggers and conditions, and token and latency
-  metrics.
+  metrics (`fuseone_gw_llm_*`, on the data plane's port 9091).
 
-Every AI plugin of APISIX 3.21 is supported. Coming next: a model price table for budgets
+Every AI plugin of APISIX 3.21 has a counterpart with the same configuration. Coming next: a model price table for budgets
 in money without writing a cost formula.
 
 ## Next steps

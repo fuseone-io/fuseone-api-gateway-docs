@@ -11,8 +11,8 @@ the repeats in microseconds. It is the cheapest capacity you can add to a read-h
 API: catalogs, configurations, exchange rates, public profiles, anything many clients
 read and few change.
 
-The `proxy-cache` plugin does this in fuseone-gw, with the same configuration and the
-same behavior as APISIX's plugin of the same name. The conformance bench sends 100+
+The `proxy-cache` plugin does this in fuseone-gw. It keeps the configuration and the
+behavior of the APISIX plugin of the same name, so caching rules move over unchanged. The conformance bench sends 100+
 caching scenarios to both gateways and gets the same answers.
 
 ## Where it fits
@@ -280,8 +280,8 @@ authentication on that route: without it, anyone could empty your cache.
 
 ```bash
 # the route that serves the purge API, guarded by key-auth
-curl -X PUT http://127.0.0.1:9180/apisix/admin/routes/gql-purge \
-  -H "X-API-KEY: $ADMIN_KEY" -d '{
+curl -X PUT http://localhost:8080/api/apisix/routes/gql-purge \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
     "uri": "/apisix/plugin/graphql-proxy-cache/*",
     "plugins": { "public-api": {}, "key-auth": {} }
   }'

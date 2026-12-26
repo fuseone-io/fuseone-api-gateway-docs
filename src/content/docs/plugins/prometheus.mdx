@@ -1,0 +1,177 @@
+---
+title: prometheus
+description: The gateway's Prometheus metrics on port 9091, always on, and the prometheus plugin kept for compatibility; every fuseone_gw_* family with its labels.
+---
+
+Every data plane serves Prometheus metrics at `/metrics` on its metrics listener (port
+`9091`), for every request, with no plugin. The `prometheus` plugin is accepted on routes for
+compatibility with existing configurations and does nothing.
+
+## When to use it
+
+- Dashboards and alerts on request rate, error rate and latency, per route, service, consumer
+  and upstream node.
+- Bandwidth per route or consumer, for capacity planning or chargeback.
+- Token usage of the AI plugins, per route, provider and model.
+- Health of the gateway itself: configuration revision and reloads, TLS handshakes, stream
+  connections, log store delivery, WAF verdicts.
+
+You do not need to add the `prometheus` plugin to a route for any of this. A route migrated
+with `"prometheus": {}` keeps working; you can remove the plugin. For traces, see
+[opentelemetry](/plugins/opentelemetry/); for per-request records, the
+[logging plugins](/plugins/logging/).
+
+## How it works
+
+- **The endpoint.** `GET http://<data-plane>:9091/metrics` returns the Prometheus text format.
+  The listener is set with `--metrics-listen` or `FUSEONE_GW_METRICS_LISTEN` (default
+  `127.0.0.1:9091`, local only; the Docker Compose file and the Helm chart set it to listen on
+  all interfaces).
+  It is a separate listener from the proxy ports: clients of your APIs cannot reach it
+  through a route.
+- **When requests are counted.** After each HTTP request is answered, its status, sizes and
+  times are added to the families below, whatever plugins the route has.
+- **The plugin.** `prometheus` is an observability-only plugin: the gateway accepts any
+  configuration for it, builds nothing and serves the route without it. Its options
+  (`prefer_name`) have no effect, and nothing is served at `/apisix/prometheus/metrics`.
+
+## Configuration
+
+The plugin takes any object and ignores it:
+
+| Field | Default | Description |
+| --- | --- | --- |
+| (any) | | Accepted and ignored |
+
+The metrics themselves are configured on the data plane:
+
+| Flag | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `--metrics-listen` | `FUSEONE_GW_METRICS_LISTEN` | `127.0.0.1:9091` | Address of the metrics listener |
+| `--metrics-consumer-label` | `FUSEONE_GW_METRICS_CONSUMER_LABEL` | `true` | Fill the `consumer` label of the HTTP families. `false` leaves it empty, so there is no series per consumer |
+
+## Metrics
+
+### HTTP traffic
+
+| Family | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `fuseone_gw_http_status_total` | counter | `code`, `route`, `service`, `consumer`, `node` | Requests by status code |
+| `fuseone_gw_bandwidth_bytes_total` | counter | `type`, `route`, `service`, `consumer`, `node` | Bytes; `type` is `ingress` (the request as read) or `egress` (the response as sent) |
+| `fuseone_gw_http_latency_seconds` | histogram | `type`, `route`, `service`, `consumer`, `node` | Latency; `type` is `request` (all of it), `upstream` (the upstream's answer) or `gateway` (the rest) |
+| `fuseone_gw_requests_total` | counter | `route`, `status` | Requests by route and status |
+| `fuseone_gw_request_duration_seconds` | histogram | `route` | Time from the request received to the response logged |
+
+- `route` and `service` are IDs, not names. `route` is empty for a request no route matched.
+- `node` is the upstream address the request went to, empty when none was picked.
+- `consumer` is the authenticated consumer (empty for anonymous requests, or always with
+  `--metrics-consumer-label false`).
+- `fuseone_gw_http_latency_seconds` buckets: 1 ms, 2, 5, 10, 20, 50, 100, 200, 500 ms, 1 s,
+  2, 5, 10, 30, 60 s. `upstream` is observed only when an upstream answered.
+
+### Gateway and configuration
+
+| Family | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `fuseone_gw_config_revision` | gauge | | Revision of the configuration being served |
+| `fuseone_gw_control_plane_revision` | gauge | | Control plane revision served (0: none) |
+| `fuseone_gw_config_reloads_total` | counter | `result` | Configuration reload attempts: `ok` or `error` |
+| `fuseone_gw_tls_handshakes_total` | counter | `version`, `group` | Completed TLS handshakes by protocol version and key exchange group (`X25519MLKEM768` is post-quantum) |
+| `fuseone_gw_tls_sni_misses_total` | counter | `reason` | Handshakes refused because no certificate matches the SNI |
+
+### Stream routes
+
+| Family | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `fuseone_gw_stream_connections_total` | counter | `route`, `result` | TCP connections and UDP sessions; `result`: `proxied`, `idle_timeout`, `refused`, `upstream_error`, `error`, `no_route` |
+| `fuseone_gw_stream_active_connections` | gauge | | Stream connections being proxied |
+| `fuseone_gw_stream_route_ports` | gauge | | Ports opened for stream routes |
+
+### AI gateway
+
+| Family | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `fuseone_gw_llm_prompt_tokens_total` | counter | `route`, `node`, `provider`, `model` | Prompt tokens |
+| `fuseone_gw_llm_completion_tokens_total` | counter | `route`, `node`, `provider`, `model` | Completion tokens |
+| `fuseone_gw_llm_latency_seconds` | histogram | `route`, `node`, `type` | Model answer time; `type` is `total` or, for streams, `ttft` (time to first token) |
+
+### Plugins
+
+| Family | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `fuseone_gw_waf_requests_total` | counter | `profile`, `verdict` | WAF inspections: `pass`, `detected`, `blocked` |
+| `fuseone_gw_callout_total` | counter | `route`, `outcome` | `http-callout` calls: `ok`, `rejected`, `failed`, `failed_ignored` |
+| `fuseone_gw_callout_duration_seconds` | histogram | `route` | `http-callout` call time |
+| `fuseone_gw_script_total` | counter | `route`, `phase`, `outcome` | `script` runs: `ok`, `responded`, `error`, `timeout`, `memory` |
+| `fuseone_gw_script_duration_seconds` | histogram | `route`, `phase` | `script` run time |
+| `fuseone_gw_client_cert_total` | counter | `route`, `outcome` | `client-cert` checks |
+| `fuseone_gw_revocation_fetch_total` | counter | `mode`, `source` | CRL and OCSP answers used by `client-cert`: `fetched`, `cached`, `failed` |
+| `fuseone_gw_hmac_signature_total` | counter | `route`, `outcome` | `hmac-signature` checks |
+| `fuseone_gw_client_ip_allowlist_total` | counter | `route`, `outcome` | `client-ip-allowlist` checks |
+| `fuseone_gw_geoip_restriction_total` | counter | `route`, `outcome` | `geoip-restriction` checks |
+| `fuseone_gw_geoip_reload_total` | counter | `outcome` | GeoIP database reloads: `ok`, `failed` |
+
+### Log store
+
+| Family | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `fuseone_gw_logstore_records_total` | counter | `result` | Records given to the log store: `accepted`, `dropped`, `error` |
+| `fuseone_gw_logstore_batches_total` | counter | `result` | Batches sent to the log store: `ok`, `error`, `refused`, `dropped` |
+| `fuseone_gw_logstore_pending_records` | gauge | | Records waiting to be sent (in the log store: to be uploaded) |
+
+The log store service has more families of its own (uploads, compactions); see
+[Log store](/fuseone-gw/log-store/).
+
+## Examples
+
+A Prometheus scrape job for the data planes:
+
+```yaml
+scrape_configs:
+  - job_name: fuseone-gw
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["gw-1.internal:9091", "gw-2.internal:9091"]
+```
+
+Check the endpoint by hand:
+
+```bash
+curl -s http://gw-1.internal:9091/metrics | grep '^fuseone_gw_http_status_total'
+```
+
+```text
+fuseone_gw_http_status_total{code="200",consumer="acme",node="10.0.3.12",route="orders",service="shop"} 1532
+fuseone_gw_http_status_total{code="401",consumer="",node="",route="orders",service="shop"} 12
+```
+
+Useful queries:
+
+```promql
+# Error ratio per route, last 5 minutes
+sum by (route) (rate(fuseone_gw_http_status_total{code=~"5.."}[5m]))
+  / sum by (route) (rate(fuseone_gw_http_status_total[5m]))
+
+# p95 latency spent in the gateway itself, per route
+histogram_quantile(0.95,
+  sum by (le, route) (rate(fuseone_gw_http_latency_seconds_bucket{type="gateway"}[5m])))
+
+# Tokens per model, per hour
+sum by (provider, model) (increase(fuseone_gw_llm_completion_tokens_total[1h]))
+```
+
+## Good practices
+
+- Keep port 9091 on the private network: only Prometheus needs it. It is not authenticated.
+- With many consumers (thousands of API keys), set `--metrics-consumer-label false`: one
+  series per consumer, route and node can overload Prometheus.
+- Alert on `fuseone_gw_config_reloads_total{result="error"}` and on a
+  `fuseone_gw_config_revision` that stops changing on one data plane while others move.
+- Remove `"prometheus": {}` from routes when you touch them: it does nothing.
+
+## Limits and differences
+
+- Latency is in seconds, not milliseconds, with buckets from 1 ms to 60 s.
+- `route` and `service` labels are IDs, even when the objects have names.
+- The plugin's `prefer_name` has no effect, and there is no separate export URI or metric
+  prefix to configure: the families are always `fuseone_gw_*` on `/metrics`.

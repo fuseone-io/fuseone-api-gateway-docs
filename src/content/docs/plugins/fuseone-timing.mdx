@@ -1,0 +1,104 @@
+---
+title: fuseone-timing
+description: Time the request's phases and each plugin, and add those times to the opentelemetry span for the console's trace view.
+---
+
+`fuseone-timing` measures how long the request spends in the gateway's phases and in each
+plugin, and adds those times to the span that [opentelemetry](/plugins/opentelemetry/) sends,
+as `fuseone.*` attributes. The console's trace view draws them as a waterfall. It is
+FuseOne's own plugin and takes no configuration.
+
+## When to use it
+
+- Find which plugin makes a route slow: an authentication plugin calling an identity
+  provider, `http-callout`, `script`, a WAF rule set.
+- Tell the gateway's own time from the upstream's for a slow request.
+- Compare the cost of plugin chains between routes, or before and after a change.
+
+Without [opentelemetry](/plugins/opentelemetry/) on the same request, the times go nowhere:
+enable both. For aggregate latencies (p95 of the gateway's time per route), use the
+`fuseone_gw_http_latency_seconds{type="gateway"}` [metric](/plugins/prometheus/) instead.
+
+## How it works
+
+`fuseone-timing` runs early in the rewrite phase (priority 15000) and starts a clock. While
+the request goes through the plugins, the gateway records, for every other plugin of the
+request (global rules, platform flows, the route, its service and consumer), when it started
+and how long it took, in the rewrite, access and header phases. When the request is logged,
+`opentelemetry` reads the times and adds them to its span:
+
+| Attribute | Value |
+| --- | --- |
+| `fuseone.rewrite_ms` | Milliseconds from `fuseone-timing`'s rewrite to the start of the access phase |
+| `fuseone.access_plus_upstream_ms` | Milliseconds from the start of the access phase to the response headers: the access plugins plus the upstream |
+| `fuseone.header_filter_ms` | Always `0` (the header phase takes well under a millisecond) |
+| `fuseone.plugin_timing` | JSON list of the plugins that took at least 1 µs: `n` the plugin, `o` µs from the start, `d` µs it took |
+
+All values are strings. An example of `fuseone.plugin_timing`:
+
+```json
+[{"n":"opentelemetry","o":2,"d":14},{"n":"key-auth","o":31,"d":8},{"n":"limit-count","o":45,"d":210},{"n":"proxy-rewrite","o":262,"d":3}]
+```
+
+A plugin that runs in several phases appears once per phase. `fuseone-timing` does not
+appear in its own list.
+
+The plugin changes nothing in the request or the response. Timing a request costs a clock
+read before and after each plugin.
+
+## Configuration
+
+The plugin takes no field: its configuration is an empty object. Any other field is refused.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| (none) | | `{}` |
+
+## Examples
+
+On one route, together with `opentelemetry`:
+
+```json
+{
+  "plugins": {
+    "fuseone-timing": {},
+    "opentelemetry": { "sampler": { "name": "always_on" } },
+    "key-auth": {},
+    "limit-count": { "count": 100, "time_window": 60 }
+  }
+}
+```
+
+For every route, as a global rule, with traces sampled at 5%:
+
+```json
+{
+  "plugins": {
+    "fuseone-timing": {},
+    "opentelemetry": {
+      "sampler": {
+        "name": "parent_base",
+        "options": { "root": { "name": "trace_id_ratio", "options": { "fraction": 0.05 } } }
+      }
+    }
+  }
+}
+```
+
+## Good practices
+
+- Enable it wherever `opentelemetry` samples requests: it is cheap, and the trace view is
+  much less useful without it.
+- Put both plugins in a global rule or a platform flow so every API is covered the same
+  way.
+- Read `fuseone.access_plus_upstream_ms` together with the upstream's own spans: the
+  difference is the access plugins and the network.
+
+## Observability
+
+The `fuseone.*` span attributes above. Only requests whose span is sampled carry them.
+
+## Limits and differences
+
+- `fuseone.header_filter_ms` is always `0`.
+- Plugins are timed by the gateway around each plugin's phase, not by wrapping each plugin.

@@ -1,0 +1,179 @@
+---
+title: request-validation
+description: Check request headers and JSON or form bodies against JSON Schemas, and refuse what does not match before it reaches the upstream.
+---
+
+`request-validation` checks the request's headers and body against JSON Schemas and
+answers with the validator's message when they do not match. Valid JSON bodies go
+upstream as they were checked, with schema defaults filled in. It keeps the
+configuration format of the APISIX plugin of the same name, and its error messages.
+
+## When to use it
+
+- A public API with a published contract: required fields, types, lengths, enums and
+  patterns enforced at the edge, so the upstream only sees well-formed requests.
+- Refuse unexpected fields (`additionalProperties: false`) to close mass-assignment
+  holes in upstreams that bind whatever they get.
+- Require a header (`X-Tenant-Id`, an idempotency key) with a given format.
+- Fill defaults (`"page": 1`) the upstream would otherwise have to handle.
+- Validate `application/x-www-form-urlencoded` posts from HTML forms.
+
+Pick another plugin when you want to catch attack patterns in free text
+([`threat-protection`](/plugins/threat-protection/)), or only to cap the body size
+([`client-control`](/plugins/client-control/)).
+
+## How it works
+
+The plugin runs in the rewrite phase at priority 2800, before the authentication
+plugins: invalid requests are refused even when they carry no credentials.
+
+1. **Headers** (`header_schema`). The request headers are validated as an object with
+   lowercase names. A header sent several times is an array of its values. Defaults in
+   the header schema are not added to the request.
+2. **Body** (`body_schema`). The body is read before any plugin runs, up to
+   `max_req_body_size`. It is refused when it is missing or empty, larger than
+   `max_req_body_size`, or sent with more than one `Content-Type` header (the gateway and
+   the upstream could read it differently).
+3. With `Content-Type: application/x-www-form-urlencoded`, the body is decoded as a
+   form: values are strings, a name without `=` is `true`, a repeated name is an array.
+   The upstream gets the original bytes.
+4. Any other type is parsed as JSON. Malformed JSON is refused with the parser's message.
+   Valid JSON is validated, and the upstream gets the validated document re-encoded, with
+   defaults filled in and duplicate keys resolved (the last wins).
+
+A refusal answers `rejected_code` (400 by default) with `Content-Type: text/plain` and
+`rejected_msg`, or, without one, the validator's message:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain
+
+property "name" is required
+```
+
+A missing, oversized or ambiguous body without `rejected_msg` answers the plain error
+page of `rejected_code`.
+
+### Schemas
+
+The validator follows APISIX's (lua-resty-jsonschema): `type`, `enum`, `const`,
+`properties`, `required`, `additionalProperties`, `patternProperties`,
+`propertyNames`, `dependencies`, `minProperties`/`maxProperties`, `items`,
+`additionalItems`, `minItems`/`maxItems`, `uniqueItems`, `contains`,
+`minLength`/`maxLength`, `pattern`, `minimum`/`maximum`,
+`exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `allOf`, `anyOf`, `oneOf`, `not`,
+`if`/`then`/`else`, `default`, `definitions` and local `$ref`s. Formats checked:
+`email`, `hostname`, `uuid`, `date`, `date-time`, `uri`, `ipv4`, `ipv6`; other formats
+are ignored. As in Lua, an empty array also counts as an empty object.
+
+A schema that does not compile is refused when the route is built: the route answers
+503.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `header_schema` | | JSON Schema for the request headers (an object) |
+| `body_schema` | | JSON Schema for the request body (an object) |
+| `max_req_body_size` | `67108864` | Largest body read for `body_schema`, in bytes, `1` or more (64 MiB) |
+| `rejected_code` | `400` | Status of refusals, `200` to `599` |
+| `rejected_msg` | | Body of refusals instead of the validator's message, 1 to 256 characters |
+
+At least one of `header_schema` and `body_schema` is required.
+
+## Examples
+
+Create an order: strict body, a size cap, and a default:
+
+```json
+{
+  "uri": "/orders",
+  "methods": ["POST"],
+  "plugins": {
+    "request-validation": {
+      "body_schema": {
+        "type": "object",
+        "required": ["customer_id", "items"],
+        "additionalProperties": false,
+        "properties": {
+          "customer_id": { "type": "string", "format": "uuid" },
+          "currency": { "type": "string", "enum": ["BRL", "USD", "EUR"], "default": "BRL" },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "required": ["sku", "quantity"],
+              "properties": {
+                "sku": { "type": "string", "pattern": "^[A-Z0-9-]{3,32}$" },
+                "quantity": { "type": "integer", "minimum": 1, "maximum": 999 }
+              }
+            }
+          }
+        }
+      },
+      "max_req_body_size": 65536,
+      "rejected_code": 422
+    }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/orders -H 'Content-Type: application/json' \
+  -d '{"customer_id":"5f0c7a52-4d1e-4f3b-9a51-0d6e7c1f2a3b","items":[]}'
+# HTTP/1.1 422 Unprocessable Entity
+# property "items" validation failed: expect array to have at least 1 items
+```
+
+The upstream gets a valid request with `"currency": "BRL"` added when the client left it
+out.
+
+A tenant header required on every call, with a fixed message so the schema is not
+disclosed:
+
+```json
+{
+  "plugins": {
+    "request-validation": {
+      "header_schema": {
+        "type": "object",
+        "required": ["x-tenant-id"],
+        "properties": {
+          "x-tenant-id": { "type": "string", "pattern": "^[a-z0-9]{4,20}$" }
+        }
+      },
+      "rejected_msg": "missing or invalid X-Tenant-Id"
+    }
+  }
+}
+```
+
+## Good practices
+
+- Put `body_schema` on routes that only take bodies (`"methods": ["POST", "PUT"]`): a
+  request without a body is refused, `GET` included.
+- Use `additionalProperties: false` on objects you own, and bound every array
+  (`maxItems`) and string (`maxLength`).
+- Set `max_req_body_size` to your largest real request; the 64 MiB default is far more
+  than most APIs need. Pair with [`client-control`](/plugins/client-control/) for a hard
+  limit on every method.
+- Write header names in the schema in lowercase.
+- The `email` format only accepts top-level domains of 2 to 4 letters (as in APISIX);
+  use your own `pattern` if your users have longer ones.
+- Use `rejected_msg` on public APIs if the validator's messages reveal more of your
+  schema than you want.
+
+## Limits and differences
+
+- The validated JSON goes upstream re-encoded by serde: key order and number formatting
+  may differ from what the client sent (and from APISIX's cjson); the values do not.
+- Malformed JSON is refused with serde's message instead of cjson's.
+- When several properties fail, the one reported may differ from APISIX's, which walks
+  them in hash order.
+- Values like `$env://...` in a body are validated as text (APISIX skips them as secret
+  references).
+- With a `body_schema`, a body without a declared length (HTTP/1.1 chunked, HTTP/2
+  without `content-length`) over 64 KiB answers 413. Bodies with a `Content-Length` are
+  read up to `max_req_body_size`.

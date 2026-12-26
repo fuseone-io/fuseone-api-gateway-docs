@@ -1,0 +1,120 @@
+---
+title: redirect
+description: Answer with an HTTP redirect - to a fixed or templated URI, to a path rewritten by a regex, or from HTTP to HTTPS.
+---
+
+`redirect` answers the request with a redirect instead of proxying it: to a URI built
+from a template, to the path rewritten by a regular expression, or to the same URL over
+HTTPS. It keeps the configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- **Force HTTPS**: every plain HTTP request gets a 301 to the same URL with `https://`.
+- **Moved APIs and pages**: `/v1/*` redirected to `/v2/*` while clients migrate.
+- **Domain changes**: `old.example.com` sends clients to `api.example.com`, keeping the
+  path.
+- **Short and vanity URLs**: `/docs` to the documentation site.
+
+To change the path the upstream receives without the client seeing it, use
+proxy-rewrite instead: a redirect makes the client send a second request.
+
+## How it works
+
+redirect runs in the rewrite phase at priority 900, after authentication plugins and
+proxy-rewrite. On a route with an authentication plugin, only authenticated requests are
+redirected; the others get the auth plugin's 401.
+
+Exactly one of `uri`, `regex_uri` and `http_to_https` must be set:
+
+- **`uri`**: a template. `$name` and `${name}` are replaced with gateway variables
+  (`$host`, `$uri`, `$request_uri`, `$arg_id`, `$http_x_tenant`...); names are letters,
+  digits and `_`. `\$name` stays as written. A variable without a value becomes empty.
+- **`regex_uri`**: `[pattern, replacement]`. The pattern is matched against the request
+  path; `$1`, `${1}` in the replacement are its groups. A path that does not match is not
+  redirected: the request goes on to the upstream.
+- **`http_to_https: true`**: requests that did not arrive over HTTPS are redirected to
+  `https://$host$request_uri`, with the port of the gateway's TLS listener when it is
+  not 443. The status is 301 for GET and HEAD and 308 for other methods (so that a
+  POST stays a POST); `ret_code` is not used. Requests already on HTTPS go on.
+
+The answer has the status, a `Location` header and a small HTML body.
+
+Then:
+
+- `encode_uri` percent-encodes the target's path (not its query string).
+- `append_query_string` adds the request's query string to the target, with `?` or `&`.
+
+**Behind a load balancer that terminates TLS**, the gateway sees plain HTTP. It reads
+`X-Forwarded-Proto` only from peers listed in `--trusted-addresses`; list the balancer
+there, or `http_to_https` redirects every request, HTTPS ones included, in a loop.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `uri` | | Target template, at least 2 characters |
+| `regex_uri` | | `[pattern, replacement]`, matched against the path |
+| `http_to_https` | | `true` redirects plain HTTP requests to HTTPS |
+| `ret_code` | `302` | Status of `uri` and `regex_uri` redirects, 200 or more |
+| `encode_uri` | `false` | Percent-encode the target's path |
+| `append_query_string` | `false` | Add the request's query string. Not allowed with `http_to_https` |
+
+## Examples
+
+Force HTTPS on every route, as a global rule:
+
+```json
+{
+  "redirect": { "http_to_https": true }
+}
+```
+
+```console
+$ curl -si http://api.example.com/orders?page=2 | grep -iE '^HTTP|^location'
+HTTP/1.1 301 Moved Permanently
+Location: https://api.example.com/orders?page=2
+```
+
+Move `/v1/` to `/v2/`, keeping the rest of the path:
+
+```json
+{
+  "redirect": {
+    "regex_uri": ["^/v1/(.*)", "/v2/$1"],
+    "ret_code": 301,
+    "append_query_string": true
+  }
+}
+```
+
+`/v1/orders/7?expand=items` is sent to `/v2/orders/7?expand=items`.
+
+A new domain, keeping path and query:
+
+```json
+{
+  "redirect": {
+    "uri": "https://api.example.com$request_uri",
+    "ret_code": 308
+  }
+}
+```
+
+## Good practices
+
+- **301 and 308 are cached** by browsers and many clients, often for good. Test with
+  302 or 307 and switch to the permanent codes once the target is final.
+- **Use 307 or 308 for APIs** whose clients send `POST`, `PUT` or `DELETE`: with 301 and
+  302 many clients change the method to `GET` and drop the body.
+- **`$request_uri` already has the query string**; with it, do not also set
+  `append_query_string`, or the query appears twice.
+- **Do not redirect to a host taken from the request** (`$http_x_forwarded_host`, an
+  argument): it makes the gateway an open redirect. Use fixed hosts in `uri`.
+- **Regular expressions** use Rust's engine: no look-around or backreferences. A pattern
+  it cannot compile makes the route answer 503.
+- **Enable HSTS** once every route is on HTTPS, so that browsers stop trying HTTP at all
+  (for example with response-rewrite on a global rule).
+
+## Limits and differences
+
+- Regexes are Rust regexes, linear in time, without look-around or backreferences.

@@ -1,0 +1,91 @@
+---
+title: client-control
+description: Cap the request body size per route, from Content-Length and while the body streams.
+---
+
+`client-control` sets the largest request body a route accepts, as nginx's
+`client_max_body_size` does, but per route. Larger requests answer `413`. It keeps the
+configuration format of the APISIX plugin of the same name.
+
+## When to use it
+
+- Protect upstreams from oversized uploads or JSON bodies that would exhaust their
+  memory.
+- Different limits per route: 1 MiB on the JSON API, 100 MiB on the upload route.
+- Cut the cost of abusive clients early: a declared size over the limit is refused
+  before any other plugin runs and before the upstream is contacted.
+
+Pick another plugin when you also want JSON structure limits or attack patterns
+([`threat-protection`](/plugins/threat-protection/)), or a validated contract
+([`request-validation`](/plugins/request-validation/), whose `max_req_body_size` only
+bounds what it reads).
+
+## How it works
+
+`client-control` runs in the rewrite phase at priority 22000, before nearly every other
+plugin (only [`real-ip`](/plugins/real-ip/), 23000, runs earlier).
+
+- A `Content-Length` over `max_body_size` answers `413` at once, with the gateway's
+  plain error page. Nothing is sent upstream.
+- A body another plugin has already read, larger than `max_body_size`, answers `413`
+  too.
+- A body without a declared length (HTTP/1.1 chunked, HTTP/2 without
+  `content-length`) is counted as it streams to the upstream. When it goes over
+  `max_body_size`, the gateway stops the request with `413`; the upstream has already
+  received the request headers and part of the body.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `max_body_size` | | Largest request body in bytes, `0` or more. `0` means no limit; without the field, the plugin does nothing |
+
+A negative value is refused: the route answers 503.
+
+## Examples
+
+A JSON API that never needs more than 1 MiB:
+
+```json
+{
+  "plugins": {
+    "client-control": { "max_body_size": 1048576 }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/orders -H 'Content-Type: application/json' \
+  --data-binary @big.json   # 3 MB
+# HTTP/1.1 413 ...
+```
+
+An upload route with a higher limit than the rest of its service, which sets 1 MiB:
+
+```json
+{
+  "uri": "/files/upload",
+  "service_id": "documents",
+  "plugins": {
+    "client-control": { "max_body_size": 104857600 }
+  }
+}
+```
+
+The route's configuration wins over the service's for the same plugin.
+
+## Good practices
+
+- Set a limit on every route that accepts bodies (on the service, so its routes share it),
+  and raise it only where needed.
+- Upstreams that act on partial bodies should not rely on the gateway for chunked
+  requests: by the time the limit is reached, part of the body has been sent. Ask
+  clients to send `Content-Length`.
+- Keep the limit lower than the body limits of plugins that read the body
+  (`request-validation`, `threat-protection`), so the cheapest check refuses first.
+
+## Limits and differences
+
+- A chunked body that goes over `max_body_size` is cut after the upstream got the
+  request headers; APISIX buffers the body and never contacts the upstream. Bodies with
+  a `Content-Length` are refused before proxying, as in APISIX.

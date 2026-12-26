@@ -34,14 +34,19 @@ Start Kafka and the Event Gateway with the `kafka` profile (or NATS with `nats`)
 make infra-kafka
 ```
 
-The Event Gateway listens on port 8090. Create an Event API in the Admin Console, then
-publish and stream through the gateway:
+The Event Gateway listens on port 8090. Create an Event API in the Admin Console: it is
+published as a route of the API Gateway, fuseone-gw, like any other API. Then publish and
+stream through the gateway (port 9081 in the [development setup](/start/quick-start/),
+started with `make infra-gw`):
 
 ```bash
-curl -X POST http://localhost:9080/events/orders/produce \
+curl -X POST http://localhost:9081/events/orders/produce \
   -H 'Content-Type: application/json' -d '{"order_id": 42}'
-curl -N http://localhost:9080/events/orders/sse
+curl -N http://localhost:9081/events/orders/sse
 ```
+
+Clients never reach the Event Gateway directly: keep port 8090 on the private network, and
+let the gateway's plugins authenticate and limit the callers.
 
 ## Use cases
 

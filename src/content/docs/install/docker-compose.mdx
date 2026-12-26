@@ -1,59 +1,114 @@
 ---
 title: Docker Compose
-description: Run the platform with Docker Compose and configure it through .env.
+description: The services, ports and settings of the Docker Compose development setup.
 ---
 
-The repository's `docker-compose.yml` starts the gateway, etcd and PostgreSQL by default.
-The [quick start](/start/quick-start/) walks through a first run; this page lists the
-ports and settings.
+The repository's `docker-compose.yml` starts PostgreSQL by default, and the control plane
+and a fuseone-gw data plane with the `fuseone-gw` profile. The backend and the consoles
+run on the host. The [quick start](/start/quick-start/) walks through a first run; this
+page lists the services, ports and settings.
 
 :::caution
-The Compose setup is for local development. Its passwords and the gateway Admin API key
-are public defaults. Change them as the [hardening checklist](/security/hardening/) says
-before you expose anything.
+The Compose setup is for local development. Its database password, its development CA
+and the default admin login are public defaults, and the CA key sits next to the
+certificates. Follow the [hardening checklist](/security/hardening/) before you expose
+anything.
 :::
+
+## Services
+
+| Service | Profile | What it is |
+| --- | --- | --- |
+| `postgres` | default | PostgreSQL 16, database `fuseone_gateway`, user `gateway` |
+| `control-plane` | `fuseone-gw` | The backend's `control-plane` target, streaming the configuration in PostgreSQL to the data planes |
+| `fuseone-gw` | `fuseone-gw` | One data plane of the `default` environment, built from `gateway/` |
+| `zookeeper`, `kafka`, `event-gateway` | `kafka` | Kafka and the Event Gateway |
+| `nats`, `event-gateway` | `nats` | NATS with JetStream and the Event Gateway |
+| `clickhouse` | `clickhouse` | ClickHouse for analytics |
+| `elasticsearch` | `elasticsearch` | Elasticsearch |
+| `prometheus` | `prometheus` | Prometheus, scraping `fuseone-gw:9091` |
 
 ## Ports
 
 | Port | Service |
 | --- | --- |
-| 9080, 9443 | API Gateway, HTTP and HTTPS |
-| 9180 | Gateway Admin API |
-| 9090 | Gateway Control API |
-| 9091 | Gateway Prometheus metrics |
+| 9081 | fuseone-gw, HTTP (container port 9080) |
+| 9095 | fuseone-gw, Prometheus metrics (container port 9091) |
 | 5432 | PostgreSQL |
-| 8080 | Backend (`make backend`) |
-| 3000 | Admin Console (`make frontend`) |
-| 3001 | Developer Portal (`make portal`) |
+| 8080 | Backend (`make backend` or `make dev`) |
+| 3000 | Admin Console (`make frontend` or `make dev`) |
+| 3001 | Developer Portal (`make portal` or `make dev`) |
 | 8090 | Event Gateway (`kafka` or `nats` profile) |
-| 9081, 9095 | fuseone-gw HTTP and metrics (`fuseone-gw` profile) |
+| 9092 | Kafka (`kafka` profile) |
+| 4222, 8222 | NATS client and monitoring (`nats` profile) |
+| 8123, 9000 | ClickHouse HTTP and native (`clickhouse` profile) |
+| 9200 | Elasticsearch (`elasticsearch` profile) |
+| 9099 | Prometheus (`prometheus` profile) |
+
+The control plane listens on 9443 inside the Compose network only: the data plane dials
+it as `control-plane:9443`.
+
+## The gateway's certificates
+
+The data plane and the control plane authenticate each other with certificates from the
+control plane's CA. `make infra-gw` runs `scripts/dev-control-plane.sh` before it starts
+the profile. The script, run once after the backend has applied its migrations, writes
+into `.dev/` (ignored by git):
+
+| Path | Contents |
+| --- | --- |
+| `.dev/pki/ca.crt`, `ca.key` | The development CA (`control-plane ca init`) |
+| `.dev/pki/server.crt`, `server.key` | The control plane's certificate for `control-plane`, `localhost` and `127.0.0.1` (`control-plane server-cert`) |
+| `.dev/dp/dev-gw.crt`, `dev-gw.key`, `ca.crt` | The data plane `dev-gw` of the environment `ENV_SLUG` (`default` unless set), registered in the database (`control-plane dp issue`) |
+
+The script reuses the certificates it finds. If the cached data plane certificate no
+longer matches the database (another environment, a new database), it stops with an
+error instead of serving the wrong configuration: check `ENV_SLUG`, then move `.dev/dp`
+aside and run it again. The keys are made readable to the containers' non-root user
+(uid 65532), which is acceptable for development only.
 
 ## Backend settings
 
-The backend reads `.env` (copied from `.env.example`). Each setting can also be set as an
-environment variable.
+The backend runs on the host and reads its settings from the process environment: export
+your `.env` (copied from `.env.example`) before you start it, with `set -a; . ./.env;
+set +a`.
 
-| Variable | Default | Purpose |
+| Variable | Default in `.env.example` | Purpose |
 | --- | --- | --- |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `localhost`, `5432`, `fuseone_gateway`, `gateway`, `gateway` | PostgreSQL connection |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `localhost`, `5432`, `fuseone_gateway`, `gateway`, `gateway` | PostgreSQL connection. Set `DB_PASSWORD` before PostgreSQL's first start; Compose passes it to the database |
 | `DB_SSLMODE` | `disable` | Use `require` or `verify-full` in production |
-| `APISIX_ADMIN_URL` | `http://localhost:9180` | Gateway Admin API |
-| `APISIX_API_KEY` | | Gateway Admin API key |
-| `APISIX_CONTROL_URL` | `http://localhost:9090` | Gateway Control API, for upstream health |
-| `JWT_SECRET` | | Signing secret, at least 32 characters |
+| `GATEWAY_CONFIG_KEY` | placeholder | 32 random bytes (`openssl rand -hex 32`). Seals certificate keys and secret credentials in PostgreSQL. The control plane needs the same value; Compose passes it on |
+| `METRICS_SCRAPE_URL` | `http://localhost:9095/metrics` | The data planes' metrics endpoints the backend's analytics read, comma separated |
+| `JWT_SECRET` | placeholder | Signing secret for console sessions, at least 32 characters |
 | `JWT_EXPIRY_MINUTES`, `REFRESH_EXPIRY_DAYS` | `60`, `30` | Token lifetimes |
 | `SERVER_PORT` | `8080` | Backend port |
 | `SERVER_CORS_ORIGINS` | `http://localhost:3000` | Origins of the console and the portal |
 | `DEBUG_ENABLED` | `true` | Debug capture of requests and responses. Set `false` in production |
+| `DEBUG_CALLBACK_URL` | `http://host.docker.internal:8080/internal/debug-logs` | Where the gateway sends debug captures |
 | `DEBUG_RETENTION_HOURS`, `DEBUG_MAX_ROWS` | `48`, `50000` | Debug capture retention |
-| `CLICKHOUSE_ENABLED` | `false` | Analytics in ClickHouse (`clickhouse` profile) |
-| `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_ID` and their secrets | | Sign-in with Google or GitHub |
+| `CLICKHOUSE_ENABLED` | `false` | Analytics in ClickHouse (`clickhouse` profile), with `CLICKHOUSE_ADDR`, `CLICKHOUSE_DATABASE`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` |
+| `OAUTH_GOOGLE_CLIENT_ID`, `OAUTH_GITHUB_CLIENT_ID` and their secrets | empty | Sign-in with Google or GitHub |
 
-## Reloading FuseOne plugins
+## Gateway settings
 
-In development the gateway loads the FuseOne plugins from `custom-plugins/`. After you
-change one, reload the plugins without a restart:
+The `fuseone-gw` service is configured with `FUSEONE_GW_*` environment variables, one per
+command-line option (`fuseone-gw --help` lists them all). Compose sets:
+
+| Variable | Value |
+| --- | --- |
+| `FUSEONE_GW_CONTROL_PLANE` | `control-plane:9443` |
+| `FUSEONE_GW_CONTROL_PLANE_CA`, `_CERT`, `_KEY` | `/dp/ca.crt`, `/dp/dev-gw.crt`, `/dp/dev-gw.key` (mounted from `.dev/dp`) |
+| `FUSEONE_GW_METRICS_LISTEN` | `0.0.0.0:9091` (the gateway's default is `127.0.0.1:9091`) |
+| `RUST_LOG` | `warn` |
+
+The [fuseone-gw overview](/fuseone-gw/#running-a-data-plane) lists the other options you
+are most likely to need: TLS, trusted proxies, stream ports, the response cache and the
+log store.
+
+## Rebuilding the gateway
+
+After you change code under `gateway/` or `backend/`, rebuild the two services:
 
 ```bash
-make reload-plugins
+docker compose --profile fuseone-gw up -d --build
 ```

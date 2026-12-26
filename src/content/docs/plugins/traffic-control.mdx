@@ -1,0 +1,218 @@
+---
+title: Traffic control
+description: The plugins that limit, shape, split, copy, break, redirect and simulate traffic - how they fit together, quotas with bursts, local or Redis counters, and canary releases.
+---
+
+The traffic control plugins decide how much traffic a route accepts, where it goes and
+what happens when something fails. They keep the configuration format of the APISIX
+plugins of the same names, so routes written for APISIX work unchanged.
+
+| Plugin | Phase | Priority | What it does |
+| --- | --- | --- | --- |
+| [`request-id`](/plugins/request-id/) | rewrite | 12015 | Gives every request an ID header |
+| [`fault-injection`](/plugins/fault-injection/) | rewrite | 11000 | Delays or fails a share of requests on purpose |
+| [`proxy-mirror`](/plugins/proxy-mirror/) | rewrite | 1010 | Copies requests to another host and ignores its answers |
+| [`redirect`](/plugins/redirect/) | rewrite | 900 | Answers with a redirect, or from HTTP to HTTPS |
+| [`mocking`](/plugins/mocking/) | access | 10900 | Answers with a fixed or generated response |
+| [`api-breaker`](/plugins/api-breaker/) | access | 1005 | Stops calling a host and path that keeps failing |
+| [`limit-conn`](/plugins/limit-conn/) | access | 1003 | Caps the requests in flight per key |
+| [`limit-count`](/plugins/limit-count/) | access | 1002 | Counts requests per key in a time window (quotas) |
+| [`limit-req`](/plugins/limit-req/) | access | 1001 | Holds each key to a steady rate (bursts) |
+| [`traffic-split`](/plugins/traffic-split/) | access | 966 | Sends a share of the requests to other upstreams |
+
+## Order of execution
+
+The rewrite phase runs before the access phase, and within a phase plugins run from the
+highest priority down. Authentication plugins run in the rewrite phase (key-auth at 2500,
+for example), so:
+
+- `request-id` and `fault-injection` run **before authentication**: an injected fault
+  answers even anonymous requests.
+- `redirect` runs **after authentication**: on a protected route, only authenticated
+  requests are redirected.
+- `mocking`, `api-breaker`, the three limits and `traffic-split` run **after
+  authentication**, so they can use `consumer_name`. Their order is: mocking answers
+  first; then an open breaker refuses; then limit-conn, limit-count and limit-req;
+  traffic-split picks the upstream last, only for requests every limit accepted.
+
+Delays from limit-req, limit-conn, fault-injection and mocking add up and are waited
+once, after all plugins ran.
+
+A refused request ends the chain: a request that limit-count refuses is not counted by
+limit-req, not split and not mirrored.
+
+## Quotas and bursts
+
+limit-count and limit-req answer different questions, and production APIs usually need
+both:
+
+- **limit-count** is the quota: "1,000 requests an hour". It does not care how they are
+  spread, so a client can send all 1,000 in the first second.
+- **limit-req** is the shape: "at most 10 a second, with a burst of 20". It does not
+  care about totals, so a client sending 10 a second all day gets 864,000 requests.
+
+Together they give a client a budget and stop it from spending the budget at once:
+
+```json
+{
+  "plugins": {
+    "key-auth": {},
+    "limit-count": {
+      "count": 1000,
+      "time_window": 3600,
+      "key": "consumer_name",
+      "rejected_code": 429,
+      "rejected_msg": "Hourly quota exceeded",
+      "policy": "redis",
+      "redis_host": "redis.internal",
+      "redis_password": "$env://REDIS_PASSWORD",
+      "redis_timeout": 200,
+      "allow_degradation": true
+    },
+    "limit-req": {
+      "rate": 10,
+      "burst": 20,
+      "nodelay": true,
+      "key": "consumer_name",
+      "rejected_code": 429,
+      "rejected_msg": "Too many requests per second"
+    }
+  }
+}
+```
+
+limit-count (priority 1002) runs before limit-req (1001), so:
+
+- A request over the hourly quota is refused by limit-count and does not fill
+  limit-req's bucket.
+- A request within the quota but too fast is refused by limit-req, **and still counts
+  against the quota**, because limit-count already counted it. Clients that hammer burn
+  their quota faster; size `count` with that in mind, or tell clients to back off on 429.
+
+Use different `rejected_msg` values, as above, so that clients and logs can tell which
+limit they hit. Responses carry limit-count's `X-RateLimit-Limit`,
+`X-RateLimit-Remaining` and `X-RateLimit-Reset` headers; limit-req adds none.
+
+Add [limit-conn](/plugins/limit-conn/) when requests are long (exports, uploads, streams):
+a client within both limits can still hold many slow requests open.
+
+### Per-consumer and per-plan limits
+
+A consumer's plugins, and its consumer group's, override the route's plugins of the same
+name once an authentication plugin has identified the consumer. Put a default
+`limit-count` on the route or service, and a larger one on the `gold` consumer group:
+gold consumers get their own quota on every route, without one route per plan.
+
+Rate-limit state is kept by the plugin's owner and its configuration. It survives
+unrelated configuration changes (adding a route does not reset anyone's quota), a limit
+set on a service is shared by all its routes, and changing the limit itself starts the
+counters afresh.
+
+## Local or Redis
+
+`policy` says where limit-count keeps its counters.
+
+**`local`** (the default) keeps them in the memory of each data plane. All the threads of
+one data plane share them, but **each data plane counts on its own**. With three replicas
+behind a load balancer that spreads requests evenly, a client with `count: 1000` can get
+up to 3,000 requests an hour, and its exact limit depends on how the balancer spreads
+it. Restarting a data plane also resets its counters. `local` is right when:
+
+- there is one data plane, or
+- the limit protects each data plane (or the backend behind it) rather than enforcing a
+  promise to a client, or
+- you can divide the limit by the number of replicas and accept the imprecision.
+
+**`redis`, `redis-cluster` and `redis-sentinel`** keep the counters in Redis, so every
+data plane that serves the route shares them and the limit is exact, whatever the number
+of replicas, and across restarts. Each request runs one script in Redis that counts and
+answers at once (no delayed synchronization), so the limit is never exceeded by the
+time between syncs.
+
+| Policy | Use it with | Required fields |
+| --- | --- | --- |
+| `redis` | One Redis server or a managed endpoint | `redis_host` |
+| `redis-cluster` | Redis Cluster; requests follow MOVED and ASK redirects | `redis_cluster_nodes`, `redis_cluster_name` |
+| `redis-sentinel` | Redis with Sentinel failover; the master is found through the Sentinels | `redis_sentinels`, `redis_master_name` |
+
+All three support passwords, TLS and pooled connections; see
+[limit-count's configuration](/plugins/limit-count/#configuration).
+
+What Redis costs:
+
+- **A round trip per request** (two for sliding windows). Keep Redis close to the data planes and set a short
+  `redis_timeout` (100 to 300 ms); the default is 1,000 ms.
+- **A dependency.** When Redis cannot be reached, requests get 500, or go through
+  unlimited with `allow_degradation: true`. Choose per route: a public API usually
+  prefers to stay up, a paid quota may prefer to fail closed.
+- **Secrets.** Give `redis_password` as a reference (`$env://REDIS_PASSWORD` or
+  `$secret://...`) so that the database holds no password.
+
+Only limit-count (and [ai-rate-limiting](/ai-gateway/reference/), which uses its counters)
+has Redis policies. limit-req and limit-conn are always local; a route that asks them
+for Redis answers 503. For a global per-second limit, divide the rate by the number of
+replicas, or use limit-count with a short window (`time_window: 1`) in Redis.
+
+## Canary releases with traffic-split
+
+A canary sends a small share of real traffic to a new version and grows it while the
+version behaves. With [traffic-split](/plugins/traffic-split/), the route keeps pointing
+at the stable upstream and the plugin diverts a share:
+
+1. **Create an upstream for the new version** (`orders-v2`), with
+   [health checks](/fuseone-gw/health-checks/) like the stable one.
+2. **Optionally, shadow it first** with [proxy-mirror](/plugins/proxy-mirror/): it gets a
+   copy of the traffic, its answers are thrown away, and you compare its errors and
+   latency without any client seeing them.
+3. **Let the team in first**: a rule that matches a header or the office network sends
+   those requests to `orders-v2`.
+4. **Start the canary** at a few percent:
+
+   ```json
+   {
+     "traffic-split": {
+       "rules": [
+         {
+           "match": [{ "vars": [["http_x_canary", "==", "1"]] }],
+           "weighted_upstreams": [{ "upstream_id": "orders-v2" }]
+         },
+         {
+           "weighted_upstreams": [
+             { "upstream_id": "orders-v2", "weight": 5 },
+             { "weight": 95 }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+   The entry without `upstream_id` is the route's own upstream.
+5. **Watch both versions.** The `node` label of `fuseone_gw_http_status_total` and
+   `fuseone_gw_http_latency_seconds` is the upstream address each request went to,
+   so the canary's error rate and latency can be compared with the stable version's.
+6. **Raise the weight** (5, 25, 50, 100) while the numbers hold. To roll back, set the
+   canary's weight to 0; to finish, point the route at `orders-v2` and remove the plugin.
+
+The weights are applied as a round robin on each data plane, not by a random draw, and
+they do not keep a client on one version: a client's consecutive requests may reach
+both. When a session must stay on one version (a UI that changed its API calls),
+select by something stable, a cookie, a header or `consumer_name`, with `match`
+instead of weights.
+
+For a blue-green switch, use a single rule whose only entry is the new upstream, and
+remove it to switch back.
+
+## Failures and tests
+
+- [api-breaker](/plugins/api-breaker/) stops calling a host and path that keeps failing,
+  and answers for it while it recovers. [Health checks](/fuseone-gw/health-checks/) take
+  single bad nodes out of an upstream; the breaker covers the case where they all fail.
+  [Load balancing](/fuseone-gw/load-balancing/) spreads traffic over the healthy nodes.
+- [fault-injection](/plugins/fault-injection/) delays or fails requests on purpose, to
+  test the clients' timeouts, retries and fallbacks.
+- [mocking](/plugins/mocking/) answers a route without any upstream, for API design and
+  test fixtures.
+- [redirect](/plugins/redirect/) sends clients elsewhere, including from HTTP to HTTPS.
+- [request-id](/plugins/request-id/) tags every request, so that one failure can be
+  followed through every log.

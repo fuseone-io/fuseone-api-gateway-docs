@@ -1,80 +1,177 @@
 ---
-title: Plugin support
-description: Which plugins fuseone-gw implements, and how they are tested against APISIX.
+title: Supported plugins
+description: Every plugin fuseone-gw runs, by category, with what each supports and a link to its page.
 ---
 
-| Plugin | Status | Notes |
-|---|---|---|
-| key-auth | Supported | header/query, hide_credentials, realm, anonymous_consumer |
-| basic-auth | Supported | hide_credentials, realm, anonymous_consumer |
-| jwt-auth | Supported | header/query/cookie; HS*, RS*, PS*, ES256/384, EdDSA; claims_to_verify, grace period |
-| consumer-restriction | Supported | consumer_name, consumer_group_id, route_id, service_id; allowed_by_methods |
-| limit-count | Supported | local, redis, redis-cluster and redis-sentinel policies; fixed and sliding windows; `var`, `var_combination` and `constant` keys, rules, counts from the request, groups; `sync_interval` accepted but every request is counted in Redis at once |
-| ai-proxy, ai-proxy-multi | Supported | OpenAI, OpenAI-compatible (vLLM, Ollama...), DeepSeek, OpenRouter, AI/ML API, Azure OpenAI, Anthropic, Gemini, Vertex AI (`provider_conf`, service-account tokens from `auth.gcp` or `GCP_SERVICE_ACCOUNT`, cached) and Bedrock (Converse and ConverseStream, SigV4 from `auth.aws`, AWS event streams relayed as they come), for OpenAI chat, embeddings, Anthropic messages and passthrough clients; Anthropic clients on OpenAI-chat providers and OpenAI embeddings on Vertex AI converted both ways, streams included; options, `override` (endpoint, `llm_options.max_tokens`, `request_body`), auth headers and query; plain answers relayed whole, SSE streams event by event; 429/5xx relayed; token usage, `llm_*` variables and token metrics; multi: priorities, weighted round robin or consistent hashing, fallback on 429, 5xx, listed statuses or spent token budgets, max_retries, retry_on_failure_within_ms, instance health `checks` (unhealthy instances skipped), and the semantic balancer (each prompt to the instance whose `examples` it resembles most, by OpenAI or Azure OpenAI embeddings: thresholds, fallback, debugging headers). Routes with them need no upstream |
-| ai-rate-limiting | Supported | token budgets checked before the call and charged after it: route-wide `limit`, per `instances` or per `rules` keys; total, prompt or completion tokens or a `cost_expr` over the provider's usage; local, redis, redis-cluster and redis-sentinel counters (limit-count's) |
-| ai-prompt-guard, ai-prompt-decorator, ai-prompt-template | Supported | allow and deny patterns on the last user message or the whole history (fail_mode for other requests); messages added before and after; templates with lua-resty-template's value tags (`{{ }}` escaped, `{* *}` raw, `_escape_json`, `_escape_xml`) |
-| ai-request-rewrite | Supported | the request body rewritten by a model with `prompt` as its instructions (any ai-proxy provider, `override.endpoint`, auth, `options`, timeout) |
-| proxy-cache | Supported | memory and disk strategies in the zones of `--proxy-cache` (APISIX's defaults otherwise): Vary variants, the client's Cache-Control (memory), the upstream's X-Accel-Expires, Cache-Control and Expires (disk), cookies and private answers refused, bypass and no_cache, per-consumer entries, PURGE, `Apisix-Cache-Status`. See [Response cache](/fuseone-gw/response-cache/) |
-| graphql-proxy-cache | Supported | GraphQL queries by GET or POST (JSON, `application/graphql`), parsed as APISIX parses them; mutations bypass the cache; keyed by route, consumer and body; both strategies; `Apisix-Cache-Key` and the purge API. See [Response cache](/fuseone-gw/response-cache/#graphql-queries) |
-| grpc-transcode | Supported | JSON, form or query requests to unary gRPC methods and JSON answers; `protos` as `.proto` source or base64 descriptor sets, compiled in Rust; lua-protobuf's coercions and `pb_option`, cjson's output, `deadline` (`grpc-timeout`), gRPC statuses as HTTP ones, `show_status_in_body` with `status_detail_type`, `max_resp_body_size`. See [gRPC transcoding](/fuseone-gw/grpc-transcode/) |
-| grpc-web | Supported | binary and text (base64) requests to grpc/grpcs upstreams, the route's `/*` segment as the gRPC path; unary calls and server streams relayed as they come, trailers as the last frame (or in the headers of trailers-only answers); preflight, CORS headers (left to `cors` when it allowed the origin), `cors_allow_headers`, `max_req_body_size`. See [gRPC-Web](/fuseone-gw/grpc-web/) |
-| public-api | Supported | serves graphql-proxy-cache's purge API; other plugin APIs answer 404 |
-| ai-cache | Supported | exact layer (prompt, parameters, instance; scoped by route, consumer, variables) and semantic layer (OpenAI or Azure OpenAI embeddings, Redis 8 / Redis Stack vector search); plain and complete SSE answers; size limit, `bypass_on`, cache headers; failures count as misses |
-| ai-rag | Supported | Azure OpenAI embeddings and Azure AI Search; the search answer joins the conversation as a user message |
-| ai-lakera-guard | Supported | Lakera Guard scans of prompts, answers or both (`project_id`), block or alert, `fail_open`, `fail_mode`; refusals in the client's protocol; streamed answers held and scanned at their end |
-| ai-aws-content-moderation | Supported | Amazon Comprehend toxicity (SigV4), overall and per-category thresholds, request and answer checks, `final_packet` or `realtime` stream checks |
-| ai-aliyun-content-moderation | Supported | Aliyun TextModerationPlus (signed calls), `risk_level_bar`, request and answer checks, the service's advice as the refusal, `final_packet` or `realtime` stream checks |
-| limit-req | Supported | local policy; leaky bucket, delay or reject, `var` and `var_combination` keys |
-| limit-conn | Supported | local policy; single form and rules, delay or reject, allow_degradation; also on [stream routes](/fuseone-gw/stream-proxy/) (concurrent TCP connections) |
-| proxy-rewrite | Supported | uri, regex_uri, host, method, headers |
-| real-ip | Supported | source var or header, trusted_addresses, recursive; feeds every later plugin |
-| request-id | Supported | uuid, uuidv7, nanoid, ksuid, range_id; header to upstream and client |
-| cors | Supported | `*`, lists and regexes, credentials, preflight; not `allow_origins_by_metadata` |
-| ip-restriction, ua-restriction, referer-restriction | Supported | whitelist/blacklist, CIDR, IPv6, rejected_code/msg; ip-restriction also on [stream routes](/fuseone-gw/stream-proxy/) |
-| uri-blocker | Supported | block_rules (Rust regex), case_insensitive, rejected_code/msg |
-| redirect | Supported | uri with `$var`, regex_uri, http_to_https, ret_code, append_query_string, encode_uri |
-| mocking | Supported | response_example, response_schema (JSON), with_mock_header, headers, delay |
-| fault-injection | Supported | abort and delay, percentage, vars |
-| response-rewrite | Supported | status, headers (`$var`), body or base64 body, filters (gzip bodies decoded), response `vars` |
-| api-breaker | Supported | per host and URI, exponential break, healthy reset, break response body and headers |
-| csrf | Supported | signed double-submit cookie; tokens interchangeable with APISIX's |
-| traffic-split | Supported | rules with `vars` matches, weighted `upstream_id` or inline upstreams, route upstream by default |
-| request-validation | Supported | header and body JSON Schemas (JSON or form bodies), APISIX's validator messages, defaults filled in |
-| client-control | Supported | max_body_size from Content-Length and while streaming |
-| hmac-auth | Supported | hmac-sha1/256/512, clock skew, signed headers, `@request-target`, body digest, anonymous_consumer |
-| proxy-mirror | Supported | host, path (replace or prefix), sample_ratio; copies method, upstream headers and body in the background; gRPC routes copied over HTTP/2 to `grpc://` and `grpcs://` hosts |
-| gzip | Supported | types or `*`, min_length, comp_level, http_version, vary; compresses as nginx does (200/403/404, Accept-Encoding, no `Via`), streamed, plugin replies too |
-| forward-auth | Supported | GET or POST (with body), extra headers (`$var`), request/upstream/client headers, timeout, keepalive pool, allow_degradation, status_on_error |
-| openid-connect | Supported | `bearer_only`: JWTs checked with `public_key` or the provider's JWKS (cached, refetched for an unknown `kid`), or by token introspection (basic or posted credentials, add-on headers, cached until `exp`); issuer, audience, required_scopes, claim_schema; X-Access-Token or Authorization, X-Userinfo and `upstream_headers` to the upstream. The browser login is on the roadmap |
-| opa | Supported | Open Policy Agent decisions: APISIX's input (request with its current headers, var, route/service/consumer), status_code, reason and headers of a refusal, send_headers_upstream |
-| ldap-auth | Supported | HTTP Basic checked with an LDAP simple bind (own client, kept connections, ldaps with use_tls/tls_verify), consumer by `user_dn`, hide_credentials |
-| authz-keycloak | Supported | UMA ticket with `response_mode=permissions` and the granted scopes checked; static permissions or lazy_load_paths (service account token kept and refreshed), discovery, http_method_as_scope, PERMISSIVE, access_denied_redirect_uri, password grant URI |
-| [oidc-jwt](/plugins/oidc-jwt/) | Supported | FuseOne's own (fuseone-gw only), after Gravitee's JWT plan: access tokens of Keycloak, Okta, Auth0, Entra ID or any OIDC provider verified with the provider's JWKS; iss, aud, exp/nbf, Keycloak's typ; the client claim names the consumer (`{"client_id": ...}` credential); required roles, Keycloak client roles and scopes (403); Entra `{tenantid}` issuers and allowed_tenants; claims_to_headers |
-| http-logger | Supported | full log or `log_format`/`log_format_extra` (`$var`, nested), request/response bodies with expressions, `match`, json or new_line batches, auth_header; APISIX's batch processor (size, inactive_timeout, buffer_duration, retries, 8192 pending) |
-| tcp-logger, udp-logger | Supported | same entries and batching as http-logger; tcp with TLS (`tls_options` is the server name) |
-| elasticsearch-logger | Supported | bulk API, index with `{%Y.%m.%d}` dates and `$var`s, version probe (`_type` for 5/6), basic auth, headers, several endpoints |
-| clickhouse-logger | Supported | `INSERT ... FORMAT JSONEachRow` over HTTP, credentials in `X-ClickHouse-*` headers, several endpoints |
-| skywalking-logger | Supported | SkyWalking OAP `/v3/logs`: the log as a JSON string, service and instance names (`$hostname`), the URI as endpoint, trace context from `sw8` |
-| kafka-logger | Supported | brokers or broker_list, key and lua-resty-kafka's partitioner (CRC32 of the key, else in turn), SASL PLAIN and SCRAM-SHA-256/512, TLS (`tls.verify`), `meta_format` default or origin; Kafka 3 and 4 |
-| rocketmq-logger | Supported | RocketMQ's remoting protocol: route from the nameservers, write queues in turn, `SEND_MESSAGE_V2` with key and tag, ACL signatures (access_key/secret_key), TLS (`use_tls`), `meta_format` default or origin |
-| syslog | Supported | RFC 5424 lines over TCP (one kept connection), UDP or TLS, buffered until `flush_limit`; on stream routes too. See [Syslog logging](/fuseone-gw/syslog/) |
-| sls-logger | Supported | Alibaba Cloud Log Service: RFC 5424 over TLS (`ssl_verify`), project, logstore and access key as structured data |
-| file-logger | Supported | one JSON line per request, written off the request path, reopened after log rotation |
-| graphql-depth-limit, graphql-complexity, graphql-introspection-guard, graphql-allowlist | Supported | FuseOne's own (wave 2), ported from `custom-plugins/` with their heuristics: brace depth, cost scan with a query-wide list size, `__schema`/`__type` with allowed operation names, MD5 of the whitespace-collapsed query; reject or log |
-| threat-protection | Supported | FuseOne's own (wave 2): body size, SQL injection and XSS patterns in query arguments, headers (opt-in) and body, JSON depth, array length, object entries and string length; reject or log |
-| data-masking | Supported | FuseOne's own (wave 2): JSON response fields by `$.a.b` / `$.list[*].c` paths; full, partial, hash, email and phone strategies; content_types, debug bypass header; gzip bodies decoded and masked |
-| http-callout | Supported | FuseOne's own (wave 2): calls a service (`$var` in uri, headers and body), copies JSON fields of the answer into request headers; ignore errors, exit_on_error or exit_on_status; fire_and_forget; cache_ttl; the Lua plugin's private-IPv4 SSRF check |
-| api-composition | Supported | FuseOne's own (wave 2): answers from calls to other services, in sequence (`$ctx.<key>` reads what earlier steps stored) or in parallel; extract, on_error skip/abort/fallback, response_template re-encoded as APISIX's cjson writes JSON; the Lua plugin's private-IPv4 SSRF check |
-| opentelemetry | Supported | FuseOne's patched plugin: server span, W3C trace context in and upstream, the four samplers, `trace_id_source`, `set_ngx_var`, additional and header attributes, OTLP/HTTP export with the collector of the plugin's metadata; `fuseone.*` times |
-| fuseone-timing | Supported | FuseOne's own (wave 2): phase and per-plugin times for opentelemetry's span (the backend's trace view) |
-| prometheus, zipkin | Ignored | ignored: the gateway has its own metrics |
-| everything else | Not supported | route answers 503 |
+These are all the plugins the gateway runs. Enable them on a route, a service, a
+consumer, a consumer group, a plugin config or a [platform flow](/fuseone-gw/#platform-flows).
+Plugins that also exist in Apache APISIX keep its configuration format; **FuseOne** marks
+the plugins FuseOne wrote.
 
-`bench/conformance.py` sends the same requests to APISIX and fuseone-gw and compares
-status, bodies and the headers that matter (auth, location, CORS, content type,
-request id, cookies) and, for plugins that rewrite them, the bodies of proxied responses:
-1404/1404 identical (TCP and UDP through both stream proxies against a line echo: a held connection, a server that speaks first, ip-restriction both ways, limit-conn, a retry past a dead node, a service's upstream and plugins, a client no route takes; TLS on stream ports: terminated by SNI, an unknown SNI, none (the fallback), plain clients, passthrough to a TLS node, and a port doing both by route; UDP datagrams, a session per client, several answers to one datagram, ip-restriction, an upstream without a scheme; mqtt-proxy with a chash upstream on `mqtt_client_id`: 16 clients by id on MQTT 3.1.1 and 5, a client kept, an empty client id, another level, another protocol name, not MQTT; traffic-split on stream routes: connections shared by weight with another upstream, a rule matched by `server_port`; syslog to a server that records each line: a custom format over UDP, the full entry over TCP on a kept connection, short lines held in the buffer, a stream connection proxied and one refused; chash on HTTP routes over three nodes by address: by header, cookie, argument, `vars_combinations`, `uri`, and a missing key; proxy-mirror on gRPC routes: gRPC copies of grpc-web and grpc-transcode calls received by an HTTP/2 sink and compared (path, headers, body), and the mixes nginx cannot send; grpc-web over grpcbin: unary calls and server streams, binary and text, statuses in trailers and in headers, preflights, CORS with and without the cors plugin, refusals, an auth plugin's and a dead upstream's answers; grpc-transcode over grpcbin: queries, forms, JSON bodies through every method, 15 fields given 24 kinds of values each, the `pb_option` sets, maps, a proto2 descriptor set, statuses mapped and shown in the body, a missing method or proto; gRPC through both gateways with grpcurl: reflection, unary calls, every kind of stream, statuses, metadata, a 300 KB message, plugins on gRPC routes, grpcs upstreams, a dead node and a retry past it, pass_host, the TLS listener and HTTP/1.1 calls; graphql-proxy-cache in memory and on disk: GET and POST queries, variables, fragments, mutations, statuses, cookies, request errors and nesting limits, and the purge API; proxy-cache in memory and on disk: hits, statuses, methods, HEAD, Vary variants, Cache-Control both ways, Expires, X-Accel-Expires, cookies, bypass and no_cache, size limit, consumers, PURGE and expiry; health checks and retries against nginx nodes that pass or fail their probe and their traffic, active, tcp, passive, all down and an unprobed interval, ai-proxy-multi instance checks with auth on the probe, and the semantic balancer against stand-in embeddings; request bodies from 64 KiB to 3 MiB read by the plugins and sent on, checked by length and digest; the AI plugins against a stand-in provider (`bench/fakellm.py`: OpenAI, Azure, Anthropic, Gemini, Vertex AI (token endpoint and `:predict`) and Bedrock (checking the SigV4 signatures, plain and event-stream answers) APIs, plain and streamed, with an echo of the request each gateway sent; the Anthropic and Vertex converters both ways), fallbacks, token budgets, prompt plugins, ai-request-rewrite and the guardrails (stand-in Lakera, Comprehend with SigV4 checked and Aliyun with its signature checked, plain and streamed answers, converted streams too), ai-cache against Redis 8 (misses, hits, streams, bypass, size limit, Redis down, semantic hits) and ai-rag against stand-in Azure services included; request paths with traversal and encoding variations, route parameters, proxy-rewrite of decoded paths; http, tcp, udp, syslog, file, Elasticsearch, ClickHouse, SkyWalking, SLS, Kafka and RocketMQ log entries included; secret references in Vault, AWS Secrets Manager (a stand-in that checks the SigV4 signatures), GCP Secret Manager (a stand-in) and the environment; openid-connect against a stand-in provider in `bench/logsink.py`, with the introspection requests it gets compared too; opa against OPA, ldap-auth against OpenLDAP (ldap and ldaps) and authz-keycloak against Keycloak 26 with an imported realm (`bench/keycloak/`); limit-count against Redis, a one-node Redis Cluster and Redis Sentinel; oidc-jwt, which APISIX lacks, checked against Keycloak's own tokens on fuseone-gw alone (a no-op stub in `bench/stubs/` lets APISIX's Admin API store its routes); FuseOne's GraphQL plugins, loaded into the bench APISIX from `custom-plugins/`, with 200 random queries scanned alike), plus csrf tokens issued by each gateway accepted by the other.
+A route that names a plugin not on this page answers **503**: the gateway never serves a
+route without the policies it asked for. The console's plugin forms and JSON editor read
+each plugin's JSON Schema from the gateway's build, so they list exactly the fields the
+gateway reads.
 
-Plugins that read the request body (request-validation with a `body_schema`, hmac-auth with
-`validate_request_body`, forward-auth with `request_method: POST`) get it before any plugin runs. Upstream failures answer nginx's
-error pages (502, 504) and run the response phases, as in APISIX.
+## Authentication
+
+| Plugin | What it supports |
+| --- | --- |
+| [key-auth](/plugins/key-auth/) | Key in a header or query argument, `hide_credentials`, `realm`, `anonymous_consumer` |
+| [basic-auth](/plugins/basic-auth/) | `hide_credentials`, `realm`, `anonymous_consumer` |
+| [jwt-auth](/plugins/jwt-auth/) | Token in a header, query argument or cookie; HS\*, RS\*, PS\*, ES256/384, EdDSA; `claims_to_verify`, grace period |
+| [hmac-auth](/plugins/hmac-auth/) | hmac-sha1/256/512, clock skew, signed headers, `@request-target`, body digest, `anonymous_consumer` |
+| [ldap-auth](/plugins/ldap-auth/) | HTTP Basic checked with an LDAP simple bind, kept connections, ldaps, consumer by `user_dn` |
+| [openid-connect](/plugins/openid-connect/) | `bearer_only`: JWTs checked with `public_key` or the provider's JWKS, or by token introspection; issuer, audience, `required_scopes`, `claim_schema`; user info headers to the upstream. No browser login yet |
+| [oidc-jwt](/plugins/oidc-jwt/) | **FuseOne.** Access tokens of Keycloak, Okta, Auth0, Entra ID or any OIDC provider as application credentials: JWKS, `iss`, `aud`, expiry, the client claim naming the consumer, required roles and scopes, Entra tenants, `claims_to_headers` |
+| [client-cert](/plugins/client-cert/) | **FuseOne.** The client's certificate from the handshake, a proxy's header or the body: chain, validity, allowed and blocked CNs, CRL or OCSP revocation, certificate-bound tokens (RFC 8705) |
+| [hmac-signature](/plugins/hmac-signature/) | **FuseOne.** Webhook bodies signed with a shared secret: plain HMAC or the GitHub, Stripe, Slack and Shopify schemes, replay checks, secret rotation |
+| [forward-auth](/plugins/forward-auth/) | An external auth service, by GET or POST (with the body), headers to the request, the upstream and the client, `allow_degradation`, `status_on_error` |
+| [opa](/plugins/opa/) | Open Policy Agent decisions on the request, route, service and consumer; status, reason and headers of a refusal |
+| [authz-keycloak](/plugins/authz-keycloak/) | Keycloak authorization (UMA ticket, granted scopes), static permissions or `lazy_load_paths`, discovery, `http_method_as_scope`, password grant URI |
+
+## Security and access control
+
+| Plugin | What it supports |
+| --- | --- |
+| [ip-restriction](/plugins/access-restrictions/) | Allow or deny lists of addresses and CIDRs, IPv6, [lists](/fuseone-gw/#lists), `message` and `response_code` (403 or 404); on stream routes too |
+| [ua-restriction](/plugins/access-restrictions/) | Allow or deny user agents |
+| [referer-restriction](/plugins/access-restrictions/) | Allow or deny referers |
+| [geoip-restriction](/plugins/geoip-restriction/) | **FuseOne.** Allow and deny rules by country, continent or distance from a point, from a MaxMind database the control plane distributes; `geoip_*` variables for every plugin |
+| [client-ip-allowlist](/plugins/client-ip-allowlist/) | **FuseOne.** The networks each OAuth2 client may call from, the client taken from the token, the consumer, a variable or the token request itself |
+| [consumer-restriction](/plugins/consumer-restriction/) | By `consumer_name`, `consumer_group_id`, `route_id` or `service_id`; `allowed_by_methods` |
+| [cors](/plugins/cors/) | `*`, lists and regexes, credentials, preflight |
+| [csrf](/plugins/csrf/) | Signed double-submit cookie |
+| [uri-blocker](/plugins/uri-blocker/) | `block_rules` as regexes, `case_insensitive`, `rejected_code` and `rejected_msg` |
+| [request-validation](/plugins/request-validation/) | JSON Schemas for headers and body (JSON or form), defaults filled in |
+| [threat-protection](/plugins/threat-protection/) | **FuseOne.** Body size, SQL injection and XSS patterns in arguments, headers and body, JSON depth, array, object and string sizes; reject or log |
+
+The web application firewall is not a route plugin: WAF profiles bind routes and services,
+and a platform flow binds a profile with a `waf` entry, `{"profile": "<id>"}`.
+
+## Traffic control
+
+| Plugin | What it supports |
+| --- | --- |
+| [limit-count](/plugins/limit-count/) | Fixed and sliding windows, local or in Redis (single, Cluster or Sentinel), `var`, `var_combination` and `constant` keys, rules, groups |
+| [limit-req](/plugins/limit-req/) | Leaky bucket, delay or reject, `var` and `var_combination` keys; local only |
+| [limit-conn](/plugins/limit-conn/) | Concurrent requests, single form or rules, delay or reject, `allow_degradation`; local only; on stream routes too |
+| [api-breaker](/plugins/api-breaker/) | Circuit breaker per host and URI, exponential break, healthy reset, break response |
+| [traffic-split](/plugins/traffic-split/) | Rules with `vars` matches, weighted upstreams by ID or inline; on stream routes too |
+| [proxy-mirror](/plugins/proxy-mirror/) | Copies of requests to another host, in the background, with `sample_ratio`; gRPC routes copied over HTTP/2 |
+| [client-control](/plugins/client-control/) | `max_body_size`, from `Content-Length` and while streaming |
+| [fault-injection](/plugins/fault-injection/) | Abort and delay, by percentage and `vars` |
+
+## Transformation
+
+| Plugin | What it supports |
+| --- | --- |
+| [proxy-rewrite](/plugins/proxy-rewrite/) | `uri`, `regex_uri`, `host`, `method`, headers |
+| [response-rewrite](/plugins/response-rewrite/) | Status, headers (`$var`), body or base64 body, body `filters` (gzip bodies decoded), response `vars` |
+| [redirect](/plugins/redirect/) | `uri` with `$var`, `regex_uri`, `http_to_https`, `ret_code`, `append_query_string`, `encode_uri` |
+| [mocking](/plugins/mocking/) | `response_example` or a JSON `response_schema`, headers, delay |
+| [gzip](/plugins/gzip/) | Types or `*`, `min_length`, `comp_level`, `http_version`, `vary`; streamed, plugin replies too |
+| [real-ip](/plugins/real-ip/) | The client's address from a variable or header, trusted addresses, recursive. Behind proxies, prefer the gateway's `--real-ip-header` |
+| [request-id](/plugins/request-id/) | uuid, uuidv7, nanoid, ksuid or range_id, to the upstream and the client |
+| [data-masking](/plugins/data-masking/) | **FuseOne.** JSON response fields by path: full, partial, hash, email and phone masks; gzip bodies too |
+| [script](/plugins/script/) | **FuseOne.** JavaScript (QuickJS) on the request, the answer's headers, its body and after it: read variables, set headers, path, status and `$ctx_` variables, or answer. Time, memory and stack limits, no I/O, fails closed |
+
+## Integration
+
+| Plugin | What it supports |
+| --- | --- |
+| [http-callout](/plugins/http-callout/) | **FuseOne.** Calls a service during the request and copies fields of its answer into headers or variables; error handling, fire and forget, caching, SSRF check |
+| [api-composition](/plugins/api-composition/) | **FuseOne.** Answers from calls to several services, in sequence or in parallel, with a response template |
+
+## GraphQL
+
+| Plugin | What it supports |
+| --- | --- |
+| [graphql-depth-limit](/plugins/graphql-depth-limit/) | **FuseOne.** Rejects queries nested deeper than the limit |
+| [graphql-complexity](/plugins/graphql-complexity/) | **FuseOne.** Rejects queries over a cost budget |
+| [graphql-introspection-guard](/plugins/graphql-introspection-guard/) | **FuseOne.** Blocks `__schema` and `__type`, with allowed operation names |
+| [graphql-allowlist](/plugins/graphql-allowlist/) | **FuseOne.** Allows only known operations (MD5 of the whitespace-collapsed query) |
+| [graphql-proxy-cache](/plugins/graphql-proxy-cache/) | Caches GraphQL queries by GET or POST; mutations bypass the cache; purge API. See [Response cache](/fuseone-gw/response-cache/#graphql-queries) |
+
+## Caching
+
+| Plugin | What it supports |
+| --- | --- |
+| [proxy-cache](/fuseone-gw/response-cache/) | Memory and disk strategies in the zones of `--proxy-cache`: `cache_key`, bypass and `no_cache`, Vary variants, Cache-Control, per-consumer entries, PURGE |
+| [public-api](/plugins/public-api/) | Serves graphql-proxy-cache's purge API; anything else answers 404 |
+
+## gRPC
+
+| Plugin | What it supports |
+| --- | --- |
+| [grpc-transcode](/fuseone-gw/grpc-transcode/) | JSON, form or query requests to unary gRPC methods, JSON answers, protos as `.proto` source or descriptor sets, `pb_option`, deadlines, statuses |
+| [grpc-web](/fuseone-gw/grpc-web/) | Browsers calling gRPC: binary and text modes, unary calls and server streams, preflight and CORS |
+
+## Observability
+
+| Plugin | What it supports |
+| --- | --- |
+| [opentelemetry](/plugins/opentelemetry/) | A server span per request, W3C trace context, four samplers, OTLP/HTTP export, FuseOne's `fuseone.*` timing attributes |
+| [fuseone-timing](/plugins/fuseone-timing/) | **FuseOne.** Phase and per-plugin times for opentelemetry's span and the console's trace waterfall |
+
+Request metrics need no plugin: every data plane serves them on `/metrics`. The
+[`prometheus`](/plugins/prometheus/) and [`zipkin`](/plugins/zipkin/) plugins are accepted
+and ignored.
+
+## Logging
+
+All loggers write the same entry, with request and response bodies on demand, and send it
+in batches (size, inactivity timeout, retries).
+
+| Plugin | What it supports |
+| --- | --- |
+| [http-logger](/plugins/http-logger/) | Full entry or `log_format` (`$var`, nested), bodies by expression, JSON or new-line batches, auth header |
+| [tcp-logger](/plugins/tcp-udp-logger/) | Over TCP, with TLS |
+| [udp-logger](/plugins/tcp-udp-logger/) | Over UDP |
+| [syslog](/fuseone-gw/syslog/) | RFC 5424 lines over TCP, UDP or TLS, buffered; on stream routes too |
+| [kafka-logger](/plugins/kafka-logger/) | Brokers, key and partitioner, SASL PLAIN and SCRAM-SHA-256/512, TLS; Kafka 3 and 4 |
+| [rocketmq-logger](/plugins/rocketmq-logger/) | RocketMQ's remoting protocol, key and tag, ACL signatures, TLS |
+| [elasticsearch-logger](/plugins/elasticsearch-logger/) | Bulk API, dated index names, basic auth, several endpoints |
+| [clickhouse-logger](/plugins/clickhouse-logger/) | `INSERT ... FORMAT JSONEachRow` over HTTP, several endpoints |
+| [skywalking-logger](/plugins/skywalking-logger/) | SkyWalking OAP `/v3/logs`, trace context from `sw8` |
+| [sls-logger](/plugins/sls-logger/) | Alibaba Cloud Log Service over TLS |
+| [file-logger](/plugins/file-logger/) | One JSON line per request, written off the request path, reopened after rotation |
+
+The [log store](/fuseone-gw/log-store/) is not a plugin: data planes send it a record of
+every request when started with `--log-store`.
+
+## AI gateway
+
+| Plugin | What it supports |
+| --- | --- |
+| [ai-proxy](/ai-gateway/reference/) | One LLM provider: OpenAI and compatibles, DeepSeek, OpenRouter, AI/ML API, Azure OpenAI, Anthropic, Gemini, Vertex AI, Bedrock; OpenAI and Anthropic clients, streams, token metrics. Routes with it need no upstream |
+| [ai-proxy-multi](/ai-gateway/reference/) | Several instances: priorities, weights or hashing, fallback on errors or spent budgets, health checks, the semantic balancer |
+| [ai-rate-limiting](/ai-gateway/reference/) | Token budgets per route, instance or key, or a cost expression; local or Redis counters |
+| [ai-prompt-guard](/ai-gateway/reference/) | Allow and deny patterns on the prompt |
+| [ai-prompt-decorator](/ai-gateway/reference/) | Messages added before and after the conversation |
+| [ai-prompt-template](/ai-gateway/reference/) | Prompts from templates with the client's values |
+| [ai-request-rewrite](/ai-gateway/reference/) | The request body rewritten by a model |
+| [ai-cache](/ai-gateway/reference/) | Exact and semantic answer cache in Redis |
+| [ai-rag](/ai-gateway/reference/) | Azure OpenAI embeddings and Azure AI Search results added to the conversation |
+| [ai-lakera-guard](/ai-gateway/reference/) | Lakera Guard scans of prompts and answers |
+| [ai-aws-content-moderation](/ai-gateway/reference/) | Amazon Comprehend toxicity checks of requests and answers |
+| [ai-aliyun-content-moderation](/ai-gateway/reference/) | Aliyun TextModerationPlus checks of requests and answers |
+
+## Stream routes
+
+[Stream routes](/fuseone-gw/stream-proxy/) (TCP and UDP) take these plugins only:
+
+| Plugin | What it does there |
+| --- | --- |
+| [ip-restriction](/plugins/access-restrictions/) | Refuses connections by client address |
+| [limit-conn](/plugins/limit-conn/) | Limits concurrent connections |
+| [mqtt-proxy](/fuseone-gw/stream-proxy/#mqtt-each-client-to-its-broker) | Reads the MQTT client id, so a `chash` upstream sends each client to its broker |
+| [traffic-split](/plugins/traffic-split/) | Shares connections between upstreams by weight or rule |
+| [syslog](/fuseone-gw/syslog/#on-stream-routes) | A log line per connection or UDP session |
+
+## Not supported
+
+Any other plugin makes its route answer 503: for example `serverless-pre-function` and
+`serverless-post-function` (Lua; use [`script`](/plugins/script/) instead), `degraphql`
+and the Redis policies of `limit-req` and `limit-conn`. [Migrating from
+APISIX](/fuseone-gw/differences/) lists the other options that are not supported.

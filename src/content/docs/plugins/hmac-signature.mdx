@@ -1,0 +1,145 @@
+---
+title: hmac-signature
+description: Verify the HMAC signature of incoming webhooks (GitHub, Stripe, Slack, Shopify or a plain header) with a shared secret, with replay protection.
+---
+
+`hmac-signature` checks a webhook's signature: the HMAC its sender computed over the body
+with a secret both sides share. It knows the formats of GitHub, Stripe, Slack and
+Shopify, and a configurable `plain` one. Requests with a missing, wrong or stale signature
+never reach the upstream. This is a FuseOne plugin (fuseone-gw only), ported from
+FuseOne's Gravitee HMAC signature policy.
+
+## When to use it
+
+- Webhook receivers for GitHub, Stripe, Slack or Shopify, verified at the gateway so the
+  services behind it do not each implement it.
+- Your own or a vendor's webhooks that sign the body in a header (`X-Signature: <hex>`,
+  `sha1=<hex>`, base64...).
+- Rotating a webhook secret without downtime (`secrets` with the new and the old one).
+- Stopping replays of old Stripe and Slack deliveries (`tolerance`).
+
+Pick [hmac-auth](/plugins/hmac-auth/) when your own clients sign requests and should be
+consumers: it signs the method, path and headers too and identifies the consumer.
+`hmac-signature` identifies no consumer: the sender is whoever knows the secret.
+
+## How it works
+
+`hmac-signature` runs in the access phase, priority 2540, after the rewrite-phase auth
+plugins.
+
+| `scheme` | Header (default) | Signed | Signature |
+| --- | --- | --- | --- |
+| `plain` | `x-signature` | the body | `prefix` + `encoding` of the `algorithm` HMAC |
+| `github` | `x-hub-signature-256` | the body | `sha256=<hex>`, SHA-256 |
+| `stripe` | `stripe-signature` | `<t>.<body>` | `t=<unix>,v1=<hex>` (several `v1` while Stripe rolls a secret), SHA-256 |
+| `slack` | `x-slack-signature` | `v0:<timestamp>:<body>` | `v0=<hex>`, SHA-256; the timestamp in `x-slack-request-timestamp` |
+| `shopify` | `x-shopify-hmac-sha256` | the body | base64, SHA-256 |
+
+1. The body is read whole, up to `max_body_size`; a larger one answers **413** rather than
+   being checked in part.
+2. The signature is read from the header and decoded (hex in any case, base64 or
+   base64url).
+3. For Stripe and Slack, the timestamp must be within `tolerance` seconds of the gateway's
+   clock.
+4. The HMAC is computed with each secret and compared in constant time with each
+   signature given; one match is enough.
+
+Refusals answer `rejected_code` (401) with `{"message":"Invalid signature"}` (or
+`rejected_msg`), whatever the reason.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `scheme` | `plain` | `plain`, `github`, `stripe`, `slack` or `shopify` |
+| `secret` | | The shared secret. `$secret://` and `$env://` references work; one that cannot be resolved makes the route fail to load, never a key |
+| `secrets` | | Several secrets (a new and an old one while it is rotated): any of them signs. `secret` and `secrets` can be combined; at least one is required, none empty |
+| `header` | the scheme's | Header that holds the signature |
+| `algorithm` | `sha256` | `plain` only: `sha1`, `sha256`, `sha384` or `sha512` |
+| `encoding` | `hex` | `plain` only: `hex`, `base64` or `base64url` |
+| `prefix` | `""` | `plain` only: text before the signature (`sha1=`) |
+| `tolerance` | `300` | Seconds a Stripe or Slack timestamp may be from now, 0 to 86400 (0: not checked) |
+| `max_body_size` | `1048576` | Bytes, 1 to 10485760. A larger body answers 413 |
+| `rejected_code` | `401` | 200 to 599 |
+| `rejected_msg` | `Invalid signature` | |
+
+`algorithm`, `encoding` and `prefix` are set by the other schemes; giving them there is a
+configuration error.
+
+## Examples
+
+GitHub webhooks, with the secret in Vault:
+
+```json
+{
+  "plugins": {
+    "hmac-signature": { "scheme": "github", "secret": "$secret://vault/1/github/webhook" }
+  }
+}
+```
+
+Stripe during a secret rotation, replays older than five minutes refused:
+
+```json
+{
+  "plugins": {
+    "hmac-signature": {
+      "scheme": "stripe",
+      "secrets": ["$secret://vault/1/stripe/whsec-new", "$secret://vault/1/stripe/whsec-old"],
+      "tolerance": 300
+    }
+  }
+}
+```
+
+A vendor that sends `X-Front-Signature: <base64 HMAC-SHA1>` (the defaults of the Gravitee
+policy):
+
+```json
+{
+  "plugins": {
+    "hmac-signature": {
+      "secret": "$env://FRONT_WEBHOOK_SECRET",
+      "header": "X-Front-Signature",
+      "algorithm": "sha1",
+      "encoding": "base64"
+    }
+  }
+}
+```
+
+Testing a `plain` route from a shell:
+
+```bash
+BODY='{"event":"order.paid","id":"o-42"}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+curl -i https://hooks.example.com/orders -H "X-Signature: $SIG" \
+  -H 'Content-Type: application/json' -d "$BODY"
+# HTTP/1.1 200 OK
+```
+
+## Good practices
+
+- Keep secrets in a secret manager (`$secret://`) or the environment (`$env://`).
+- Rotate with `secrets`: add the new secret, switch the sender, then remove the old one.
+- Leave `tolerance` on for Stripe and Slack. For senders that do not sign a timestamp
+  (`plain`, `github`, `shopify`), the upstream should drop duplicate deliveries by their
+  delivery id.
+- Set `max_body_size` to the largest payload the sender documents.
+- Give the webhook route its own path and nothing else: a webhook endpoint has no use for
+  consumer auth plugins.
+
+## Observability
+
+- `fuseone_gw_hmac_signature_total{route,outcome}`: `ok`, `missing`, `malformed`,
+  `invalid`, `stale` and `too_large`.
+- Refusals log a JSON line at warn on `fuseone_gw::hmac_signature` (route, outcome,
+  client address).
+
+## Limits and differences
+
+- A body without a declared length (HTTP/1.1 chunked, HTTP/2 without `content-length`)
+  over 64 KiB answers 413.
+- Gravitee's defaults were `X-Front-Signature`, SHA-1 and base64; here they are
+  `x-signature`, SHA-256 and hex. Set them as in the example above to keep a Gravitee
+  configuration's behavior.

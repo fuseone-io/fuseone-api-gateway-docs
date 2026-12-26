@@ -1,0 +1,104 @@
+---
+title: Transformation and integration
+description: The plugins that change requests and answers or call other services, the order they run in, and when to write a script instead.
+---
+
+These plugins change what goes upstream and what comes back, or bring other services into
+a request. Most are declarative: you describe the change and the gateway applies it.
+[script](/plugins/script/) is the exception, for logic no setting expresses.
+
+| Plugin | What it does |
+| --- | --- |
+| [proxy-rewrite](/plugins/proxy-rewrite/) | Path (fixed or by regex), `Host`, method and headers of the request sent upstream |
+| [response-rewrite](/plugins/response-rewrite/) | Status, headers (`$var`) and body (replaced, or regex filters) of the answer, optionally only for answers matching `vars` |
+| [gzip](/plugins/gzip/) | Compresses answers for clients that accept gzip, streamed |
+| [http-callout](/plugins/http-callout/) | Calls a service before proxying, on the answer or after it; its answer sets headers, variables, or refuses the request |
+| [script](/plugins/script/) | JavaScript (QuickJS) on the request, the answer's headers, its body and after it |
+| [api-composition](/plugins/api-composition/) | Answers from calls to several services, in sequence or in parallel |
+| [public-api](/plugins/public-api/) | Serves graphql-proxy-cache's purge API on a route you protect |
+
+Related plugins with pages of their own: [data-masking](/plugins/data-masking/) (masks
+JSON fields of answers), [gRPC transcoding](/fuseone-gw/grpc-transcode/) (JSON clients to
+gRPC services), [gRPC-Web](/fuseone-gw/grpc-web/) (browsers to gRPC services) and the
+[response cache](/fuseone-gw/response-cache/) (proxy-cache and graphql-proxy-cache).
+
+## The order they run in
+
+A request goes through the rewrite phase, then the access phase; the answer goes through
+the header phase, the body phase, then the log phase. Within a phase, plugins run by
+priority, highest first. Global rules run before the route's plugins in each phase, and a
+consumer's plugins override the route's by name.
+
+**On the request**
+
+| Priority | Plugin | Phase | What happens |
+| --- | --- | --- | --- |
+| 1085 | proxy-cache | access | The request is looked up in the cache; a hit is answered here |
+| 1009 | graphql-proxy-cache | access | The same, for GraphQL queries |
+| 1008 | proxy-rewrite | rewrite | Path, host, method and headers recorded for the upstream |
+| 506 | grpc-transcode | access | JSON request turned into a gRPC call |
+| 505 | grpc-web | access | gRPC-Web request turned into gRPC |
+| 501 | public-api | access | Purge API answered |
+| 405 | http-callout (`phase: request`) | access | Service called; headers and `$ctx_` variables set, or the request refused |
+| 400 | script `request()` | access | Reads `$ctx_` variables of http-callout; changes the request or answers |
+| 398 | api-composition | access | Steps called; always answers |
+
+proxy-rewrite is in the rewrite phase, so it runs before every access-phase plugin above
+regardless of priority. The authentication plugins run before http-callout, script and
+api-composition, so `$consumer_name` is known to all three.
+
+**On the answer** (upstream answers and plugin answers alike)
+
+| Priority | Plugin | Header phase | Body phase |
+| --- | --- | --- | --- |
+| 995 | gzip | Decides whether to compress | Compresses, after every other body filter |
+| 899 | response-rewrite | Status and headers | `body` or `filters` |
+| 405 | http-callout (`phase: response`) | Service called; may replace the answer | |
+| 400 | script `response()` / `body()` | Status and headers, or a new answer | `body(r, text)` |
+| 110 | data-masking | | Masks JSON fields |
+
+Body filters run in that order on the same body, each on the result of the one before,
+and gzip compresses what the last one produced. So data-masking sees the body after
+script and response-rewrite changed it, and the client gets it compressed.
+
+**After the answer**: http-callout with `phase: log` and script `log()` run once the
+answer was sent, with the loggers.
+
+Two consequences worth knowing:
+
+- A value an http-callout keeps in `variables` is there for script, api-composition and
+  response-rewrite, on the request and on the answer, because they run after it.
+- When proxy-rewrite and a script's `setPath` both change the path, the script's wins: it
+  runs later.
+
+## Script or a declarative plugin
+
+Reach for a declarative plugin first. Its settings have a JSON Schema and a form in the
+console, a reviewer reads the intent at a glance, most are checked against the reference
+gateway in the conformance bench, and nothing is interpreted per request.
+
+| You need to | Use |
+| --- | --- |
+| Rewrite a path or set fixed request headers | [proxy-rewrite](/plugins/proxy-rewrite/) |
+| Set answer headers from variables, map statuses, replace error bodies | [response-rewrite](/plugins/response-rewrite/) |
+| Mask JSON fields by path | [data-masking](/plugins/data-masking/) |
+| Validate a body or headers against a JSON Schema | [request-validation](/plugins/request-validation/) |
+| Ask another service and act on its answer | [http-callout](/plugins/http-callout/) |
+| Combine several services into one answer | [api-composition](/plugins/api-composition/) |
+
+Write a [script](/plugins/script/) when the change needs logic:
+
+- a decision over several inputs at once (a header, an argument, the consumer, a
+  callout's variable), with your own status and message;
+- a value computed from others (a header built from a cookie and a claim);
+- a JSON body reshaped (keys dropped, renamed or wrapped) beyond what a regex can do
+  safely;
+- a path chosen per request (a tenant prefix, a feature flag).
+
+Scripts have no I/O. When the logic needs data from a service, combine the two: an
+[http-callout](/plugins/http-callout/) fetches it into `variables`, and the script reads
+`r.var("ctx_<name>")`. A script call costs a few microseconds for header logic and tens
+of microseconds for a JSON body rewrite; it is bounded by `timeout_ms` and
+`memory_limit_mb`, and fails closed by default.
+
+The gateway runs no Lua: `script` is the way to put custom code on a route.

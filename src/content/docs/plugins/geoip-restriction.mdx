@@ -1,0 +1,198 @@
+---
+title: geoip-restriction
+description: Allow or deny clients by country, continent or distance from a point, from a MaxMind GeoIP database.
+---
+
+`geoip-restriction` decides who may call by where they are: their country, their
+continent, or their distance from a point. It looks the client's address up in a MaxMind
+database (GeoLite2 or GeoIP2, City or Country). It is FuseOne's own plugin, after
+Gravitee's GeoIP filtering, and runs on fuseone-gw only.
+
+## When to use it
+
+- A service licensed or regulated for some countries only (a Brazilian payments API
+  open to `BR` alone).
+- Sanctions or compliance lists: deny a set of countries on every API, through a
+  platform flow and a `country` list.
+- A regional back office reachable only within some distance of a site.
+- Cut fraud on sign-up or checkout routes by refusing continents you do not serve.
+
+Pick another plugin when you know the networks rather than the places
+([`ip-restriction`](/plugins/access-restrictions/)), or when the networks depend on the
+caller ([`client-ip-allowlist`](/plugins/client-ip-allowlist/)). Geolocation is a
+best-effort guess from the address: VPNs, proxies and mobile carriers move clients. Use it
+to reduce exposure, not as the only control on sensitive data.
+
+## How it works
+
+The plugin runs in the access phase at priority 2995, after the authentication plugins
+and right after `ip-restriction` and `ua-restriction`.
+
+1. The client's address is the one the gateway sees: the connection's, the client named
+   by `--real-ip-header` on trusted proxies, or what [`real-ip`](/plugins/real-ip/) set.
+   An IPv4-mapped address is looked up as IPv4.
+2. The address is looked up once per request (the result is shared with the `geoip_*`
+   variables below).
+3. A client the database does not know, private addresses among them, is refused with
+   `GEOIP_FILTERING_UNKNOWN`, unless `fail_on_unknown` is false.
+4. A client matching any `deny` rule is refused. With `allow` rules, a client matching
+   none of them is refused too. Both are `GEOIP_FILTERING_INVALID`.
+
+A rule is exactly one of:
+
+- `{"country": "BR"}`: an ISO 3166-1 alpha-2 code (case does not matter in the
+  configuration). A bare string `"BR"` means the same;
+- `{"continent": "EU"}`: one of `AF`, `AN`, `AS`, `EU`, `NA`, `OC`, `SA`;
+- `{"latitude": -23.55, "longitude": -46.63, "distance": 50000}`: a circle, with
+  `distance` in meters (haversine). A record without coordinates, as in Country
+  databases, is in no circle.
+
+A refusal answers `rejected_code` with a JSON body, is logged at `warn` (target
+`fuseone_gw::geoip_restriction`, with the route, error key, client address and country)
+and counted:
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{"message":"You're not allowed to access this resource","error_key":"GEOIP_FILTERING_INVALID"}
+```
+
+### The database
+
+None ships with the gateway; it is downloaded under MaxMind's licence. A data plane gets
+it from one of two places:
+
+- **The control plane** (default with `--control-plane`). Under **Settings → GeoIP
+  database**, the console stores a MaxMind account ID and license key, an edition and how
+  often to check. The control plane downloads new releases, checks MaxMind's SHA-256 and
+  streams the file to data planes, which verify it, install it and keep it beside the
+  configuration cache for restarts without the control plane. The console's data planes
+  page shows which data planes are behind.
+- **A local file**: `--geoip-database` (`FUSEONE_GW_GEOIP_DATABASE`), which wins over
+  the control plane's. Keep it current with `geoipupdate`; the gateway checks the file
+  every minute and reloads it when it changes. A file that cannot be read keeps the one
+  in use.
+
+A database that fails a check is refused and the one in use stays. A route with the
+plugin on a gateway without any database answers 503; such routes are built again when
+the first database arrives.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allow` | | Rules; when set, only clients matching one of them pass. Not empty |
+| `deny` | | Rules; clients matching one are refused. Not empty |
+| `fail_on_unknown` | `true` | Refuse clients the database does not know (private addresses included). `false` lets them through |
+| `rejected_code` | `403` | Status of refusals, `400` to `599` |
+| `rejected_msg` | `You're not allowed to access this resource` | `message` of refusals, 1 to 1024 characters |
+
+At least one of `allow` and `deny` is required; both may be set, and `deny` wins. Unknown
+fields, in the plugin or in a rule, are refused.
+
+| Rule field | Description |
+| --- | --- |
+| `country` | ISO 3166-1 alpha-2 code |
+| `continent` | `AF`, `AN`, `AS`, `EU`, `NA`, `OC` or `SA` |
+| `latitude`, `longitude`, `distance` | All three together: `-90` to `90`, `-180` to `180`, meters greater than 0 |
+
+## Examples
+
+A regional API: Brazil and Europe let in, Portugal kept out,
+clients the database does not know refused:
+
+```json
+{
+  "plugins": {
+    "geoip-restriction": {
+      "allow": [{ "country": "BR" }, { "continent": "EU" }],
+      "deny": [{ "country": "PT" }]
+    }
+  }
+}
+```
+
+```bash
+curl -i https://api.example.com/pix/charges   # from Lisbon
+# HTTP/1.1 403 Forbidden
+# {"message":"You're not allowed to access this resource","error_key":"GEOIP_FILTERING_INVALID"}
+```
+
+A field-operations API reachable within 50 km of São Paulo, with internal clients on
+private addresses let through and a custom answer:
+
+```json
+{
+  "plugins": {
+    "geoip-restriction": {
+      "allow": [{ "latitude": -23.55, "longitude": -46.63, "distance": 50000 }],
+      "fail_on_unknown": false,
+      "rejected_code": 451,
+      "rejected_msg": "Not available in your region"
+    }
+  }
+}
+```
+
+Countries kept in a shared `country` [list](/plugins/security/#waf-and-named-lists),
+denied on every API by a platform flow:
+
+```json
+{
+  "platform_flows": [
+    {
+      "id": "sanctions",
+      "stage": "pre",
+      "plugins": {
+        "geoip-restriction": { "deny": ["$list://sanctioned-countries"], "fail_on_unknown": false }
+      }
+    }
+  ]
+}
+```
+
+## Good practices
+
+- Behind a load balancer or CDN, start the gateway with `--trusted-addresses` and
+  `--real-ip-header`. Otherwise every client is the proxy, often a private address, and
+  is refused as unknown.
+- Decide `fail_on_unknown` on purpose. `true` (the default) also refuses health checks
+  and services calling from private networks; on internal-facing routes set it to `false`
+  or pair the route with [`ip-restriction`](/plugins/access-restrictions/).
+- Prefer deny lists for compliance (refuse a few countries) and allow lists for
+  services that are local by nature.
+- City databases are larger but needed for distance rules; Country databases are
+  enough for country and continent rules.
+- Watch `fuseone_gw_geoip_reload_total{outcome="failed"}`: a database that stops
+  updating slowly drifts from reality.
+
+## Observability
+
+- `fuseone_gw_geoip_restriction_total{route, outcome}`: every check, with `outcome`
+  `ok`, `unknown_allowed`, `unknown` or `denied`.
+- `fuseone_gw_geoip_reload_total{outcome}`: database reloads, `ok` or `failed`.
+- Refusals are logged at `warn` under the target `fuseone_gw::geoip_restriction`.
+
+### GeoIP variables
+
+With a database installed, every plugin that takes variables can read where the client
+is, on any route (the plugin is not needed): `$geoip_country_code`,
+`$geoip_country_name`, `$geoip_continent_code`, `$geoip_continent_name`,
+`$geoip_region_code`, `$geoip_region_name`, `$geoip_city_name`, `$geoip_postal_code`,
+`$geoip_time_zone`, `$geoip_latitude` and `$geoip_longitude` (names in English). Use them
+in log formats, `limit-count` keys, `traffic-split` matches or response headers. For
+example, to tell the client which country the gateway saw:
+
+```json
+{
+  "plugins": {
+    "response-rewrite": { "headers": { "set": { "X-Client-Country": "$geoip_country_code" } } }
+  }
+}
+```
+
+## Limits and differences
+
+- fuseone-gw only: there is no APISIX plugin with this name.
+- A route using the plugin is not served (503) until the gateway has a database.

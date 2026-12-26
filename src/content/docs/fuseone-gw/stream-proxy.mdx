@@ -128,11 +128,12 @@ it. The route can still be saved, for instance to open the range afterwards.
 
 ## Creating a stream route
 
-In the console: **Stream Proxy > New**. Or through the Admin API, as with APISIX:
+In the console: **Stream Proxy > New**. Or through the backend's API, with a `$TOKEN`
+from `/api/auth/login` (see the [quick start](/start/quick-start/#your-first-route)):
 
 ```bash
-curl -X PUT http://gateway-api/apisix/admin/stream_routes/postgres \
-  -H "X-API-KEY: $KEY" -d '{
+curl -X PUT http://localhost:8080/api/apisix/stream-routes/postgres \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
   "server_port": 9100,
   "upstream": {
     "type": "roundrobin",
@@ -365,7 +366,7 @@ passthrough: client ══════════TLS (untouched)═════
 | Certificate | the gateway's, from the console's certificates, by SNI | the node's |
 | The gateway sees | the decrypted bytes | encrypted bytes, and the server name |
 | To the node | plain TCP, or TLS again with `scheme: tls` | the client's TLS, untouched |
-| Client certificates | not yet | end to end, checked by the node |
+| Client certificates | checked in the handshake when the certificate has a `client` block ([mTLS](/fuseone-gw/tls/#client-certificates-mtls)) | end to end, checked by the node |
 | Use it to | give TLS to a service without it, centralize certificates | route TLS services by name without holding their keys |
 
 A port in **both** lists does each, by route: a route with `tls_passthrough: true` gets the
@@ -489,7 +490,6 @@ own log pipeline, use [`syslog`](#a-log-line-per-connection-syslog).
 ## What is not supported yet
 
 - DTLS on UDP ports.
-- Client certificates (mTLS) on terminating ports.
 - The `prometheus` plugin on stream routes: the gateway's own metrics above cover the
   connections.
 - `syslog` with a `log_format` in its plugin metadata (for every route): set it on the

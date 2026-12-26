@@ -1,0 +1,156 @@
+---
+title: response-rewrite
+description: Change the status, headers and body of answers, proxied or sent by a plugin, optionally only for the answers that match a condition.
+---
+
+`response-rewrite` changes the answer before it reaches the client: its status, its
+headers (with `$var` values), and its body, replaced whole or edited by regular
+expressions. It works on upstream answers and on answers sent by plugins alike, and
+`vars` limits it to the answers that match. It keeps the configuration format of the
+APISIX plugin of the same name.
+
+## When to use it
+
+- **Hide upstream details.** Remove `Server`, `X-Powered-By` or internal debug headers.
+- **Uniform error pages.** Replace the body of every `5xx` with your own JSON error, so
+  stack traces never leave the network.
+- **Add response headers from the request.** `X-Request-Path: $uri`, or the consumer's
+  name, or a value an [http-callout](/plugins/http-callout/) kept in `$ctx_<name>`.
+- **Small body edits.** Replace a hostname, a URL or a token in HTML or JSON with a
+  regular expression, including in gzip answers.
+- **Status mapping.** Turn a legacy service's `200` with an error body into a `502`, or
+  send `202` for a fire-and-forget endpoint.
+
+Pick another plugin when:
+
+- you mask fields of a JSON answer by path (`$.user.email`): [data-masking](/plugins/data-masking/);
+- the change depends on logic (parse the JSON, drop a key, compute a value):
+  [script](/plugins/script/) with a `body` function;
+- you answer without calling the upstream at all: [mocking](/plugins/mocking/).
+
+## How it works
+
+The plugin has no request phase. It runs on the answer, in the header phase and then the
+body phase, with priority **899**: after [gzip](/plugins/gzip/) (995) has decided whether
+to compress, before [http-callout](/plugins/http-callout/) in its `response` phase (405),
+[script](/plugins/script/) (400) and [data-masking](/plugins/data-masking/) (110).
+
+In the header phase:
+
+1. `vars`, when set, is evaluated on the answer (`status`, `upstream_status`,
+   `sent_http_<name>`, `upstream_http_<name>`, and every request variable). If it is
+   false, the plugin does nothing for this answer.
+2. `status_code` replaces the status.
+3. The header templates are resolved. They see the new status: `$status` is the value of
+   `status_code` when it is set.
+4. If the body changes (`body` or `filters`), `Content-Length`, `Content-Encoding`,
+   `Last-Modified` and `ETag` are removed, and the answer is sent chunked.
+5. Headers: `add` appends, then `set` replaces, then `remove` deletes.
+
+In the body phase, the body is collected whole (at most `max_resp_body_size` bytes; the
+rest is cut), then:
+
+- `body` replaces it; or
+- `filters` run in order on it, each one on the previous one's result. A gzip answer is
+  decoded first and sent plain. An answer in another encoding (`br`, `deflate`) is passed
+  through unfiltered, with a warning in the gateway's log.
+
+If [gzip](/plugins/gzip/) is on the route too, the rewritten body is compressed after
+every plugin's body filter, as nginx does.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `status_code` | | New status, `200` to `598` |
+| `headers` | | Header changes: the `add`/`set`/`remove` form below, or a flat `{"Name": "value"}` map (every pair a `set`). Must not be empty |
+| `headers.add` | | `["Name: value"]`: non-empty list of headers appended. Values may hold `$var` |
+| `headers.set` | | `{"Name": "value"}`: non-empty map of headers set (replacing). Values are strings or numbers and may hold `$var` |
+| `headers.remove` | | `["Name"]`: non-empty list of headers removed |
+| `body` | | New body. Not with `filters` |
+| `body_base64` | `false` | `body` is base64: send its decoded bytes (binary bodies) |
+| `filters` | | Non-empty list of regex substitutions on the body. Not with `body` |
+| `filters[].regex` | required | Pattern (not empty) |
+| `filters[].replace` | required | Replacement; `$1`, `${1}` for groups, `$$` for a `$` |
+| `filters[].scope` | `once` | `once` (first match) or `global` (every match) |
+| `filters[].options` | `jo` | Regex flags: `i` (case-insensitive), `m` (multi-line), `s` (`.` matches newlines), `x` (extended), `u` (Unicode classes), `a` (anchored); `j`, `o`, `d`, `J`, `U` are accepted and change nothing |
+| `vars` | | Condition on the answer, in the `vars` expression format (`[["status", "==", 500]]`) |
+| `max_resp_body_size` | `67108864` (64 MiB) | Bytes of the body held for `body`/`filters`; at least `1` |
+
+In header templates, `$name` and `${name}` read a variable, `\$` writes a dollar sign, and
+a variable without a value becomes an empty string.
+
+## Examples
+
+Replace every upstream `5xx` with a fixed JSON error and a `503`:
+
+```json
+{
+  "response-rewrite": {
+    "vars": [["status", ">=", 500]],
+    "status_code": 503,
+    "headers": { "set": { "Content-Type": "application/json", "Retry-After": "30" } },
+    "body": "{\"error\":\"service_unavailable\"}"
+  }
+}
+```
+
+```console
+$ curl -si http://gw.example.com/reports/daily
+HTTP/1.1 503 Service Unavailable
+content-type: application/json
+retry-after: 30
+
+{"error":"service_unavailable"}
+```
+
+Hide the upstream's identity and tell the client which consumer was served:
+
+```json
+{
+  "response-rewrite": {
+    "headers": {
+      "set": { "X-Served-For": "$consumer_name", "X-Upstream-Status": "$upstream_status" },
+      "remove": ["Server", "X-Powered-By", "X-Debug-Token"]
+    }
+  }
+}
+```
+
+Rewrite internal hostnames in HTML or JSON bodies, compressed or not:
+
+```json
+{
+  "response-rewrite": {
+    "filters": [
+      { "regex": "https?://internal\\.svc\\.cluster\\.local", "replace": "https://api.example.com", "scope": "global" },
+      { "regex": "\"debug\":\\s*\\{[^}]*\\},?", "replace": "", "options": "jos" }
+    ],
+    "max_resp_body_size": 1048576
+  }
+}
+```
+
+## Good practices
+
+- **Always set `vars` on error-page rewrites**, or every answer, successful ones included,
+  gets your error body.
+- **Lower `max_resp_body_size`** to what the answers really are. The body is held in
+  memory until it is complete; a 64 MiB default per request is a lot under load. Bodies
+  past the limit are cut, not passed through.
+- **Body rewrites cost latency to first byte.** The client receives nothing until the
+  whole answer is in and filtered. Do not put `body` or `filters` on streaming or large
+  download routes; header-only rewrites stream as usual.
+- **Prefer [data-masking](/plugins/data-masking/) for JSON fields.** A regex over JSON is
+  brittle (key order, spacing, escapes); data-masking works on the parsed document.
+- **Set `Content-Type` with `body`.** The upstream's content type stays unless you change
+  it.
+
+## Limits and differences
+
+- Only gzip bodies are decoded for `filters`; other encodings are passed through
+  unfiltered (APISIX also decodes Brotli when its library is installed). Do not use
+  `filters` on routes whose upstream sends `br` or `deflate` answers.
+- Regular expressions use Rust's `regex` engine: linear time, no lookaround and no
+  backreferences. Without the `u` option, `\w` and other classes are ASCII, as in PCRE.
+- `body` is sent as written: it does not resolve `$var`.
