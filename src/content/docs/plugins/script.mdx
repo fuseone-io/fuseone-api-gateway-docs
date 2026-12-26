@@ -244,7 +244,8 @@ it QuickJS's JSON parse and stringify).
 - `script` is FuseOne's own plugin (fuseone-gw only), after Gravitee's Groovy and
   JavaScript policies. There is no Lua: it is the way to run custom logic on a route.
 - The `body` phase sees the body as text (invalid UTF-8 is replaced). Only gzip is
-  decoded: an answer in another encoding (`br`, `deflate`) is not given to `body`. Do not
-  declare `body` on routes whose upstream sends those encodings.
+  decoded. For other encodings (`br`, `deflate`), the plugin skips `body` and can send
+  encoded bytes without `Content-Encoding`. Only declare `body` on routes whose
+  upstream sends plain or gzip responses.
 - `r.path` is the client's path: a rewrite by [proxy-rewrite](/plugins/proxy-rewrite/) or
   `setPath` changes what goes upstream, not `r.path`.

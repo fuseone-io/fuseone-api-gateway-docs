@@ -39,8 +39,7 @@ it checks them locally, without calling Keycloak on each request. Pick
    `client_id`, `response_mode=permissions`) with the client's token. Keycloak decides.
 4. Every permission asked for must come back with all its scopes.
 
-The request token is checked by Keycloak itself; the gateway does not verify it. Keycloak
-is called on every request: there is no decision cache.
+Keycloak checks the request token. The gateway does not cache authorization decisions.
 
 | Case | Answer |
 | --- | --- |
@@ -48,9 +47,11 @@ is called on every request: there is no decision cache.
 | Keycloak refuses the token (401, 400...) | Keycloak's status and body |
 | Discovery, token endpoint or resource lookup unreachable or malformed | 503 |
 
-With `policy_enforcement_mode: PERMISSIVE`, a route with an empty `permissions` list lets
-the request through. With `lazy_load_paths`, a path no resource matches answers 503 in
-either mode.
+When the permissions list is empty, including when a `lazy_load_paths` resource lookup
+returns `[]`, `ENFORCING` denies access (403, or the configured 307 redirect).
+`PERMISSIVE` still asks Keycloak for authorization with the bearer token and no
+`permission` parameters. A successful grant can let the request through even if the
+grant list is empty. A resource lookup returning JSON `null` yields 503 in either mode.
 
 ## Configuration
 
@@ -122,8 +123,8 @@ Resources resolved from the path, for a whole API under one route:
 }
 ```
 
-Each resource in Keycloak lists its URIs (`/orders/*`, `/reports`); a path no resource
-matches answers 503.
+Each resource in Keycloak lists its URIs (`/orders/*`, `/reports`). With the default
+`ENFORCING` mode, an empty resource array denies access.
 
 ## Good practices
 
@@ -133,8 +134,7 @@ matches answers 503.
   [oidc-jwt](/plugins/oidc-jwt/) (with `consumer_required: false`) or
   [openid-connect](/plugins/openid-connect/) on the route too. They run first and check
   the signature and expiry locally.
-- Use `ENFORCING` (the default). `PERMISSIVE` lets through any request on a route with
-  no permissions configured.
+- Use `ENFORCING` (the default) to deny access when no permissions apply.
 - Store `client_secret` as a `$secret://` reference.
 - The password grant endpoint receives users' passwords: serve it over HTTPS only and
   rate-limit it.
