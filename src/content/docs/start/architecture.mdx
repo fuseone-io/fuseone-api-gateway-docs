@@ -25,7 +25,7 @@ upstream nodes it checks.
 
 Each data plane serves Prometheus metrics on `:9091/metrics` (`fuseone_gw_*` families). It
 can send its access logs to the [log store](/fuseone-gw/log-store/), which keeps them in a
-bucket; the data plane itself keeps nothing on disk.
+bucket. The data plane buffers these records in memory while sending them.
 
 ## Control plane
 
@@ -34,8 +34,8 @@ configuration. It writes each environment's routes, services, upstreams, consume
 certificates and plugins to **PostgreSQL**, next to its own data (users, roles, audit log,
 settings). It receives traces and debug logs from the gateway.
 
-The **control plane** (`control-plane serve`, a command of the backend) reads that
-configuration and streams it to the data planes over gRPC with mutual TLS:
+The **control plane** runs as a separate process (`control-plane serve`). It reads that
+configuration and streams it to the data planes over gRPC with mutual TLS.
 
 - **Identity.** Each data plane has a client certificate issued by the control plane's
   CA (`control-plane dp issue --env prod --name edge-1`). The certificate decides which
@@ -48,7 +48,9 @@ configuration and streams it to the data planes over gRPC with mutual TLS:
   (they answer 503; the rest is served).
 - **Outages.** Data planes keep serving their last revision while the control plane is
   away, and reconnect by themselves. With `--control-plane-cache`, a data plane restarted
-  during an outage serves the cached revision.
+  during an outage can serve the cached revision if the cache file is still available.
+  The Helm chart uses a memory-backed `emptyDir` at `/cache` for this file. It survives
+  a container restart within the same Pod. A replacement Pod needs to reconnect.
 - **Secrets.** Certificate private keys and secret manager credentials are sealed in
   PostgreSQL with `GATEWAY_CONFIG_KEY` (AES-256-GCM). The control plane, given the same
   key, opens them just before streaming them over mTLS.
