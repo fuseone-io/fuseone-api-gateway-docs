@@ -26,8 +26,13 @@ logs to it, so lines from many routes never interleave. Writing never happens on
 path.
 
 - The file is created if missing and opened in append mode. Its directory must exist.
-- About once a second, the writer checks whether the file at `path` is still the one it has
-  open. After `logrotate` moves it away, the next line opens a new file at `path`.
+- On writes, the writer checks for rotation at most once a second. When the file has
+  moved, the writer reopens `path` before writing the next line it processes at that check.
+- Each path has room for **8,192 queued lines** per data plane across all routes. A full
+  queue drops incoming lines and reports the cumulative count in the gateway error log
+  at most once per second while drops continue.
+- When the last logger for a path is removed, the writer finishes processing queued lines
+  and releases the file and queue after an idle interval.
 - A failure to open or write is logged in the gateway's error log; the writer tries to open
   the file again on the next line.
 - There is no batching: `batch_max_size` and the other batch fields do not apply.
@@ -101,11 +106,10 @@ A `logrotate` configuration for these files:
 
 - In containers, mount a volume at the log directory, and give the gateway's user write
   access to it.
-- Rotate the files: nothing in the gateway limits their size. Moving the file (the default
-  `logrotate` behavior) is noticed within a second. `copytruncate` works too, because the
-  file is opened in append mode.
-- Watch the disk. If the disk is slow or full, lines wait in memory for the writer; a full
-  disk produces `failed to write file` errors.
+- Rotate the files to limit disk usage. With `logrotate`, allow time for the writer
+  to switch files before compressing the previous one.
+- Watch for `failed to write file` and dropped lines. The queue limit counts lines.
+  Including large bodies increases the memory used by each queued entry.
 - Prefer `log_format` with the fields you need: full entries with bodies grow files quickly.
 
 ## Limits and differences
@@ -113,4 +117,3 @@ A `logrotate` configuration for these files:
 - The loggers' plugin metadata (a `path` or `log_format` set for every route) is not
   supported yet: set `path` on each route, or put the logger in a global rule.
 - A relative path is relative to the gateway's working directory.
-- A moved file is noticed within a second.
