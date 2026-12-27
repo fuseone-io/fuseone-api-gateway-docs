@@ -82,6 +82,7 @@ the first database arrives.
 
 | Field | Default | Description |
 | --- | --- | --- |
+| `_meta` | | Common plugin settings. Use `disable: true` to turn the plugin off or `filter` to run it only for matching requests. |
 | `allow` | | Rules; when set, only clients matching one of them pass. Not empty |
 | `deny` | | Rules; clients matching one are refused. Not empty |
 | `fail_on_unknown` | `true` | Refuse clients the database does not know (private addresses included). `false` lets them through |

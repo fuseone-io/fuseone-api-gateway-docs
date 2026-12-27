@@ -86,6 +86,7 @@ client claim is a list (such as `aud`), the first value held by a consumer names
 
 | Field | Default | Description |
 | --- | --- | --- |
+| `_meta` | | Common plugin settings. Use `disable: true` to turn the plugin off or `filter` to run it only for matching requests. |
 | `provider` | `generic` | `keycloak`, `okta`, `auth0`, `entra` or `generic` |
 | `issuer` | | The provider's issuer, an http(s) URL (Keycloak: the realm URL). Its discovery document is `<issuer>/.well-known/openid-configuration`. Entra multi-tenant: `https://login.microsoftonline.com/{tenantid}/v2.0` |
 | `discovery` | | Discovery document URL, instead of the issuer's |
