@@ -65,7 +65,7 @@ Set `fault_status` to 500 to keep the service's status.
 The conversion stops in these cases:
 
 - a document that is not UTF-8;
-- XML that is not well-formed;
+- a parsing error such as mismatched opening and closing tags;
 - an entity other than XML's own: entities a document type declares are never expanded,
   so there is no entity expansion or external entity to fear;
 - elements nested more than 128 deep;
@@ -79,6 +79,10 @@ The answer then keeps the status already sent, with this body:
 
 A warning is written in the gateway's log.
 
+The converter performs only partial XML checks. For example, it can convert an
+element named `1bad` or a numeric reference to a character forbidden by XML 1.0.
+If your integration requires well-formed XML, validate it separately.
+
 An answer over `max_body_size` reaches the client with an empty body. The size is counted
 after decompression.
 
@@ -86,6 +90,7 @@ after decompression.
 
 | Field | Default | Description |
 | --- | --- | --- |
+| `_meta` | none | Common plugin settings, including `disable` and `filter` |
 | `strip_namespaces` | `true` | Drop prefixes from names, and the `xmlns` attributes |
 | `unwrap_envelope` | `false` | Answer with the content of a SOAP envelope's `Body` |
 | `fault_status` | `502` | Status of an XML answer sent with 500, from 200 to 599 |

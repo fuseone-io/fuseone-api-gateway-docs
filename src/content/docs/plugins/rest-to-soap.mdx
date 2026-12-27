@@ -5,7 +5,7 @@ description: Call a SOAP service in place of the client's request, with an envel
 
 `rest-to-soap` sends the upstream a SOAP call instead of the client's request. The
 envelope is a template that you write once on the route. It is filled from the request's
-JSON body and the gateway's variables, with every value XML-escaped. Add
+JSON body and the gateway's variables, with values XML-escaped by default. Add
 [xml-json](/plugins/xml-json/) to the route, and the client gets the service's answer as
 JSON.
 
@@ -41,9 +41,9 @@ their variables and body are there.
    - a POST, with the envelope as its body;
    - SOAP 1.1: `Content-Type: text/xml; charset=utf-8` and `SOAPAction: "<action>"`;
    - SOAP 1.2: `Content-Type: application/soap+xml; charset=utf-8; action="<action>"`;
-   - the client's `SOAPAction` is never sent, so a client cannot pick the operation;
-   - the client's `Content-Encoding` is not sent, and nor is its query string, unless
-     `preserve_query` is on;
+   - the gateway removes the client's `SOAPAction` and `Content-Encoding` headers.
+     Use a fixed `soap_action` to keep the action independent of client input.
+   - `preserve_query` controls only the query string. The default drops it.
    - the path is the route's, after [proxy-rewrite](/plugins/proxy-rewrite/).
 
 ## The template
@@ -79,10 +79,11 @@ and the route answers 503:
 
 | Field | Default | Description |
 | --- | --- | --- |
+| `_meta` | none | Common plugin settings, including `disable` and `filter` |
 | `envelope` | (required) | The envelope template |
 | `soap_version` | `1.1` | `1.1` or `1.2` |
 | `soap_action` | none | The action template. Without it, no action is sent. An action that is not printable ASCII, or holds `"` or `\`, answers 400 |
-| `charset` | `utf-8` | The Content-Type's charset: letters, digits and `-_.:+` |
+| `charset` | `utf-8` | Use UTF-8 (case insensitive). Other values make the route return 503. The gateway sends UTF-8 bytes. |
 | `preserve_query` | `false` | Send the request's query string |
 | `escape` | `true` | XML-escape values. Turned off, values are written as they are and a client can add elements to the envelope (XML injection): turn it off only for values that hold trusted XML |
 | `max_body_size` | `1048576` | Largest request body read, in bytes, up to 64 MiB |
@@ -127,8 +128,10 @@ status 502; see [xml-json](/plugins/xml-json/#faults).
 The policy's editor has:
 
 - presets for SOAP 1.1, SOAP 1.2, WS-Security and plain XML;
-- a WSDL import that fills an operation's fields, action and SOAP version. The fields
-  come from the document/literal element of the operation, or from its message parts.
+- a WSDL import that lets you choose a SOAP binding and operation. Check the generated
+  action, version and envelope. The importer handles simple wrappers declared in
+  embedded schemas and message parts. Review nested fields and external schema
+  references manually.
 - a preview, which renders the envelope from a sample body as the gateway does.
 
 `body-transformer` policies, which the gateway does not run, are shown read-only, with
