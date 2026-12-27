@@ -99,11 +99,32 @@ consumer's plugins), jwt-auth's ES512, `store_in_ctx`, and the loggers' plugin m
 
 ### GraphQL routing
 
-The route variables `graphql_operation`, `graphql_name` and `graphql_root_fields` are not
-evaluated yet, so routes cannot be matched by GraphQL operation. The console refuses to
-deploy an API flow with GraphQL match conditions (HTTP 422,
-`GRAPHQL_MATCH_UNSUPPORTED`) rather than publish a broader route. The four
-[GraphQL guards](/fuseone-gw/plugins/#graphql) and `graphql-proxy-cache` work.
+The route variables `graphql_operation`, `graphql_name` and `graphql_root_fields` are
+evaluated, from the same sources as in APISIX: a GET's arguments, or a POST's
+`application/json` or `application/graphql` body, up to 1 MiB. They differ in which
+operation they describe and when they are unset:
+
+- **The operation** is the one `operationName` names, else the document's only one.
+  APISIX takes the first definition, so a document holding a harmless query and the
+  operation the server will run could pass as the query.
+- **Unset** (as a missing header): several operations and no `operationName`, a
+  repeated `query` or `operationName`, a POST that also has them in its URL, a GET with
+  a body, a batch, or a document that does not parse. The document is parsed as the
+  GraphQL spec reads it (string escapes, block strings, comments, `subscription`,
+  `null`); APISIX's parser, graphql-lua, knows less of the language.
+- **Root fields** expand the fragments selected at the root, and name fields, not
+  aliases.
+- **`in` on `graphql_root_fields`** holds when every root field is in the list (in
+  APISIX it never holds). `has` holds when the list has the value, as in APISIX.
+
+A POST with a GraphQL media type has its body read before routing when a candidate
+route, a flow or a plugin uses the variables. A chunked body over 64 KiB then gets
+413, as on a route whose plugins read the body.
+
+The console translates a flow's GraphQL match conditions into these variables. It
+refuses `subscription` and invalid names (HTTP 422, `GRAPHQL_MATCH_INVALID`). The four
+[GraphQL guards](/fuseone-gw/plugins/#graphql) and `graphql-proxy-cache` work as in
+APISIX, `graphql-proxy-cache` with APISIX's parser.
 
 ### Regular expressions
 
