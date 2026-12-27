@@ -1,0 +1,102 @@
+---
+title: xml-json
+description: Answer clients with JSON when the upstream answers XML or SOAP; attributes, repeated elements and text mapped predictably, faults with their own status, no entity expansion.
+---
+
+`xml-json` converts XML answers into JSON before they reach the client. With
+[rest-to-soap](/plugins/rest-to-soap/) on the request, it publishes a SOAP service as a
+JSON API. On its own, it serves XML backends to clients that read JSON. It follows
+Gravitee's XML to JSON policy, but it keeps values as text. fuseone-gw only.
+
+## How it works
+
+The plugin runs on the answer at priority 450: before [script](/plugins/script/)'s body
+phase (400) and [data-masking](/plugins/data-masking/) (110), which then see JSON.
+
+It converts answers whose Content-Type is `text/xml`, `application/xml`, or any `+xml`
+type such as `application/soap+xml`. They are sent as `application/json`. Other answers
+are left alone, and so are these:
+
+- answers to HEAD requests;
+- 204 and 304 answers;
+- answers with more than one Content-Type.
+
+A compressed answer (gzip, deflate, br) is decoded first. One in another encoding gets
+502.
+
+### The mapping
+
+| XML | JSON |
+| --- | --- |
+| `<a>1</a>` | `{"a": "1"}` |
+| `<a/>` | `{"a": ""}` |
+| `<a id="7"><b>x</b><b>y</b></a>` | `{"a": {"@id": "7", "b": ["x", "y"]}}` |
+| `<a k="v">text</a>` | `{"a": {"@k": "v", "#text": "text"}}` |
+| `<p>one <b>two</b> three</p>` | `{"p": {"b": "two", "#text": ["one", "three"]}}` |
+| `<id>0042</id>` | `{"id": "0042"}` |
+
+Details of the mapping:
+
+- Text is trimmed.
+- CDATA sections are text.
+- Comments, processing instructions and the declaration are dropped.
+- Values always stay strings: no number or boolean is guessed, so leading zeros and long
+  identifiers are kept. Gravitee guesses them.
+- `strip_namespaces` (on by default) turns `soap:Body` into `Body` and drops the `xmlns`
+  attributes. Turn it off when two namespaces use the same names in one document.
+- `unwrap_envelope` answers with the content of a SOAP envelope's `Body`
+  (`{"GetUserResponse": ...}`), whatever the prefixes are. A document that is not an
+  envelope, or has several bodies, is converted whole.
+
+### Faults
+
+SOAP services send faults with status 500. The status is chosen with the headers, before
+the body is read. An XML answer with status 500 reaches the client with `fault_status`
+(502 by default), its `Fault` converted:
+
+```json
+{"Fault": {"faultcode": "soap:Server", "faultstring": "boom"}}
+```
+
+Set `fault_status` to 500 to keep the service's status.
+
+### What is refused
+
+The conversion stops in these cases:
+
+- a document that is not UTF-8;
+- XML that is not well-formed;
+- an entity other than XML's own: entities a document type declares are never expanded,
+  so there is no entity expansion or external entity to fear;
+- elements nested more than 128 deep;
+- more than one root element, or text outside the root.
+
+The answer then keeps the status already sent, with this body:
+
+```json
+{"error_msg": "the upstream's answer is not valid XML: ..."}
+```
+
+A warning is written in the gateway's log.
+
+An answer over `max_body_size` reaches the client with an empty body. The size is counted
+after decompression.
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `strip_namespaces` | `true` | Drop prefixes from names, and the `xmlns` attributes |
+| `unwrap_envelope` | `false` | Answer with the content of a SOAP envelope's `Body` |
+| `fault_status` | `502` | Status of an XML answer sent with 500, from 200 to 599 |
+| `max_body_size` | `8388608` | Largest answer converted, in bytes, after decompression; up to 64 MiB |
+
+## Example
+
+```json
+"plugins": {
+  "xml-json": {"unwrap_envelope": true, "fault_status": 422}
+}
+```
+
+See [rest-to-soap](/plugins/rest-to-soap/#example) for a whole SOAP route.
