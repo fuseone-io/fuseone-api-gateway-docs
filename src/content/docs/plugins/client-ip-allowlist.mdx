@@ -93,6 +93,7 @@ route that also serves introspection, revocation or logout.
 
 | Field | Default | Description |
 | --- | --- | --- |
+| `_meta` | | Common plugin settings. Use `disable: true` to turn the plugin off or `filter` to run it only for matching requests. |
 | `client_id_source` | `oauth` | `oauth`, `consumer`, `var` or `token_request` |
 | `client_id_var` | | The variable to read with `var` (a leading `$` is dropped). Required with `var`, refused otherwise |
 | `rules` | required | `[{"client_id": "...", "ips": ...}]` |

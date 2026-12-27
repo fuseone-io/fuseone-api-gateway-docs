@@ -48,11 +48,11 @@ read before and after each plugin.
 
 ## Configuration
 
-The plugin takes no field: its configuration is an empty object. Any other field is refused.
+Use `{}` for all requests. Only the common plugin settings are accepted.
 
 | Field | Default | Description |
 | --- | --- | --- |
-| (none) | | `{}` |
+| `_meta` | | Common plugin settings. Use `disable: true` to turn the plugin off or `filter` to run it only for matching requests. |
 
 ## Examples
 
