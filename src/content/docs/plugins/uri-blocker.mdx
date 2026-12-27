@@ -56,7 +56,7 @@ Content-Type: application/json
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `block_rules` | required | Regexes (Rust `regex` syntax). A request whose URI matches any of them is refused |
+| `block_rules` | required | One or more nonempty regular expressions in Rust `regex` syntax. A match on any rule blocks the request |
 | `rejected_code` | `403` | Status of the refusal, `200` or more |
 | `rejected_msg` | | Message sent as `{"error_msg": ...}`; without it, the status's plain error page |
 | `case_insensitive` | `false` | Match the rules without regard to case |
@@ -125,5 +125,8 @@ configured `code` and in the access log.
 
 - Regexes use Rust's `regex` engine: linear time, no lookaround or backreferences. A
   pattern it cannot compile makes the route answer 503.
-- Set at least one rule. An empty `block_rules` list is not refused and blocks every
-  request.
+- Before upgrading, check saved rules. An empty list or an empty string anywhere
+  in the list used to block all requests. The gateway now rejects the configuration
+  and the affected route returns 503. Remove unused policies or supply valid rules
+  before the upgrade. If you intend to deny every request, use an explicit pattern
+  such as `.*`.

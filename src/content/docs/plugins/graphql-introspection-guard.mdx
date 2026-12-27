@@ -27,7 +27,9 @@ unchecked.
 
 1. With `block_introspection: false`, the plugin does nothing (and does not read the
    body).
-2. A query whose text contains `__schema` or `__type` anywhere is introspection.
+2. The guard looks for the complete GraphQL names `__schema` and `__type`.
+   The field `__typename` alone passes. A selection that also asks for either
+   schema field still triggers the guard.
 3. If `allowed_operation_names` is set, the operation name is looked up in it:
    - the body's `operationName` when it is a non-empty string;
    - otherwise the first name after `query`, `mutation` or `subscription` in the query.
@@ -45,12 +47,10 @@ Content-Type: application/json
 With `action: "log"`, the request goes on and the gateway logs
 `graphql-introspection-guard: GraphQL introspection detected (log-only mode)`.
 
-:::caution
-The match is on the text, so `__typename` counts as introspection too: it contains
-`__type`. Many clients (Apollo Client, Relay, urql) add `__typename` to every selection
-by default, and their queries are then refused. Turn that option off in the client
-(`addTypename: false` in Apollo Client), try the plugin with `action: "log"` first, or do
-not use it on routes those clients call.
+:::note
+You can keep `__typename` enabled in clients that use it for caching.
+For example, `{ me { id __typename } }` passes this guard. Earlier versions of
+the gateway and the original Lua plugin matched the `__type` prefix as well.
 :::
 
 ## Configuration
@@ -95,7 +95,7 @@ operation, through on an internal route guarded by key-auth, and refuse the rest
 - **Do not rely on the operation name alone.** Any client can name its query
   `IntrospectionQuery`. Allow names only on routes that also authenticate the caller,
   and keep the public route with an empty list.
-- **Check your clients for `__typename`** before rejecting (see the caution above).
+- Test with `action: "log"` first and review the queries that trigger the guard.
 - **Turn introspection off in the server too.** The guard is a text match; the server's
   own setting is the reliable one, and the guard stops the request before it costs
   anything.
@@ -109,6 +109,7 @@ look for the `graphql-introspection-guard:` warnings in the gateway's log.
 
 ## Limits and differences
 
-- `__schema` and `__type` are found anywhere in the text, comments and strings included.
+- The check is a text search. The complete names `__schema` and `__type` in
+  comments or string literals also count as matches.
 - Only the `query` of a JSON body is checked (see
   [How they work](/plugins/graphql/#how-they-work)).
