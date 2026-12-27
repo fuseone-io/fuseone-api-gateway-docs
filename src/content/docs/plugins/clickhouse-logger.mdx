@@ -46,9 +46,18 @@ whose keys are the table's columns is the practical choice.
 | `user` | `""` | ClickHouse user (`X-ClickHouse-User`) |
 | `password` | `""` | Its password (`X-ClickHouse-Key`) |
 | `database` | `""` | Database of the table (`X-ClickHouse-Database`) |
-| `logtable` | `""` | Table the rows go to. Set it: the insert fails without it |
+| `logtable` | required | A table name such as `access_logs` or a qualified name such as `stats.access_logs` |
 | `timeout` | `3` | Seconds for each request (at least 1) |
 | `ssl_verify` | `true` | Verify the server's TLS certificate |
+
+**Before upgrading**, check every saved `logtable`. A missing, empty or invalid
+name causes the affected route to return HTTP 503. The console example is a
+placeholder. Enter the table name explicitly and verify the saved configuration.
+
+Each part accepts ASCII letters, digits and underscores, starting with a letter
+or underscore. For spaces or dots within a name, enclose that part in backticks
+or double quotes, for example `"stats"."access logs"`. The logger does not
+accept escape sequences or control characters in quoted names.
 
 Plus the [entry fields](/plugins/logging/#entry-fields) (`log_format`, `log_format_extra`,
 `include_req_body`, `include_req_body_expr`, `max_req_body_bytes`, `include_resp_body`,
