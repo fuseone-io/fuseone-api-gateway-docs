@@ -13,7 +13,7 @@ below.
 ## When to use it
 
 - Give REST clients (mobile apps, partners, webhooks) a fixed operation of a GraphQL API,
-  without letting them send queries of their own.
+  with the query stored on the route.
 - Publish a GraphQL operation under a stable REST path, documented and rate-limited like
   any other route.
 - Use the [GraphQL guards](/plugins/graphql/) instead when the clients send their own
@@ -24,25 +24,26 @@ it, add [`script`](/plugins/script/) to the route.
 
 ## How it works
 
-The plugin runs in the access phase at priority 509, after authentication. The
-[GraphQL guards](/plugins/graphql/) are not needed on its routes: clients cannot change
-the query.
+The plugin runs in the access phase at priority 509, after authentication.
+It supplies the GraphQL operation in the GET query string or the POST body.
 
-1. **Method.** GET and POST are accepted; anything else answers **405**.
-2. **GET.** The request keeps its method. Its query string is **replaced** by `query`,
-   `operationName` (when configured) and `variables`. `variables` is a JSON object of the
-   arguments named in the configuration that the request has. Their values are text: an
-   argument without a value is `true`, and an argument given several times is a list.
-   Arguments not named in `variables` are not sent.
-3. **POST.** The body is **replaced** by `{"query", "operationName", "variables"}` with
-   `Content-Type: application/json`. The variables are the fields named in the
-   configuration, picked from the JSON object the client sent, with their JSON types. A
-   JSON array gives no variables.
-   - A missing body answers **400**, and so does one that is not a JSON object or array.
-   - A body over `max_req_body_size` answers **503**.
-4. **The URI.** Only the query string changes: the path is the one the route sends, after
-   [proxy-rewrite](/plugins/proxy-rewrite/) if the route has it. Path parameters are not
-   read into variables.
+1. **Method.** The gateway accepts GET and POST. Other methods receive **405**.
+2. **GET.** The gateway replaces the query string with `query`, the optional
+   `operationName` and, if configured, `variables`. Only the named arguments are
+   included. A bare argument becomes `true` and repeated arguments become a list.
+3. **POST.** The gateway replaces the body with a JSON object containing `query`
+   and the configured optional fields. It sets `Content-Type: application/json`.
+   - With `variables`, a missing body or a body other than a JSON object or array
+     receives **400**. Selected object fields keep their JSON types. An array
+     supplies no named values.
+   - Without `variables`, the client can omit the body or send non-JSON content.
+     The gateway discards the original body.
+   - In both cases a body over `max_req_body_size` receives **503**.
+4. **URL.** The path follows the route and any [proxy-rewrite](/plugins/proxy-rewrite/).
+   The plugin does not read variables from path parameters. A POST keeps its query
+   string. For example, `POST /users/lookup?tag=1` in the example below reaches
+   `/graphql?tag=1`. If the upstream also reads GraphQL parameters from the URL,
+   configure it to use only the POST body or remove those parameters first.
 
 The query is parsed when the route is loaded. A query the parser refuses, or one with
 several operations and no `operation_name`, is a configuration error and the route
@@ -89,7 +90,7 @@ A `POST /users/lookup` with `{"id": 7, "extra": true}` sends:
 {"query":"query ($id: ID!) { user(id: $id) { id name } }","variables":{"id":7}}
 ```
 
-A GET's values are always text (`"7"`), a POST's keep their JSON type (`7`). Declare
+A single GET argument with a value supplies text (`"7"`). POST keeps the JSON type (`7`). Declare
 variables that come by GET as `ID` or `String`, or use POST.
 
 ## Differences from APISIX
