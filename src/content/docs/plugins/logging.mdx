@@ -195,9 +195,10 @@ How it behaves:
 - A batch leaves when it is full, when the route has been idle for `inactive_timeout`, or
   when its oldest entry is `buffer_duration` old, whichever comes first. A quiet route sends
   about `inactive_timeout` seconds after its last request.
-- A failed batch is retried as a whole, `retry_delay` apart, `max_retry_count` times, then
-  dropped. The gateway's error log says so:
-  `Batch Processor[http logger] exceeded the max_retry_count[1] dropping the entries`.
+- Most loggers retry the whole failed batch up to `max_retry_count` times, waiting
+  `retry_delay` seconds between attempts. By default, retries are disabled.
+  [Elasticsearch](/plugins/elasticsearch-logger/#how-it-works) can retry individual documents
+  when the bulk response identifies temporary failures.
 - At most **8192 entries per kind of logger** wait to be sent on a data plane (all routes
   together). Past that, new entries are dropped and the error log reports
   `max pending entries limit exceeded` (at most once a second).
