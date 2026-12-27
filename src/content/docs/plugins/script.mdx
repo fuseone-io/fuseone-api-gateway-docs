@@ -53,7 +53,7 @@ function log(r) { if (r.status >= 400) r.log("refused", r.path, r.status); }
 | --- | --- | --- |
 | `request(r)` | Before proxying, in the access phase | Read the request (its body with `read_request_body`); `setHeader`, `removeHeader` (request headers), `setPath`, `setVar`, `respond` |
 | `response(r)` | Once the upstream (or a plugin) answered, before the answer goes out | Read `status` and `responseHeader`; `setHeader`, `removeHeader` (response headers), `setStatus`, `setVar`, `respond` (replaces the answer) |
-| `body(r, text)` | On the whole answer body (a gzip answer decoded and sent plain), up to `max_body_size` | Return the new body as a string; returning nothing keeps it. `setVar` applies; the status and headers were already sent |
+| `body(r, text)` | On response text after decoding, up to `max_body_size` | Return the new body as a string; returning nothing keeps it. `setVar` applies; the status and headers were already sent |
 | `log(r)` | After the answer was sent | Read everything; `r.log` |
 
 A script that answers with `respond` in `request` skips its own `response` and `body`.
@@ -142,7 +142,7 @@ Errors in `log` have no effect on the client.
 | `source` | required | The script |
 | `timeout_ms` | `10` | Time of one call in milliseconds, `1` to `1000` |
 | `memory_limit_mb` | `16` | Engine heap in MiB, `1` to `256` |
-| `max_body_size` | `1048576` | Bytes of the answer the `body` phase holds (the rest is cut), and of the request body read with `read_request_body`; `1` to `10485760` |
+| `max_body_size` | `1048576` | Input limit in bytes for the response `body` phase, and of the request body read with `read_request_body`; `1` to `10485760` |
 | `read_request_body` | `false` | Read the request body before the plugins run, for `r.body` in `request` |
 | `on_error` | `fail` | `fail` (answer `500`) or `continue` |
 
@@ -243,9 +243,13 @@ it QuickJS's JSON parse and stringify).
 
 - `script` is FuseOne's own plugin (fuseone-gw only), after Gravitee's Groovy and
   JavaScript policies. There is no Lua: it is the way to run custom logic on a route.
-- The `body` phase sees the body as text (invalid UTF-8 is replaced). Only gzip is
-  decoded. For other encodings (`br`, `deflate`), the plugin skips `body` and can send
-  encoded bytes without `Content-Encoding`. Only declare `body` on routes whose
-  upstream sends plain or gzip responses.
+- The `body` phase sees text. Invalid UTF-8 is replaced. The gateway decodes
+  gzip, x-gzip, Brotli (`br`) and deflate (zlib or raw) once across all body
+  filters. Identity needs no decoding.
+- When the script decodes a response, the encoded and decoded bodies must both
+  fit `max_body_size`. A decoding failure or overflow leaves an empty body with
+  the status already sent. Plain responses without masking are truncated at the limit.
+- When [data-masking](/plugins/data-masking/) is active, it rejects unsupported
+  or stacked encodings with HTTP 502 and discards oversized bodies.
 - `r.path` is the client's path: a rewrite by [proxy-rewrite](/plugins/proxy-rewrite/) or
   `setPath` changes what goes upstream, not `r.path`.

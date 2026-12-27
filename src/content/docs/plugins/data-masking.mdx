@@ -34,17 +34,21 @@ other response transformations.
    responses pass untouched.
 2. If `enabled_for_debug` is true and the request has an `X-FuseOne-Debug` header (any
    value), the body is sent unmasked.
-3. A gzip body is decoded first, and sent decoded.
-4. The body is parsed as JSON. Each rule walks its path from the root object and
-   replaces every value it reaches with the masked text. Masked values are always
-   strings.
-5. The result is written back as JSON. A body that is not JSON is sent as it came, with
-   a warning in the log.
+3. The response filters decode the body once. They support gzip, x-gzip, Brotli
+   (`br`), deflate (zlib or raw) and identity. A literal replacement from
+   [response-rewrite](/plugins/response-rewrite/) is already plain.
+4. Each rule walks the JSON from its root and replaces every value it reaches
+   with a string. A missing path has no effect.
+5. The plugin writes the result as JSON. If decoding succeeds but JSON parsing
+   fails, the plugin logs a warning and forwards the decoded body unchanged.
 
-Paths are simple: `$.field`, `$.a.b.c`, and `field[*]` to walk every item of an array
-(`$.data[*].email`, `$.orders[*].card.number`, `$.tags[*]`). A path that does not exist
-in a response is ignored. Bracket indexes (`[0]`) and a top-level array (`$[*]`) are not
-supported.
+| Path | What the rule masks |
+| --- | --- |
+| `$.user.email` | A field in an object |
+| `$.data[*].email` | The email in each object in the data array |
+| `$[*].email` | The email in each object in a top-level array |
+| `$[*]` | Every element of a top-level array, including entire objects |
+| `$.[*]` | The literal property named `[*]` on an object |
 
 | Strategy | What it does | Input | Output |
 | --- | --- | --- | --- |
@@ -128,10 +132,8 @@ Stable pseudonyms for an analytics export, on JSON and on a vendor type:
 
 - Keep `enabled_for_debug` off on any route the public can reach: anyone who sends the
   header sees the data unmasked. Turn it on only on internal routes, and protect them.
-- Make sure the upstream answers uncompressed or gzip on masked routes. Other encodings
-  (Brotli, zstd, deflate) can leave the body **unmasked** and still encoded even though
-  the plugin has removed `Content-Encoding`. Verify the upstream response. If needed, set
-  `Accept-Encoding: gzip` toward the upstream with [`proxy-rewrite`](/plugins/proxy-rewrite/).
+- Verify that the upstream returns valid JSON with a matching media type. The
+  plugin cannot mask an unexpected format or a misspelled field.
 - `hash` is unsalted SHA-256: values with few possibilities (CPFs, phone numbers) can be
   recovered by trying them all. Use it for joining records, not for secrecy.
 - The whole body is held in memory. Keep the plugin off routes with large downloads or
@@ -143,13 +145,17 @@ Stable pseudonyms for an analytics export, on JSON and on a vendor type:
 
 ## Observability
 
-No metrics. A body that is not JSON, or that cannot be decoded, is logged at `warn`
-(`data-masking: the body is not JSON: not masked`).
+There are no plugin metrics. Check the warning log for decoding errors and invalid JSON.
 
 ## Limits and differences
 
+- While masking is active, an unsupported encoding or multiple encodings produce
+  HTTP 502 with an empty body. If decoding fails after the headers go out, the
+  client receives an empty body with the status already sent, possibly HTTP 200.
+- Input is limited to 64 MiB before and after decompression, including plain
+  responses. A smaller limit on an earlier filter can take effect first.
+  An oversized body is discarded. Allow extra memory for parsing and rewriting JSON.
 - The masked JSON is written by serde: keys come out sorted and numbers stay exact. The
   Lua plugin's cjson kept 14 significant digits and wrote keys in hash order.
-- Gzip responses are decoded and masked. The Lua plugin dropped their `Content-Encoding`
-  and masked nothing.
-- Only `$.a.b` and `field[*]` paths; no filters, indexes or recursive descent.
+- Paths support field names and array wildcards. Indexes such as `[0]`, filters
+  and recursive descent are unsupported.

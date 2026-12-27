@@ -17,7 +17,7 @@ APISIX plugin of the same name.
 - **Add response headers from the request.** `X-Request-Path: $uri`, or the consumer's
   name, or a value an [http-callout](/plugins/http-callout/) kept in `$ctx_<name>`.
 - **Small body edits.** Replace a hostname, a URL or a token in HTML or JSON with a
-  regular expression, including in gzip answers.
+  regular expression, including in compressed responses.
 - **Status mapping.** Turn a legacy service's `200` with an error body into a `502`, or
   send `202` for a fire-and-forget endpoint.
 
@@ -47,14 +47,12 @@ In the header phase:
    `Last-Modified` and `ETag` are removed, and the answer is sent chunked.
 5. Headers: `add` appends, then `set` replaces, then `remove` deletes.
 
-In the body phase, the body is collected whole (at most `max_resp_body_size` bytes; the
-rest is cut), then:
+In the body phase, `body` replaces the upstream response with the configured
+bytes. A later [data-masking](/plugins/data-masking/) rule sees the replacement.
 
-- `body` replaces it; or
-- `filters` run in order on it, each one on the previous one's result. A gzip answer is
-  decoded first and sent plain. For other encodings such as `br` and `deflate`, the
-  bytes remain encoded and unfiltered, but the header filter has already removed
-  `Content-Encoding`. Clients may be unable to read the result.
+With `filters`, each step receives the previous step's result. The gateway decodes
+gzip, x-gzip, Brotli (`br`) and deflate (zlib or raw) before applying the filters.
+Identity needs no decoding. Later body filters see the decoded response.
 
 If [gzip](/plugins/gzip/) is on the route too, the rewritten body is compressed after
 every plugin's body filter, as nginx does.
@@ -76,7 +74,7 @@ every plugin's body filter, as nginx does.
 | `filters[].scope` | `once` | `once` (first match) or `global` (every match) |
 | `filters[].options` | `jo` | Regex flags: `i` (case-insensitive), `m` (multi-line), `s` (`.` matches newlines), `x` (extended), `u` (Unicode classes), `a` (anchored); `j`, `o`, `d`, `J`, `U` are accepted and change nothing |
 | `vars` | | Condition on the answer, in the `vars` expression format (`[["status", "==", 500]]`) |
-| `max_resp_body_size` | `67108864` (64 MiB) | Bytes of the body held for `body`/`filters`; at least `1` |
+| `max_resp_body_size` | `67108864` (64 MiB) | Input limit for `filters` in bytes, at least `1` |
 
 In header templates, `$name` and `${name}` read a variable, `\$` writes a dollar sign, and
 a variable without a value becomes an empty string.
@@ -118,7 +116,7 @@ Hide the upstream's identity and tell the client which consumer was served:
 }
 ```
 
-Rewrite internal hostnames in plain or gzip-compressed HTML or JSON bodies.
+Rewrite internal hostnames in plain or compressed HTML or JSON bodies.
 
 ```json
 {
@@ -149,8 +147,12 @@ Rewrite internal hostnames in plain or gzip-compressed HTML or JSON bodies.
 
 ## Limits and differences
 
-- For `filters`, configure the upstream to send plain or gzip responses only.
-  Otherwise the client may receive encoded bytes without a `Content-Encoding` header.
+- For encoded responses, both the input and decoded body must fit
+  `max_resp_body_size`. If decoding fails or exceeds the limit, the gateway
+  sends an empty body with the status already sent. For plain responses without
+  active masking, the filter sees only the first `max_resp_body_size` bytes.
+- When [data-masking](/plugins/data-masking/) is active, its limit also applies.
+  It rejects unsupported or stacked encodings with HTTP 502 before sending headers.
 - Regular expressions use Rust's `regex` engine: linear time, no lookaround and no
   backreferences. Without the `u` option, `\w` and other classes are ASCII, as in PCRE.
 - `body` is sent as written: it does not resolve `$var`.
