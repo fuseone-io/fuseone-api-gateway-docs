@@ -32,8 +32,8 @@ almost every other plugin: an aborted request never reaches the auth or limit pl
   proxied or answered.
 - **`abort`**: when its condition holds, the gateway answers `http_status` instead of
   proxying. With `body`, the body is sent as `text/plain` (it may hold `$var`
-  variables); without it, a plain error page. `headers` are added to the answer, so
-  they cannot replace its `Content-Type`.
+  variables). Without a body, the plugin returns an error page. The configured
+  `headers` can override the default `Content-Type` regardless of capitalization.
 
 Both can be set: a request may be delayed and then aborted.
 

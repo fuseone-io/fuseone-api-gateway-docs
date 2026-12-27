@@ -6,7 +6,7 @@ description: Time the request's phases and each plugin, and add those times to t
 `fuseone-timing` measures how long the request spends in the gateway's phases and in each
 plugin, and adds those times to the span that [opentelemetry](/plugins/opentelemetry/) sends,
 as `fuseone.*` attributes. The console's trace view draws them as a waterfall. It is
-FuseOne's own plugin and takes no configuration.
+FuseOne's own plugin. It accepts the shared `_meta` settings and has no plugin-specific fields.
 
 ## When to use it
 

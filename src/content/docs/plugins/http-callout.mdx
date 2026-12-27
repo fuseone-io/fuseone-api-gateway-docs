@@ -119,10 +119,10 @@ connection: it counts as a network failure. Host names are not resolved for this
 | `method` | `GET` | `GET`, `POST`, `PUT`, `DELETE`, `PATCH` or `HEAD` |
 | `headers` | `{}` | Headers to send; values are templates |
 | `body` | | Body to send; a template |
-| `connect_timeout` | `3000` | Milliseconds to connect, `100` to `30000` |
-| `send_timeout` | `3000` | Milliseconds, `100` to `30000`. Bounds the whole call with the other two |
-| `read_timeout` | `3000` | Milliseconds between reads, `100` to `60000` |
-| `timeout` | | `100` to `60000`: checked, not used (set the three timeouts) |
+| `timeout` | `3000` | Default in milliseconds for each omitted timeout, `100` to `60000` |
+| `connect_timeout` | inherited, capped at `30000` | Milliseconds to connect, `100` to `30000` |
+| `send_timeout` | inherited, capped at `30000` | Milliseconds added to the total time limit, `100` to `30000` |
+| `read_timeout` | inherited | Milliseconds between reads, `100` to `60000` |
 | `ssl_verify` | `true` | Verify the service's TLS certificate |
 | `keepalive` | `true` | Reuse connections to the service |
 | `extract` | `[]` | `[{"source": "$.path", "target_header": "X-Name"}]`: fields copied into headers |
@@ -275,4 +275,8 @@ credentials) and `duration_ms`. Events go to:
 - The service is called without a `User-Agent`.
 - Extracted objects and arrays are sent as `table` (the Lua plugin sent `table: 0x...`, an
   address).
-- `timeout` is range-checked but does not set the other timeouts.
+- The total time limit is the sum of the three resolved values.
+  For example, `timeout: 500` with `read_timeout: 2000` allows 500 ms to connect,
+  2000 ms between reads and 3000 ms for the whole call.
+- **Before upgrading**, check policies with a saved `timeout`. Earlier releases
+  ignored it and used 3000 ms for each omitted field. Explicit values still take precedence.
