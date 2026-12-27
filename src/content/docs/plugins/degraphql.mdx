@@ -1,0 +1,101 @@
+---
+title: degraphql
+description: Expose a GraphQL operation as a REST endpoint. The route holds the query; a GET's arguments or a POST's JSON body become its variables.
+---
+
+`degraphql` turns REST requests into GraphQL requests. The route holds one GraphQL
+query. A client calls the route with plain arguments or a JSON body, and the gateway
+sends the upstream a GraphQL request with that query and the client's values as its
+variables. It keeps the configuration format of the APISIX plugin of the same name and
+behaves as APISIX 3.21 does, apart from the [differences](#differences-from-apisix)
+below.
+
+## When to use it
+
+- Give REST clients (mobile apps, partners, webhooks) a fixed operation of a GraphQL API,
+  without letting them send queries of their own.
+- Publish a GraphQL operation under a stable REST path, documented and rate-limited like
+  any other route.
+- Use the [GraphQL guards](/plugins/graphql/) instead when the clients send their own
+  GraphQL queries.
+
+The upstream's answer comes back as it is, GraphQL's `{"data": ...}` included. To reshape
+it, add [`script`](/plugins/script/) to the route.
+
+## How it works
+
+The plugin runs in the access phase at priority 509, after authentication. The
+[GraphQL guards](/plugins/graphql/) are not needed on its routes: clients cannot change
+the query.
+
+1. **Method.** GET and POST are accepted; anything else answers **405**.
+2. **GET.** The request keeps its method. Its query string is **replaced** by `query`,
+   `operationName` (when configured) and `variables`. `variables` is a JSON object of the
+   arguments named in the configuration that the request has. Their values are text: an
+   argument without a value is `true`, and an argument given several times is a list.
+   Arguments not named in `variables` are not sent.
+3. **POST.** The body is **replaced** by `{"query", "operationName", "variables"}` with
+   `Content-Type: application/json`. The variables are the fields named in the
+   configuration, picked from the JSON object the client sent, with their JSON types. A
+   JSON array gives no variables.
+   - A missing body answers **400**, and so does one that is not a JSON object or array.
+   - A body over `max_req_body_size` answers **503**.
+4. **The URI.** Only the query string changes: the path is the one the route sends, after
+   [proxy-rewrite](/plugins/proxy-rewrite/) if the route has it. Path parameters are not
+   read into variables.
+
+The query is parsed when the route is loaded. A query the parser refuses, or one with
+several operations and no `operation_name`, is a configuration error and the route
+answers 503. The parser is the one [graphql-proxy-cache](/plugins/graphql-proxy-cache/)
+uses; see [What the parser accepts](/fuseone-gw/response-cache/#what-the-parser-accepts).
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `query` | (required) | The GraphQL query sent upstream, 1 to 1024 characters |
+| `variables` | none | Names of the arguments (GET) or body fields (POST) passed as variables, at least one. Without it, no `variables` are sent |
+| `operation_name` | none | The operation to run, 1 to 1024 characters. Required when the query has several operations |
+| `max_req_body_size` | `67108864` | Largest POST body read, in bytes (64 MiB) |
+
+## Example
+
+A `GET /users/lookup?id=7` that runs a `user` query on the upstream's `/graphql`:
+
+```json
+{
+  "uri": "/users/lookup",
+  "methods": ["GET", "POST"],
+  "upstream": {"type": "roundrobin", "nodes": {"graphql.internal:4000": 1}},
+  "plugins": {
+    "proxy-rewrite": {"uri": "/graphql"},
+    "degraphql": {
+      "query": "query ($id: ID!) { user(id: $id) { id name } }",
+      "variables": ["id"]
+    }
+  }
+}
+```
+
+The upstream receives:
+
+```
+GET /graphql?query=query%20%28%24id%3A%20ID%21%29%20%7B%20user%28id%3A%20%24id%29%20%7B%20id%20name%20%7D%20%7D&variables=%7B%22id%22%3A%227%22%7D
+```
+
+A `POST /users/lookup` with `{"id": 7, "extra": true}` sends:
+
+```json
+{"query":"query ($id: ID!) { user(id: $id) { id name } }","variables":{"id":7}}
+```
+
+A GET's values are always text (`"7"`), a POST's keep their JSON type (`7`). Declare
+variables that come by GET as `ID` or `String`, or use POST.
+
+## Differences from APISIX
+
+- Numbers in a POST body keep their digits; APISIX's JSON decoder rounds them to 14
+  significant digits.
+- A POST over `max_req_body_size` answers 503 even when the configuration names no
+  variables: the gateway sends the new body in place of the one it read, so it reads it
+  whole.
