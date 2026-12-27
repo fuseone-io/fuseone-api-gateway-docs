@@ -194,7 +194,6 @@ before using it in a step URL.
   plugin's client put a raw space in the request line).
 - Network errors are reported in the Lua plugin's words for timeouts, refused connections
   and unknown names; other errors in the Rust client's words.
-- The abort answer is JSON but is sent with `Content-Type: text/plain`, as the Lua plugin
-  did.
-- A step's `Content-Type` header is recognized only when written exactly `Content-Type`;
-  another spelling sends both it and `application/json`.
+- A failed step with `on_error: abort` returns HTTP 502 with `Content-Type: application/json`.
+- A step can override the default request media type with any capitalization of
+  `Content-Type`. Configure that header only once.

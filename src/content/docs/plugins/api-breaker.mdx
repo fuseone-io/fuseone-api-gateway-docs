@@ -49,9 +49,10 @@ ends, requests go through again: `healthy.successes` good answers close the brea
 good, `unhealthy.failures` more errors open it for twice as long.
 
 **The answer.** With `break_response_body`, the gateway sends that body as `text/plain`
-with the `break_response_headers` (values may hold `$var` variables). The headers are
-added to the answer, so do not use them to change `Content-Type`. Without a body, it
-sends a plain error page with the status, and no extra headers.
+with the `break_response_headers` (values may hold `$var` variables). A configured
+`Content-Type` replaces the default regardless of capitalization. The last media
+type in the list wins. Multiple `Set-Cookie` entries remain separate. Without a
+body the gateway returns an error page with the status and no extra headers.
 
 **State.** The state is keyed by host and path only (not by route), so every route that
 uses the plugin for the same host and path shares it. It lives in the data plane's

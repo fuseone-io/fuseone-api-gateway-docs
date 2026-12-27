@@ -26,7 +26,10 @@ browser that carries the user's cookies, add [`csrf`](/plugins/csrf/).
 
 `cors` runs in the rewrite phase at priority 4000, before the authentication plugins.
 
-1. If `allow_origins` is not `*`, the answer gets `Vary: Origin` (appended).
+1. When the allowed origin or timing origin depends on the request, the gateway
+   includes `Origin` in `Vary`. This applies to single origins, lists, regexes and
+   `**`, even if the request has no origin or the origin fails to match.
+   The gateway merges field names after response header changes and preserves `Vary: *`.
 2. The request's `Origin` is compared with the allowed origins. When it is allowed, the
    answer gets `Access-Control-Allow-Origin`, `Access-Control-Allow-Methods`,
    `Access-Control-Max-Age`, `Access-Control-Allow-Headers`, and, when configured,
@@ -155,9 +158,8 @@ A public, read-only API that any page may read, without credentials:
 - Raise `max_age` (600 to 3600) so browsers do not send a preflight before every call.
 - Put `cors` on the route or service, not on a consumer: preflights carry no credentials,
   so a consumer's plugins never run for them.
-- If a shared cache sits in front of the gateway and you use only
-  `allow_origins_by_regex`, add `Vary: Origin` yourself (for example with
-  `response-rewrite`): the plugin adds it only when `allow_origins` is not `*`.
+- Configure shared caches to honor `Vary`. Test the same URL with an allowed origin
+  and a different origin to verify that each client gets the correct headers.
 
 ## Limits and differences
 

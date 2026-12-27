@@ -93,7 +93,7 @@ Changing. Changes are recorded and applied once the function returns.
 | `r.setPath(path)` | Path sent upstream (`request` only). The client's query is kept, unless `path` contains `?` |
 | `r.setStatus(code)` | Answer status (`response` only), `100` to `599` |
 | `r.setVar(name, value)` | Keeps `$ctx_<name>` for later plugins and phases (loggers, response-rewrite headers, the script's own later phases) |
-| `r.respond(status, body, headers)` | Answers: in `request` instead of the upstream, in `response` in place of its answer. A string body is sent as is; anything else as JSON with `content-type: application/json`. `headers` is an object of extra headers |
+| `r.respond(status, body, headers)` | Answers: in `request` instead of the upstream, in `response` in place of its answer. A string body is sent as is. Objects are encoded as JSON. The optional `headers` object can override the default media type |
 | `r.log(...args)` | Writes the arguments, joined by spaces, at info on the `fuseone_gw::script` log target, with the route id |
 
 A method used in a phase where it has no meaning is ignored (`setPath` in `response` and
@@ -219,8 +219,9 @@ Validate a field of a JSON request body:
   the client waits for it.
 - **Guard `JSON.parse`.** An upstream error page is often HTML: check the content type or
   use `try`/`catch`, or the script fails and, with `fail`, the client gets a `500`.
-- **Set your own `content-type` with a string body.** `r.respond(200, obj)` already sends
-  `application/json`; pass a string body when you give `content-type` yourself.
+- **Set the media type once.** For an object body, `r.respond` defaults to
+  `application/json`. Pass a `Content-Type` header to override it. Header names
+  are matched regardless of capitalization.
 - **Validate what goes into paths and headers.** Values read from the request are the
   client's; check them before `setPath` or `setHeader`.
 - **Do not keep state in globals.** It is per thread and lost on reloads and on engine
