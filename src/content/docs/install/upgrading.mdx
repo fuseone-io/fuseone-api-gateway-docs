@@ -108,5 +108,25 @@ console reach the brokers:
 - A connection set to `SASL_PLAINTEXT` or `SASL_SSL` without a mechanism, a username and a
   password no longer connects. Complete it in the console.
 
-Check each connection under **Event Gateway**, then **Manage Connections**, after the
-upgrade.
+Before upgrading, back up PostgreSQL and confirm that the brokers have listeners for
+the selected protocols. Keep the CA bundle and any client certificates and keys in a
+protected store.
+
+1. Upgrade the backend and console first. The new Event Gateway needs the columns
+   that migration 000056 creates.
+2. Under **Event Gateway** → **Manage Connections**, review the protocols and supply
+   any missing credentials, CA bundles or client certificates.
+3. Roll out the Event Gateway. After any later changes to a connection,
+   [restart all replicas](/event-gateway/kafka-and-nats/#changing-a-connection).
+4. Check a request through an Event API. The console's Kafka topic browser uses a
+   separate client, so a successful topic listing only verifies the backend connection.
+
+### Rolling back broker connections
+
+Confirm that the brokers still support the previous clients before reverting the images.
+The previous Kafka clients ignored the TLS setting. The previous NATS client relied on
+the server URL for TLS and did not use the new certificate fields.
+
+The 000056 down script drops the CA, client certificate and private key columns. It
+leaves the normalized protocols and SASL changes in place. Reapplying the up script
+creates empty columns. Recover the previous data from a protected backup if needed.

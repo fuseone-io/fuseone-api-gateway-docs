@@ -22,7 +22,13 @@ can share a connection. Add connections in the console under **Event Gateway**, 
 With `SSL` and `SASL_SSL`, the Event Gateway and the console's topic browser connect with
 TLS 1.2 or later and check each broker's certificate against its host name. Saving a
 connection with settings its protocol does not use (certificates without TLS, SASL
-settings without a SASL protocol) fails with `400`.
+settings without a SASL protocol) fails with `400`. To switch away from SASL, omit the
+SASL fields in the update. The backend clears the saved credentials.
+
+For Kafka and NATS, a custom CA bundle replaces the system roots for that connection.
+The API returns `has_tls_client_key` and keeps the private key out of responses. Omit
+`tls_client_key` on update to keep the stored key. Send both `tls_client_cert` and
+`tls_client_key` as empty strings to remove the client certificate and key.
 
 <Aside type="caution">
 `SASL_PLAINTEXT` does not encrypt the connection: with `PLAIN`, the password crosses the
@@ -136,6 +142,6 @@ once, with its own commits, should consume with a native Kafka or NATS client.
 ## Changing a connection
 
 The Event Gateway reads Event APIs, webhooks and schemas again as soon as they are saved.
-A **connection** is read once: after you change its brokers, URLs, credentials or
-**Connection active**, restart the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
+After changing a **connection**, including its brokers, URLs, TLS settings, credentials
+or **Connection active**, restart all replicas of the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
 or `docker compose restart event-gateway`).
