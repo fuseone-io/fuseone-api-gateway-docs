@@ -38,6 +38,7 @@ It supplies the GraphQL operation in the GET query string or the POST body.
      supplies no named values.
    - Without `variables`, the client can omit the body or send non-JSON content.
      The gateway discards the original body.
+   - The replacement body is plain JSON. The gateway removes the original `Content-Encoding` header.
    - In both cases a body over `max_req_body_size` receives **503**.
 4. **URL.** The path follows the route and any [proxy-rewrite](/plugins/proxy-rewrite/).
    The plugin does not read variables from path parameters. A POST keeps its query
@@ -45,10 +46,13 @@ It supplies the GraphQL operation in the GET query string or the POST body.
    `/graphql?tag=1`. If the upstream also reads GraphQL parameters from the URL,
    configure it to use only the POST body or remove those parameters first.
 
-The query is parsed when the route is loaded. A query the parser refuses, or one with
-several operations and no `operation_name`, is a configuration error and the route
-answers 503. The parser is the one [graphql-proxy-cache](/plugins/graphql-proxy-cache/)
-uses; see [What the parser accepts](/fuseone-gw/response-cache/#what-the-parser-accepts).
+The gateway checks the query when loading the route. The document must parse and
+contain an operation. With more than one definition, set `operation_name` to the
+name of the operation to run. For example, a named query and one fragment count as
+two definitions. If any of these checks fail, the route answers 503.
+
+The plugin shares its parser with [graphql-proxy-cache](/plugins/graphql-proxy-cache/).
+See [What the parser accepts](/fuseone-gw/response-cache/#what-the-parser-accepts).
 
 ## Configuration
 
@@ -56,7 +60,7 @@ uses; see [What the parser accepts](/fuseone-gw/response-cache/#what-the-parser-
 | --- | --- | --- |
 | `query` | (required) | The GraphQL query sent upstream, 1 to 1024 characters |
 | `variables` | none | Names of the arguments (GET) or body fields (POST) passed as variables, at least one. Without it, no `variables` are sent |
-| `operation_name` | none | The operation to run, 1 to 1024 characters. Required when the query has several operations |
+| `operation_name` | none | The operation to run, 1 to 1024 characters. Required for multiple definitions, including fragments |
 | `max_req_body_size` | `67108864` | Largest POST body read, in bytes (64 MiB) |
 
 ## Example
