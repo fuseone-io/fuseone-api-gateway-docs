@@ -68,6 +68,8 @@ The conversion stops in these cases:
 - a parsing error such as mismatched opening and closing tags;
 - an entity other than XML's own: entities a document type declares are never expanded,
   so there is no entity expansion or external entity to fear;
+- a character XML 1.0 does not allow in text or an attribute value, written as it is
+  or as a reference such as `&#1;`;
 - elements nested more than 128 deep;
 - more than one root element, or text outside the root.
 
@@ -79,9 +81,9 @@ The answer then keeps the status already sent, with this body:
 
 A warning is written in the gateway's log.
 
-The converter performs only partial XML checks. For example, it can convert an
-element named `1bad` or a numeric reference to a character forbidden by XML 1.0.
-If your integration requires well-formed XML, validate it separately.
+The converter does not check every well-formedness rule. For example, it converts an
+element named `1bad`. If your integration requires well-formed XML, validate it
+separately.
 
 An answer over `max_body_size` reaches the client with an empty body. The size is counted
 after decompression.
