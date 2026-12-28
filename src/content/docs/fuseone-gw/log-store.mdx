@@ -419,8 +419,8 @@ Then point the data planes at `http://<release>-logstore:9095`, and set the same
 and the query token in the console's log engine.
 
 The pods run as a non-root user with a read-only root file system and no capabilities. On
-OpenShift, set `logstore.podSecurityContext: {}` so the restricted SCC picks the user and
-the `fsGroup`.
+OpenShift, set `logstore.podSecurityContext.fsGroup` to `null` so the restricted SCC can
+assign the group. See the [Helm values example](/install/helm/#gateway-values).
 
 ## Performance
 

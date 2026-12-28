@@ -158,13 +158,35 @@ Planes** page): its stream ends at once.
 | `controlPlane.geoipDownloadURL` | MaxMind's downloads | Where the control plane fetches GeoIP databases for the data planes |
 | `logstore.enabled` | `false` | Run the [log store](/fuseone-gw/log-store/#kubernetes-and-openshift) |
 
-The backend, console, event gateway, control plane, data plane and log store pods run as
+The backend, console, event gateway, control plane, data plane and log store run as
 the distroless non-root user (65532) with a read-only root file system, no privilege
-escalation and no capabilities. The backend
-writes backups into an `emptyDir` on `/tmp`, and the console keeps the Next.js cache in an
-`emptyDir` on `/app/.next/cache`. On OpenShift, set each component's `podSecurityContext`
-(`backend`, `frontend`, `eventGateway`, `controlPlane`, `gateway`, `logstore`) to `{}` so
-the restricted SCC assigns the user.
+escalation and no capabilities. The backend uses an `emptyDir` on `/tmp` for backups,
+and the console keeps the Next.js cache in an `emptyDir` on `/app/.next/cache`.
+
+On OpenShift, let the restricted SCC assign the group. Set `podSecurityContext.fsGroup`
+to `null` for each enabled component. Helm merges an empty map (`{}`) with the chart
+defaults, which keeps the fixed group 65532. This override keeps `runAsNonRoot: true`.
+
+```yaml
+backend:
+  podSecurityContext:
+    fsGroup: null
+frontend:
+  podSecurityContext:
+    fsGroup: null
+eventGateway:
+  podSecurityContext:
+    fsGroup: null
+controlPlane:
+  podSecurityContext:
+    fsGroup: null
+gateway:
+  podSecurityContext:
+    fsGroup: null
+logstore:
+  podSecurityContext:
+    fsGroup: null
+```
 
 ## Production values
 
