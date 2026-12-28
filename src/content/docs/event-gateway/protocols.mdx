@@ -20,6 +20,38 @@ Gateway, under the Event API's **context path** (`/events` by default) and its *
 A protocol that is off answers 403. Turning one on or off takes effect in the Event Gateway
 at once; deploy again to add or remove its route.
 
+## Access rules
+
+An Event API's **Access Control** section, in the console, lists the consumers that may use
+it and what each may do:
+
+| Permission | Covers |
+| --- | --- |
+| **Can Produce** | REST produce, and publishing over WebSocket |
+| **Can Consume** | REST consume |
+| **Can Stream** | Server-Sent Events, and reading over WebSocket |
+
+- **Without rules**, the Event API takes every request the gateway lets through, so its
+  authentication plugins decide.
+- **With rules**, only the consumers listed get in, each only for what its rule allows. A
+  request without an authenticated consumer answers 401, a consumer not listed or without
+  the permission 403, both before anything reaches the broker.
+- **The consumer is the one the gateway authenticated**, with the Event API's
+  authentication plugin (such as `key-auth` or `jwt-auth`). The gateway drops any consumer
+  header a client sends. A rule names the consumer by its username.
+- **Changes apply to the next request.** An SSE stream or a WebSocket that loses
+  **Can Stream** is closed. A WebSocket that loses **Can Produce** stays open, and its next
+  publish answers an `error` frame.
+- **Rate limits are plugins.** Add [`limit-count`](/plugins/limit-count/) with
+  `"key": "consumer_name"` to the Event API's plugins. Each route counts requests per
+  consumer. To share a counter across these routes, choose a `group` unique to this Event
+  API. Local counters are per data plane. Use Redis for a shared quota across replicas.
+  The plugin counts the HTTP request that opens a WebSocket. It does not count individual
+  messages on that connection.
+
+The Event Gateway also takes only requests that come through the gateway: each Event API
+route sends the key set in `FUSEONE_EVENT_GATEWAY_KEY`. A request without it answers 401.
+
 ## Messages
 
 Every protocol carries the same message:
@@ -166,7 +198,7 @@ The client sends:
 
 | Frame | Effect |
 | --- | --- |
-| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error` |
+| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error`. With [access rules](#access-rules), it needs **Can Produce** |
 | `{"action": "ping"}` | The server answers `pong` |
 
 - A frame from the client can be at most 32 KiB; a larger one closes the connection.
@@ -318,5 +350,13 @@ written by native clients. Without an active schema, every value passes.
 ## Errors
 
 Errors answer with the status in the tables above and a short body of the form
-`{"error": "…"}`, sent as `text/plain`. Rely on the status code; treat the text as a
-message for people.
+`{"error": "…"}`. Refusals by [access rules](#access-rules), and unknown Event APIs, are
+sent as `application/json`; the other errors still as `text/plain`. Rely on the status
+code; treat the text as a message for people.
+
+| Status | Meaning |
+| --- | --- |
+| 401 | The Event API has access rules and the request has no authenticated consumer, or the request did not come through the gateway |
+| 403 | The consumer has no rule on this Event API, or its rule does not allow this protocol; or the protocol is off |
+| 404 | No active Event API has this slug |
+| 503 | The Event Gateway has not loaded its access rules yet (just after it starts, while PostgreSQL is unreachable) |
