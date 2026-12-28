@@ -91,6 +91,7 @@ and a platform flow binds a profile with a `waf` entry, `{"profile": "<id>"}`.
 | [graphql-introspection-guard](/plugins/graphql-introspection-guard/) | **FuseOne.** Blocks `__schema` and `__type`, with allowed operation names |
 | [graphql-allowlist](/plugins/graphql-allowlist/) | **FuseOne.** Allows only known operations (MD5 of the whitespace-collapsed query) |
 | [graphql-proxy-cache](/plugins/graphql-proxy-cache/) | Caches GraphQL queries by GET or POST; mutations bypass the cache; purge API. See [Response cache](/fuseone-gw/response-cache/#graphql-queries) |
+| [degraphql](/plugins/degraphql/) | Exposes a GraphQL query as a REST endpoint: a GET's arguments or a POST's JSON body become its variables |
 
 ## Caching
 
@@ -171,6 +172,6 @@ every request when started with `--log-store`.
 ## Not supported
 
 Any other plugin makes its route answer 503: for example `serverless-pre-function` and
-`serverless-post-function` (Lua; use [`script`](/plugins/script/) instead), `degraphql`
+`serverless-post-function` (Lua; use [`script`](/plugins/script/) instead)
 and the Redis policies of `limit-req` and `limit-conn`. [Migrating from
 APISIX](/fuseone-gw/differences/) lists the other options that are not supported.

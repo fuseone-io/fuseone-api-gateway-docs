@@ -79,8 +79,8 @@ the code it asked for):
 ### Plugins
 
 A route that uses a plugin outside the [plugin matrix](/fuseone-gw/plugins/) answers 503.
-Among APISIX's plugins, that includes `degraphql`, the serverless functions and any plugin
-not listed there. `prometheus` and `zipkin` are accepted and ignored: metrics come without
+Among APISIX's plugins, that includes the serverless functions and any plugin not listed
+there. `prometheus` and `zipkin` are accepted and ignored: metrics come without
 a plugin, and tracing is `opentelemetry`'s.
 
 Options of supported plugins that are not supported (the route answers 503):
@@ -185,6 +185,9 @@ These differences are deliberate.
   PURGE takes effect at once; conditional requests get the whole cached answer.
   graphql-proxy-cache keys follow the plugin's configuration, not the route's version, so
   the two gateways do not share keys. See [Response cache](/fuseone-gw/response-cache/#differences-from-apisix).
+- degraphql keeps the digits of numbers in a POST body (cjson rounds them to 14), and
+  answers 503 to a POST over `max_req_body_size` even without `variables`. See
+  [degraphql](/plugins/degraphql/#differences-from-apisix).
 - Secret references also resolve after literal text (`"Bearer $secret://vault/1/key"`);
   APISIX resolves whole values only. They resolve with each configuration, not each
   request.

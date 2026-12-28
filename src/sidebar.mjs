@@ -143,6 +143,7 @@ export const sidebar = [
             { label: "graphql-allowlist", slug: "plugins/graphql-allowlist" },
             { label: "graphql-introspection-guard", slug: "plugins/graphql-introspection-guard" },
             { label: "graphql-proxy-cache", slug: "plugins/graphql-proxy-cache" },
+            { label: "degraphql", slug: "plugins/degraphql" },
         ],
       },
     ],

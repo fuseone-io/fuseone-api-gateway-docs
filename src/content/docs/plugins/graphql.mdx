@@ -1,12 +1,13 @@
 ---
 title: GraphQL plugins
-description: Four guards that limit depth, cost, operations and introspection of GraphQL queries, and a cache made for GraphQL; how they read requests and how to combine them.
+description: Four guards that limit depth, cost, operations and introspection of GraphQL queries, a cache made for GraphQL and a REST-to-GraphQL plugin; how they read requests and how to combine them.
 ---
 
 A GraphQL API puts every operation behind one URL, so the controls that work on REST
 routes (paths, methods, per-URL caching) see nothing of what a client asks for. These
 plugins read the query itself: four guards refuse queries that are too deep, too costly,
-unknown or introspecting, and a cache keeps answers to queries.
+unknown or introspecting, a cache keeps answers to queries, and `degraphql` turns REST
+requests into a query the route holds.
 
 | Plugin | Priority | Refuses with | What it does |
 | --- | --- | --- | --- |
@@ -15,6 +16,7 @@ unknown or introspecting, and a cache keeps answers to queries.
 | [graphql-complexity](/plugins/graphql-complexity/) | 504 | 400 | Gives each field a cost and refuses queries over a budget |
 | [graphql-introspection-guard](/plugins/graphql-introspection-guard/) | 503 | 403 | Refuses `__schema` and `__type` queries |
 | [graphql-proxy-cache](/plugins/graphql-proxy-cache/) | 1009 | 400, 405 | Caches answers to queries, keyed by the query; mutations go through |
+| [degraphql](/plugins/degraphql/) | 509 | 400, 405, 503 | Exposes one query of the route as a REST endpoint: a GET's arguments or a POST's JSON body become its variables |
 
 ## When to use them
 
