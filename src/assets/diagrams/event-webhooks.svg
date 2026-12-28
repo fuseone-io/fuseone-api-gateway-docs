@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 420" width="1180" height="420" role="img">
+<title>Webhook delivery</title>
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1673dc"/><stop offset="0.55" stop-color="#0f5fb8"/><stop offset="1" stop-color="#950fb8"/></linearGradient>
+  <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow" cx="0.9" cy="0" r="0.8"><stop offset="0" stop-color="#950fb8" stop-opacity="0.16"/><stop offset="1" stop-color="#950fb8" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow2" cx="0" cy="1" r="0.8"><stop offset="0" stop-color="#0f5fb8" stop-opacity="0.2"/><stop offset="1" stop-color="#0f5fb8" stop-opacity="0"/></radialGradient>
+  <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4f9dff"/></marker><marker id="a-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c77dff"/></marker><marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7387a8"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3ecf8e"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f5b44a"/></marker><marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b81"/></marker>
+</defs>
+<rect width="1180" height="420" rx="20" fill="#0a1628"/>
+<rect width="1180" height="420" rx="20" fill="url(#bgglow)"/>
+<rect width="1180" height="420" rx="20" fill="url(#bgglow2)"/>
+<text x="40" y="52" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#eef3fc">Webhook delivery</text>
+<text x="40" y="74" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a7c8">One consumer per Event API; each message is sent to each active subscription</text>
+<text x="1091.8" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">failure</text>
+<line x1="1055.77" y1="52" x2="1083.77" y2="52" stroke="#ff6b81" stroke-width="2.4"/>
+<text x="978.6" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">delivery</text>
+<line x1="942.65" y1="52" x2="970.65" y2="52" stroke="#3ecf8e" stroke-width="2.4"/>
+<text x="865.5" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">messages</text>
+<line x1="829.53" y1="52" x2="857.53" y2="52" stroke="#c77dff" stroke-width="2.4"/>
+<rect x="40" y="150" width="160" height="84" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="40" y="168.0" width="4" height="48" rx="2" fill="#c77dff"/>
+<text x="60.0" y="188.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Topic</text>
+<text x="60.0" y="210.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">Kafka or NATS</text>
+<rect x="250" y="150" width="190" height="84" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="250" y="168.0" width="4" height="48" rx="2" fill="#c77dff"/>
+<text x="270.0" y="188.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Consumer group</text>
+<text x="270.0" y="210.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">…-webhook-&lt;id&gt;</text>
+<rect x="510" y="150" width="180" height="84" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="510" y="168.0" width="4" height="48" rx="2" fill="#f5b44a"/>
+<text x="530.0" y="188.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Filter</text>
+<text x="530.0" y="210.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">status == shipped</text>
+<rect x="770" y="150" width="150" height="84" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="770" y="168.0" width="4" height="48" rx="2" fill="#f5b44a"/>
+<text x="790.0" y="178.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Circuit</text>
+<text x="790.0" y="200.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">closed: send</text>
+<text x="790.0" y="219.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">open: skip</text>
+<rect x="1000" y="150" width="140" height="84" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="1000" y="168.0" width="4" height="48" rx="2" fill="#3ecf8e"/>
+<text x="1020.0" y="188.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Your URL</text>
+<text x="1020.0" y="210.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">2xx: delivered</text>
+<path d="M200.0 192.0 L250.0 192.0" fill="none" stroke="#c77dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-purple)"/>
+<path d="M440.0 192.0 L510.0 192.0" fill="none" stroke="#c77dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-purple)"/>
+<path d="M690.0 192.0 L770.0 192.0" fill="none" stroke="#c77dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-purple)"/>
+<rect x="695.8" y="165.0" width="68.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#c77dff" stroke-opacity="0.35"/>
+<text x="730.0" y="181.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#c77dff" text-anchor="middle">matches</text>
+<path d="M920.0 192.0 L1000.0 192.0" fill="none" stroke="#3ecf8e" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<rect x="937.0" y="165.0" width="46.0" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#3ecf8e" stroke-opacity="0.35"/>
+<text x="960.0" y="181.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#3ecf8e" text-anchor="middle">POST</text>
+<path d="M1070.0 234.0 L1070.0 300.0 L845.0 300.0 L845.0 234.0" fill="none" stroke="#ff6b81" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-red)"/>
+<rect x="840.8" y="283.0" width="233.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#ff6b81" stroke-opacity="0.35"/>
+<text x="957.5" y="299.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#ff6b81" text-anchor="middle">error: retry after 10 s, 30 s</text>
+<text x="590.0" y="360.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">Each attempt is in the delivery log. After the last attempt the message is marked failed and not sent again.</text>
+<text x="590.0" y="384.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">Several consecutive failed messages open the circuit for 5 minutes.</text>
+</svg>

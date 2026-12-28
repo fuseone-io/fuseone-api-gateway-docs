@@ -4,6 +4,8 @@ description: Send a log line per request, or per TCP connection and UDP session,
 ---
 
 import { Aside } from "@astrojs/starlight/components";
+import { Image } from "astro:assets";
+import syslogBuffers from "../../../assets/diagrams/syslog-buffers.svg";
 
 **Syslog** is the oldest common way to ship logs on Unix: a program writes a line with a
 priority, a time, a host and a message to a syslog server, over UDP or TCP. Nearly every
@@ -49,11 +51,7 @@ logs a few short lines sends nothing until about 4 KB of them have gathered, and
 little traffic that can take minutes. There is no timer that sends a buffer that is
 not full.
 
-```text
-request ─▶ batch processor ─▶ socket logger buffer ─▶ syslog server
-           (batch_max_size,    (sends when the buffer
-            inactive_timeout)   reaches flush_limit)
-```
+<Image src={syslogBuffers} alt="A request's line goes to the batch processor, then to the socket logger buffer, which sends to the syslog server when it reaches flush_limit" />
 
 Two stages hold the lines:
 

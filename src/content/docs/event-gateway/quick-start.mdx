@@ -1,0 +1,161 @@
+---
+title: Event Gateway quick start
+description: Start Kafka and the Event Gateway, create a connection and an Event API, deploy it and send, stream and fetch your first messages through fuseone-gw.
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components";
+
+This guide runs Kafka, the Event Gateway and fuseone-gw on your machine, publishes the
+`orders` topic as an Event API, and sends and receives messages over HTTP. It takes about
+ten minutes. It assumes the [development setup](/start/quick-start/) is running (PostgreSQL,
+the backend and the console).
+
+## 1. Start Kafka and the Event Gateway
+
+<Steps>
+
+1. Start Kafka, ZooKeeper and the Event Gateway (the `kafka` Compose profile):
+
+   ```bash
+   make infra-kafka
+   ```
+
+   For NATS with JetStream instead, run `docker compose --profile nats up -d`.
+
+2. Start the control plane and fuseone-gw, if they are not running yet:
+
+   ```bash
+   make infra-gw
+   ```
+
+   In this setup the gateway listens on port 9081.
+
+3. Check the Event Gateway:
+
+   ```bash
+   curl -s http://localhost:8090/health
+   # {"status":"ok","event_apis":0,"providers":0}
+   ```
+
+</Steps>
+
+<Aside type="caution">
+Compose publishes port 8090 on your machine to make this check easy. In any shared or
+production environment, only the API Gateway should reach the Event Gateway. See
+[good practices](/event-gateway/good-practices/#security).
+</Aside>
+
+## 2. Add the connection
+
+<Steps>
+
+1. In the console, open **Event Gateway**, then **Manage Connections**, and choose
+   **Create Connection**.
+2. Set **Connection Type** to **Apache Kafka**, a name such as `local-kafka`, and
+   **Brokers** to `kafka:29092`. That is the broker's address inside the Compose network,
+   where the Event Gateway runs; `localhost:9092` only works from your machine.
+3. Leave **Security Protocol** at `PLAINTEXT` and save.
+
+</Steps>
+
+For NATS, set **Connection Type** to **NATS**, **NATS URLs** to `nats://nats:4222`, and turn
+on **JetStream** to keep messages.
+
+## 3. Create the Event API
+
+<Steps>
+
+1. Open **Event APIs** and choose **Create Event API**.
+2. Fill in:
+
+   | Field | Value |
+   | --- | --- |
+   | Name | `Orders` |
+   | Slug (URL) | `orders` |
+   | Connection | `local-kafka` |
+   | Topic / Subject Name | `orders` |
+   | Context Path | `/events` (the default) |
+   | Auto Offset Reset | `earliest`, so a new consumer reads the topic from the start |
+
+3. Turn on **REST Produce**, **REST Consume**, **SSE Stream** and **WebSocket**, and save.
+   The Event API is created as a **Draft**.
+4. On its page, choose **Deploy**. The console publishes four routes in the environment
+   selected at the top of the console, and lists them under **Endpoints**.
+
+</Steps>
+
+The local Kafka creates the `orders` topic on first use. A production cluster usually does
+not: create the topic first, with the partitions and retention you need.
+
+## 4. Send and receive
+
+Open a stream in one terminal. `-N` keeps curl from buffering:
+
+```bash
+curl -N 'http://localhost:9081/events/orders/stream?group=quickstart'
+```
+
+Publish from another terminal:
+
+```bash
+curl -s -X POST http://localhost:9081/events/orders/produce \
+  -H 'Content-Type: application/json' \
+  -d '{"key": "order-42", "value": {"order_id": 42, "status": "paid"}}'
+# {"data":{"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05Z"}}
+```
+
+The stream prints the message as a Server-Sent Event:
+
+```text
+id: 0-0
+event: message
+data: {"key":"order-42","offset":0,"partition":0,"timestamp":"2026-12-28T15:04:05Z","value":{"order_id":42,"status":"paid"}}
+```
+
+Fetch messages with a REST consumer, as a batch job would:
+
+```bash
+curl -s -X POST http://localhost:9081/events/orders/consume \
+  -H 'Content-Type: application/json' \
+  -d '{"group_id": "nightly-export", "timeout_ms": 3000}'
+```
+
+From a browser, the same stream is two lines of JavaScript:
+
+```js
+const events = new EventSource("/events/orders/stream?group=dashboard");
+events.addEventListener("message", (e) => console.log(JSON.parse(e.data).value));
+```
+
+## 5. Require an API key
+
+The routes accept any caller so far. Add authentication before anyone else can reach
+them. Two ways:
+
+- **For every Event API at once**, in the console: a [platform flow](/fuseone-gw/#platform-flows)
+  with `uris` `["/events/*"]` and the [`key-auth`](/plugins/key-auth/) plugin. No Event API
+  can turn it off.
+- **For one Event API**, with the admin API: set its `plugins` and deploy again. They are
+  copied onto each of its routes. `$TOKEN` is a console login, as in the
+  [quick start](/start/quick-start/).
+
+  ```bash
+  curl -s -X PUT "http://localhost:8080/api/kafka/event-apis/$EVENT_API_ID" \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"plugins": {"key-auth": {}, "limit-count": {"count": 100, "time_window": 60}}}'
+  curl -s -X POST "http://localhost:8080/api/kafka/event-apis/$EVENT_API_ID/deploy" \
+    -H "Authorization: Bearer $TOKEN"
+  ```
+
+Then create a consumer with a key, under **Applications**, and send it as the `apikey`
+header:
+
+```bash
+curl -N -H 'apikey: my-key' 'http://localhost:9081/events/orders/stream?group=quickstart'
+```
+
+## Next steps
+
+- [Protocols](/event-gateway/protocols/): every parameter, message format and status code.
+- [Use cases](/event-gateway/use-cases/): webhooks for partners, live dashboards and more.
+- [Good practices](/event-gateway/good-practices/) before going to production.

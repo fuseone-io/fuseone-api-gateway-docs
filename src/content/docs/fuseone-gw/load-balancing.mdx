@@ -4,6 +4,8 @@ description: How fuseone-gw spreads requests and connections over upstream nodes
 ---
 
 import { Aside } from "@astrojs/starlight/components";
+import { Image } from "astro:assets";
+import chashRing from "../../../assets/diagrams/chash-ring.svg";
 
 An upstream lists **nodes**: the servers that can answer, each with a **weight**. For
 every request (on an HTTP route) or every connection (on a stream route), the gateway's
@@ -69,11 +71,7 @@ a ring of 2³² positions (160 points per unit of weight) and sends a key to the
 point after the key's own position. When a node goes, only the keys that were on it move;
 the others stay where they were.
 
-```text
-              0 ─────────────────────────────── 2³²
-ring:         ·A····B··A·····C···B·····A··C····B·      (points of nodes A, B, C)
-key "42":                  ↑ crc32("42")  → next point is C
-```
+<Image src={chashRing} alt="A hash ring with points of nodes A, B and C; the key “42” goes to the next point clockwise, a point of node C" />
 
 With three nodes and one removed, about a third of the keys move (the ones on that node),
 not two thirds.

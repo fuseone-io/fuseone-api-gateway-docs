@@ -4,6 +4,8 @@ description: How ai-cache answers repeated and similar prompts from Redis withou
 ---
 
 import { Aside } from "@astrojs/starlight/components";
+import { Image } from "astro:assets";
+import semanticCache from "../../../assets/diagrams/ai-semantic-cache.svg";
 
 Many prompts reach a model more than once:
 
@@ -51,10 +53,7 @@ model gave to exactly this request.
 
 The semantic layer also matches prompts that ask the same thing in other words:
 
-```text
-"How do I reset my password?"      ─┐
-"I forgot my password, what now?"  ─┴─ similarity 0.96 → the same answer
-```
+<Image src={semanticCache} alt="Two prompts in different words are embedded; the vector search finds the stored one with similarity 0.96 and answers from the cache" />
 
 How a semantic lookup works:
 

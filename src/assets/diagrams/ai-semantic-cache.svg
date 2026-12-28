@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" width="1000" height="420" role="img">
+<title>Semantic cache</title>
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1673dc"/><stop offset="0.55" stop-color="#0f5fb8"/><stop offset="1" stop-color="#950fb8"/></linearGradient>
+  <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow" cx="0.9" cy="0" r="0.8"><stop offset="0" stop-color="#950fb8" stop-opacity="0.16"/><stop offset="1" stop-color="#950fb8" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow2" cx="0" cy="1" r="0.8"><stop offset="0" stop-color="#0f5fb8" stop-opacity="0.2"/><stop offset="1" stop-color="#0f5fb8" stop-opacity="0"/></radialGradient>
+  <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4f9dff"/></marker><marker id="a-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c77dff"/></marker><marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7387a8"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3ecf8e"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f5b44a"/></marker><marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b81"/></marker>
+</defs>
+<rect width="1000" height="420" rx="20" fill="#0a1628"/>
+<rect width="1000" height="420" rx="20" fill="url(#bgglow)"/>
+<rect width="1000" height="420" rx="20" fill="url(#bgglow2)"/>
+<text x="40" y="52" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#eef3fc">Semantic cache</text>
+<text x="40" y="74" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a7c8">Different words, the same question: one cached answer</text>
+<text x="898.0" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">cache hit</text>
+<line x1="861.99" y1="52" x2="889.99" y2="52" stroke="#3ecf8e" stroke-width="2.4"/>
+<text x="778.0" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">embedding</text>
+<line x1="741.98" y1="52" x2="769.98" y2="52" stroke="#c77dff" stroke-width="2.4"/>
+<text x="671.8" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">request</text>
+<line x1="635.75" y1="52" x2="663.75" y2="52" stroke="#4f9dff" stroke-width="2.4"/>
+<rect x="40" y="120" width="330" height="64" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="40" y="132.0" width="4" height="40" rx="2" fill="#4f9dff"/>
+<text x="60.0" y="148.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">“How do I reset my password?”</text>
+<text x="60.0" y="170.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">stored with its answer</text>
+<rect x="40" y="250" width="330" height="64" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="40" y="262.0" width="4" height="40" rx="2" fill="#4f9dff"/>
+<text x="60.0" y="278.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">“I forgot my password, what now?”</text>
+<text x="60.0" y="300.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">a new request</text>
+<rect x="440" y="185" width="180" height="64" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="440" y="197.0" width="4" height="40" rx="2" fill="#c77dff"/>
+<text x="460.0" y="213.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Embeddings</text>
+<text x="460.0" y="235.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">OpenAI or Azure OpenAI</text>
+<rect x="700" y="120" width="260" height="64" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="700" y="132.0" width="4" height="40" rx="2" fill="#c77dff"/>
+<text x="720.0" y="148.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Vector store</text>
+<text x="720.0" y="170.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">Redis, by vector distance</text>
+<rect x="700" y="270" width="260" height="74" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="700" y="283.0" width="4" height="48" rx="2" fill="#3ecf8e"/>
+<text x="720.0" y="293.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Cached answer</text>
+<text x="720.0" y="315.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">similarity 0.96 ≥ threshold</text>
+<text x="720.0" y="334.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">no call to the provider</text>
+<path d="M370.0 152.0 L405.0 152.0 L405.0 205.0 L440.0 205.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<path d="M370.0 282.0 L405.0 282.0 L405.0 229.0 L440.0 229.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<path d="M620.0 205.0 L660.0 205.0 L660.0 152.0 L700.0 152.0" fill="none" stroke="#c77dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-purple)"/>
+<rect x="625.8" y="154.8" width="68.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#c77dff" stroke-opacity="0.35"/>
+<text x="660.0" y="170.8" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#c77dff" text-anchor="middle">vectors</text>
+<path d="M830.0 184.0 L830.0 270.0" fill="none" stroke="#3ecf8e" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<rect x="795.8" y="216.0" width="68.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#3ecf8e" stroke-opacity="0.35"/>
+<text x="830.0" y="232.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#3ecf8e" text-anchor="middle">nearest</text>
+</svg>

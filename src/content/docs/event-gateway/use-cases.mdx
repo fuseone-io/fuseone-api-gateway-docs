@@ -1,0 +1,171 @@
+---
+title: Event Gateway use cases
+description: Complete examples of Event APIs, live operations dashboards over SSE, partner webhooks, device telemetry, an audit trail, cache invalidation over NATS, nightly exports and a shared WebSocket channel.
+---
+
+Each example lists the Event API's settings, the plugins on its routes and the client side.
+Settings not listed keep their defaults. The plugins go in the Event API's `plugins`, or in
+a [platform flow](/fuseone-gw/#platform-flows) on `/events/*` when every Event API shares
+them.
+
+## Live operations dashboard (SSE)
+
+The operations team watches orders as they change, in a browser, with no Kafka access.
+
+| Setting | Value |
+| --- | --- |
+| Topic | `orders` (Kafka, keyed by order id) |
+| Slug | `orders-live` |
+| Protocols | SSE Stream |
+| Plugins | `jwt-auth` reading the token from your dashboard's cookie; `limit-conn` |
+
+```js
+// one stable group per browser: it gets every order and resumes after a reload
+localStorage.opsGroup ??= `ops-${crypto.randomUUID()}`;
+const group = localStorage.opsGroup;
+const orders = new EventSource(`/events/orders-live/stream?group=${group}`, { withCredentials: true });
+orders.addEventListener("message", (event) => {
+  const { key, value } = JSON.parse(event.data);
+  table.upsert(key, value); // the latest state per order
+});
+```
+
+- A stream carries **the whole topic**. Stream to staff who may see every order. For a
+  customer's own orders, publish to a topic or subject per customer, or let your backend
+  serve each customer.
+- Tabs of one browser share its group, and so its messages: open the dashboard in one tab.
+- The table keeps the latest value per key, so a gap after a reconnect fills in with the
+  next event of each order. Load the current list from your API when the page opens.
+
+## Partner webhooks
+
+A carrier learns when an order is ready to ship, without access to your network or brokers.
+
+| Setting | Value |
+| --- | --- |
+| Topic | `orders` |
+| Slug | `orders-carrier` |
+| Protocols | Webhook |
+| Webhook subscription | URL `https://carrier.example.com/hooks/fuseone`, a secret, filter `status == ready_to_ship` |
+
+The carrier [verifies the signature](/event-gateway/protocols/#the-request), stores the
+delivery id, queues the order and answers `204`. On your side, the subscription's
+**Delivery Log** shows what reached them and what failed; give the carrier your support
+contact for failed deliveries, which are not retried after the last attempt.
+
+Several partners are several subscriptions on the same Event API, each with its own URL,
+secret and filter.
+
+## Device telemetry ingestion
+
+Thousands of sensors send readings over HTTPS; your services read them with Kafka clients.
+
+| Setting | Value |
+| --- | --- |
+| Topic | `telemetry` (Kafka, many partitions) |
+| Slug | `telemetry` |
+| Protocols | REST Produce |
+| Schema validation | on, with a JSON Schema of a reading |
+| Plugins | `key-auth` (one consumer per device or per fleet), `limit-count` per consumer, `client-control` with a small `max_body_size` |
+
+```bash
+curl -s -X POST https://api.example.com/events/telemetry/produce \
+  -H "apikey: $DEVICE_KEY" -H 'Content-Type: application/json' \
+  -d '{"key": "sensor-0042", "value": {"schema": "reading.v1", "temp_c": 21.4, "at": "2026-12-28T15:04:05Z"}}'
+```
+
+- The device id as key keeps each sensor's readings in order on one partition.
+- A `201` means Kafka stored the reading. On a timeout or `502` the device retries, and
+  readers tolerate a duplicate (same sensor, same `at`).
+- Processing services consume `telemetry` with native Kafka clients and their own commits.
+
+## Audit trail from systems without Kafka clients
+
+Legacy applications record who did what, kept in Kafka for compliance.
+
+| Setting | Value |
+| --- | --- |
+| Topic | `audit` (Kafka, long retention, compacted off) |
+| Slug | `audit` |
+| Protocols | REST Produce |
+| Schema validation | on: actor, action, target, time required |
+| Plugins | `key-auth` per application; `ip-restriction` to the applications' networks |
+
+Each application posts its events with its key. The schema refuses incomplete records with
+`422`, so the trail stays queryable. Auditors read the topic with the tools that already
+read Kafka.
+
+## Cache invalidation over NATS
+
+Many service instances drop a cached entry as soon as it changes anywhere.
+
+| Setting | Value |
+| --- | --- |
+| Connection | NATS, JetStream off |
+| Subject | `cache.invalidate` |
+| Slug | `cache-invalidate` |
+| Protocols | REST Produce, SSE Stream |
+| Plugins | `key-auth` for the services |
+
+The service that changes data publishes the key to drop. Each instance streams with **its
+own** group, so every instance gets every invalidation:
+
+```bash
+curl -N -H "apikey: $SERVICE_KEY" \
+  "https://api.example.com/events/cache-invalidate/stream?group=$HOSTNAME"
+```
+
+NATS Core keeps nothing: an instance that was disconnected misses invalidations, so keep a
+short cache lifetime as the safety net.
+
+## Nightly export (REST consume)
+
+A scheduled job copies the day's events to a warehouse, in a language without a Kafka
+client.
+
+| Setting | Value |
+| --- | --- |
+| Topic | `orders` |
+| Slug | `orders-export` |
+| Protocols | REST Consume |
+| Plugins | `key-auth` for the job |
+
+```bash
+while :; do
+  batch=$(curl -s -X POST https://api.example.com/events/orders-export/consume \
+    -H "apikey: $JOB_KEY" -H 'Content-Type: application/json' \
+    -d '{"group_id": "warehouse", "timeout_ms": 3000}')
+  [ "$(jq '.data | length' <<<"$batch")" -eq 0 ] && break
+  jq -c '.data[] | .value | fromjson' <<<"$batch" >> orders.ndjson
+done
+```
+
+The `warehouse` group remembers where the last run stopped. The job writes what each call
+returns before the next call; a run that fails halfway may leave a gap, so reconcile with
+the source of truth for records that must be complete.
+
+## Shared channel over WebSocket
+
+Support staff share an incident channel: everyone posts notes and sees everyone's notes.
+
+| Setting | Value |
+| --- | --- |
+| Topic | `incident-notes` |
+| Slug | `incident-notes` |
+| Protocols | WebSocket |
+| Plugins | `jwt-auth` with the token in the query string; `limit-conn` |
+
+```js
+const ws = new WebSocket(
+  `wss://ops.example.com/events/incident-notes/ws?group=${user.id}&offset=earliest&jwt=${token}`);
+ws.onmessage = (e) => {
+  const frame = JSON.parse(e.data);
+  if (frame.type === "message") notes.append(frame.value);
+};
+function post(text) {
+  ws.send(JSON.stringify({ action: "publish", key: incidentId, value: { by: user.name, text } }));
+}
+```
+
+A group per user lets each person reopen the channel where they left it; `offset=earliest`
+gives a new person the history the topic still keeps. Keep each note under 32 KiB.

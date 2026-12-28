@@ -4,6 +4,8 @@ description: fuseone-gw's own log engine, a service of its own. The data planes 
 ---
 
 import { Aside } from "@astrojs/starlight/components";
+import { Image } from "astro:assets";
+import logStore from "../../../assets/diagrams/log-store.svg";
 
 The **log store** is the gateway's own engine for access logs. It keeps a record of each
 request, and of each TCP connection or UDP session on a [stream route](/fuseone-gw/stream-proxy/),
@@ -13,13 +15,7 @@ No database holds the logs, and you need no other log engine.
 It is a service of its own, `fuseone-gw logs serve`, run apart from the data planes. It uses
 the same binary as the gateway:
 
-```text
-data planes ──batches──▶ fuseone-gw logs serve ──Parquet──▶ bucket
-(stateless)              (write-ahead log,                     │
-                          one volume per pod)  ◀──reads────────┘
-                                 ▲
-                   console ──────┘ (queries)
-```
+<Image src={logStore} alt="Stateless data planes send batches over HTTP to fuseone-gw logs serve, which writes Parquet to the bucket, reads it back and answers the console's queries" />
 
 - **The data planes only send.** Each one gathers its records into batches and sends them
   over HTTP (`--log-store`). It keeps nothing on disk and holds no bucket credentials, so the

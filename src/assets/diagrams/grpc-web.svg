@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 340" width="1140" height="340" role="img">
+<title>gRPC-Web</title>
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1673dc"/><stop offset="0.55" stop-color="#0f5fb8"/><stop offset="1" stop-color="#950fb8"/></linearGradient>
+  <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow" cx="0.9" cy="0" r="0.8"><stop offset="0" stop-color="#950fb8" stop-opacity="0.16"/><stop offset="1" stop-color="#950fb8" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow2" cx="0" cy="1" r="0.8"><stop offset="0" stop-color="#0f5fb8" stop-opacity="0.2"/><stop offset="1" stop-color="#0f5fb8" stop-opacity="0"/></radialGradient>
+  <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4f9dff"/></marker><marker id="a-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c77dff"/></marker><marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7387a8"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3ecf8e"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f5b44a"/></marker><marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b81"/></marker>
+</defs>
+<rect width="1140" height="340" rx="20" fill="#0a1628"/>
+<rect width="1140" height="340" rx="20" fill="url(#bgglow)"/>
+<rect width="1140" height="340" rx="20" fill="url(#bgglow2)"/>
+<text x="40" y="52" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#eef3fc">gRPC-Web</text>
+<text x="40" y="74" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a7c8">The gateway translates between the browser and a gRPC service</text>
+<text x="1044.9" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">response</text>
+<line x1="1008.8800000000001" y1="52" x2="1036.88" y2="52" stroke="#3ecf8e" stroke-width="2.4"/>
+<text x="938.7" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">request</text>
+<line x1="902.6500000000001" y1="52" x2="930.6500000000001" y2="52" stroke="#4f9dff" stroke-width="2.4"/>
+<rect x="40" y="140" width="210" height="110" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="40" y="171.0" width="4" height="48" rx="2" fill="#4f9dff"/>
+<text x="60.0" y="181.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Browser</text>
+<text x="60.0" y="203.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">generated gRPC-Web client</text>
+<text x="60.0" y="222.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">grpc-web-text</text>
+<rect x="455" y="130" width="230" height="130" rx="16" fill="url(#gw)"/>
+<rect x="455" y="130" width="230" height="130" rx="16" fill="url(#glow)"/>
+<text x="475.0" y="164.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff" text-anchor="start">fuseone-gw</text>
+<text x="475.0" y="186.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#ffffff" text-anchor="start" fill-opacity="0.85">grpc-web plugin</text>
+<rect x="890" y="140" width="210" height="110" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="890" y="171.0" width="4" height="48" rx="2" fill="#3ecf8e"/>
+<text x="910.0" y="181.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">gRPC service</text>
+<text x="910.0" y="203.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">HTTP/2, protobuf</text>
+<text x="910.0" y="222.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">helloworld.Greeter</text>
+<path d="M250.0 171.0 L455.0 171.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<rect x="265.8" y="144.0" width="173.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#4f9dff" stroke-opacity="0.35"/>
+<text x="352.5" y="160.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#4f9dff" text-anchor="middle">POST /grpc/…/SayHello</text>
+<path d="M455.0 223.0 L250.0 223.0" fill="none" stroke="#3ecf8e" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<rect x="254.5" y="232.0" width="196.0" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#3ecf8e" stroke-opacity="0.35"/>
+<text x="352.5" y="248.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#3ecf8e" text-anchor="middle">messages + trailer frame</text>
+<path d="M685.0 171.0 L890.0 171.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<rect x="734.5" y="144.0" width="106.0" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#4f9dff" stroke-opacity="0.35"/>
+<text x="787.5" y="160.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#4f9dff" text-anchor="middle">gRPC request</text>
+<path d="M890.0 223.0 L685.0 223.0" fill="none" stroke="#3ecf8e" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-green)"/>
+<rect x="708.2" y="232.0" width="158.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#3ecf8e" stroke-opacity="0.35"/>
+<text x="787.5" y="248.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#3ecf8e" text-anchor="middle">messages + trailers</text>
+<text x="570.0" y="305.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">The plugin sends the trailers as a body frame and base64 for grpc-web-text; the service stays plain gRPC</text>
+</svg>
