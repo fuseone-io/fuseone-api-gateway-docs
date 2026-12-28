@@ -36,8 +36,11 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   NATS, with the brokers' CA when their certificates are private, and a client certificate
   where the brokers ask for one. Keep `PLAINTEXT` and `SASL_PLAINTEXT` for isolated
   networks.
-- **Restrict who manages events.** `kafka:read` and `kafka:write` reach connections,
-  credentials and webhook secrets: give them to the people who run event integrations only.
+- **Restrict who manages events.** `kafka:write` sets connection credentials and webhook
+  secrets, and `kafka:read` sees the connections: give them to the people who run event
+  integrations only. The API never returns those secrets.
+- **Set `GATEWAY_CONFIG_KEY`** on the backend and the Event Gateway, so broker credentials
+  and webhook secrets are stored sealed.
 
 ## Topics, keys and values
 

@@ -30,6 +30,13 @@ The API returns `has_tls_client_key` and keeps the private key out of responses.
 `tls_client_key` on update to keep the stored key. Send both `tls_client_cert` and
 `tls_client_key` as empty strings to remove the client certificate and key.
 
+The credentials are write-only too: the SASL password, the NATS token, NKey seed and
+credentials. Responses say which are stored (`sasl_password_set`, `nats_token_set`,
+`nats_nkey_seed_set`, `nats_credentials_set`). Omit a field on update to keep its value,
+or send `""` to clear it. In the console, these fields start empty and say when a value
+is stored. With `GATEWAY_CONFIG_KEY` set, the backend stores them, and the client key,
+sealed; give the Event Gateway the same key so it can open them.
+
 <Aside type="caution">
 `SASL_PLAINTEXT` does not encrypt the connection: with `PLAIN`, the password crosses the
 network in clear text. Use `SASL_SSL` outside an isolated network.

@@ -231,7 +231,7 @@ Add them on the Event API's page, under **Webhook Subscriptions**, or with the a
 | Field | Default | Description |
 | --- | --- | --- |
 | `url` | required | Where to post, preferably HTTPS |
-| `secret` | none | Signs each delivery (below) |
+| `secret` | none | Signs each delivery (below). Write-only: responses carry `secret_set`, and an update without it keeps the stored one |
 | `filter_expression` | none | Sends only the messages that match (below) |
 | `circuit_breaker_threshold` | `5` | Consecutive failed messages that pause the subscription |
 | `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects. Admin API only |

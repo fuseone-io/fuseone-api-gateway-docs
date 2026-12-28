@@ -69,6 +69,18 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
 - The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
   when the Event Gateway cannot serve.
 
+## Sealed broker credentials and webhook secrets
+
+With `GATEWAY_CONFIG_KEY` set, the backend seals connection credentials, TLS client keys
+and webhook signing secrets when it starts, rows stored in clear included.
+
+- Give the Event Gateway the same `GATEWAY_CONFIG_KEY` before you upgrade it. Compose and
+  the Helm chart pass the backend's. Without the key, connections and webhooks with sealed
+  secrets stop working, and the Event Gateway logs which field it could not open.
+- The admin API no longer returns these values: scripts that read them back get
+  `*_set` flags instead.
+- Rolling back to a release that reads them in clear needs the values set again.
+
 ## Upgrading across migration 000054
 
 Migration 000054 drops the last APISIX columns and renames API fields. It needs a one-time
