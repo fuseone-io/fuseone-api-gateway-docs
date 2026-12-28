@@ -199,7 +199,8 @@ Stream routes use the same upstreams as HTTP routes, with these schemes:
 - No scheme, or `tcp`: plain TCP to the nodes.
 - `tls`: the gateway speaks **TLS to the nodes**. It verifies their certificate and host
   name unless `tls.verify` is `false`. The server name sent is the node's host, or
-  `upstream_host` with `pass_host: rewrite`. Key exchange prefers post-quantum
+  `upstream_host` with `pass_host: rewrite`. An IP address is checked against the
+  certificate's IP SANs. Key exchange prefers post-quantum
   X25519MLKEM768, as on [HTTPS upstreams](/fuseone-gw/tls/).
 - `udp`: the same as no scheme. The protocol to the nodes is the listener's: a connection
   on a TCP port goes on in TCP, a datagram on a UDP port in UDP, whatever the scheme says,
