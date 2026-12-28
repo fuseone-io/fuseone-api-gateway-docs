@@ -123,14 +123,43 @@ introspection allowed for the schema tooling.
 
 ## Routing by GraphQL operation
 
-Routing by operation is **not supported**: a route cannot choose a flow by the operation
-type, the operation name or the root fields of a query (the `graphql_operation`,
-`graphql_name` and `graphql_root_fields` variables are not computed by the data plane).
-The console refuses to deploy an API whose flows have GraphQL filters, with **422**
-`GRAPHQL_MATCH_UNSUPPORTED`, instead of publishing a route that would take every
-operation on the path. Follow
-[issue #115](https://github.com/fuseone-io/fuseone-api-gateway/issues/115) for progress.
+A flow can take only some operations of a GraphQL endpoint: in the console's flow
+editor, **GraphQL Matching** sets the operation type (`query` or `mutation`), the
+operation name, and the root fields an operation may select. On deploy they become
+conditions of the flow's route:
 
-Until then, use one route for the GraphQL endpoint and put the policies that differ by
-operation in the upstream, or expose separate paths for the operations that need
-different policies.
+```json
+"vars": [
+  ["graphql_operation", "==", "query"],
+  ["graphql_name", "==", "GetUser"],
+  ["graphql_root_fields", "in", ["user", "posts"]]
+]
+```
+
+The route accepts an operation when all the conditions hold. The root fields condition
+holds when **every** root field the operation selects is in the list, fragments at the
+root expanded. Routes with a filter come before the flows on the same path without
+one. A request the filter does not accept goes to those flows, or gets 404 if there are
+none.
+
+For a GET, the gateway reads the `query` and `operationName` arguments only when
+the request has no body and its Content-Type is neither `application/json` nor
+`application/graphql`. For a POST, it reads up to 1 MiB of `application/json`
+(`query`, `operationName`) or `application/graphql`. With several operations, the one
+`operationName` names applies. A request a server could read another way matches no
+filter. This covers several operations without `operationName`, a repeated `query` or
+`operationName`, a POST that also has them in its URL, a batch, and a document that is
+not valid GraphQL.
+
+In `entrypoint.graphql`, use the exact field names `operation`, `name` and
+`root_fields`. An unknown field, an invalid name or an explicit `subscription`
+filter causes deployment to fail with **422** `GRAPHQL_MATCH_INVALID`.
+Selecting **Any** leaves the operation type unrestricted. An HTTP subscription
+can then match the name and root field conditions.
+
+The same variables work in route and platform flow `vars`, `_meta.filter`,
+`traffic-split` and the loggers. `graphql_root_fields` is a list: `has` tests that it
+holds a value, and `in` tests that all its elements are in the list given.
+
+The filter chooses the flow and its policies. The GraphQL server still decides whether
+an operation may run: keep the guards above and the server's own authorization.
