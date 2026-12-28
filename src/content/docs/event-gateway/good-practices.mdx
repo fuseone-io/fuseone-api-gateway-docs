@@ -15,6 +15,9 @@ description: Securing Event APIs, designing topics and keys, writing readers and
 - **Allow only the consumers that need it.** Add [access rules](/event-gateway/protocols/#access-rules)
   to each Event API: a partner that only reads gets **Can Stream**, a device that only sends
   gets **Can Produce**.
+- **Keep the two secrets apart.** The gateway key opens the Event APIs and the internal
+  token opens the operational endpoints (metrics, consumer groups, reload). The Event
+  Gateway refuses to start when they are the same.
 - **Let only the gateway reach the Event Gateway.** Clients go through the API Gateway,
   where authentication and limits run. Each Event API route sends the key in
   `FUSEONE_EVENT_GATEWAY_KEY`, and the Event Gateway refuses requests without it. Generate
@@ -92,7 +95,8 @@ Event Gateway returns 401 for requests on old routes until you replace them.
 
 1. Generate the key once with `openssl rand -hex 32`. Store it and set the same
    `FUSEONE_EVENT_GATEWAY_KEY` on the Event Gateway and every data plane, including those
-   in separate releases.
+   in separate releases. Give the backend and the Event Gateway a separate
+   [internal token](/install/upgrading/#event-gateway-internal-token).
 2. Upgrade the backend and roll out the Event Gateway and the data planes with that key.
    A change to the environment alone leaves existing processes running with their old values.
 3. **Redeploy every published Event API in its original environment.** This writes the key
@@ -125,11 +129,19 @@ The routes already contain the reference, so you can leave them in place.
   `server.idle_timeout` (120 seconds) and `server.shutdown_sec` (30 seconds). In the
   [Helm chart](/install/helm/), set `eventGateway.enabled: true` and
   `eventGateway.secrets.gatewayKey` (or `gatewayKeySecret`, an existing Secret with the key
-  in `gateway-key`); the chart hands the key to the data planes too. It uses the backend's
+  in `gateway-key`); the chart hands the key to the data planes too. The chart generates the
+  backend's internal token (see [Helm](/install/helm/#production-values)). It uses the backend's
   database credentials unless `eventGateway.secrets` has its own.
-- **Health.** `GET /health` answers `{"status":"ok"}`, or `"degraded"` when the Event
-  Gateway cannot reach PostgreSQL. Container images run `event-gateway healthcheck`, which
-  checks the same endpoint. Watch the brokers with their own monitoring.
+- **Health.** `GET /health/live` answers while the process serves HTTP: use it for
+  liveness. `GET /health` is readiness: `503` with `"status":"not_ready"` while PostgreSQL
+  does not answer, the access rules are not loaded yet, or no connection in use reaches its
+  brokers. With PostgreSQL available and the rules loaded, the pod is ready if no
+  connections are in use or at least one is reachable. Each distinct connection used by
+  active Event APIs counts once, even if it could not open. Monitor `connections.reachable`
+  against `connections.total` to detect partial outages. Results are cached for 5 seconds.
+  Container
+  images run `event-gateway healthcheck`, which checks `/health`. Watch the brokers with
+  their own monitoring too.
 - **Metrics.** Each Event API's page charts produced and consumed messages, open SSE and
   WebSocket connections, produce latency and webhook results, sampled every minute. With
   several replicas those charts show part of the traffic. For totals, use the gateway's

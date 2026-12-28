@@ -14,12 +14,27 @@ the backend and the console).
 
 <Steps>
 
-1. Set `FUSEONE_EVENT_GATEWAY_KEY` in `.env` at the repository root, the key the gateway
-   sends to the Event Gateway. Compose passes it to both containers; the Event Gateway does
-   not start without it, and refuses requests that lack it. Generate one with:
+1. Set two values in `.env` at the repository root, each generated with
+   `openssl rand -hex 32`:
+
+   - `FUSEONE_EVENT_GATEWAY_KEY`, the key the gateway sends to the Event Gateway. Compose
+     passes it to both containers, and the Event Gateway refuses requests that lack it.
+   - `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, a different value: the token the backend sends
+     for metrics and consumer groups.
+
+   The Event Gateway needs both. In the same `.env`, set
+   `FUSEONE_EVENT_GATEWAY_INTERNAL_URL=http://127.0.0.1:8090` for the backend on the host.
+   The data plane uses `event-gateway:8090` on the Compose network.
+
+   Restart the development backend with the updated environment. If you started the
+   stack with `make dev`, stop it in its terminal and run these commands from the
+   repository root with your own trusted `.env` file.
 
    ```bash
-   openssl rand -hex 32
+   set -a
+   . ./.env
+   set +a
+   make dev
    ```
 
 2. Start Kafka, ZooKeeper and the Event Gateway (the `kafka` Compose profile):
@@ -43,14 +58,14 @@ the backend and the console).
 
    ```bash
    curl -s http://localhost:8090/health
-   # {"status":"ok","event_apis":0,"providers":0}
+   # {"status":"ready","database":"ok","access_rules":"loaded","connections":{"total":0,"reachable":0}}
    ```
 
 </Steps>
 
 <Aside type="caution">
-Compose publishes port 8090 on your machine to make this check easy. In any shared or
-production environment, only the API Gateway should reach the Event Gateway. See
+Compose binds port 8090 to `127.0.0.1` for the local backend and this check. In shared
+environments, restrict access to the data planes, backend and health probes. See
 [good practices](/event-gateway/good-practices/#security).
 </Aside>
 

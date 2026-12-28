@@ -53,6 +53,22 @@ A fresh install starts on `fuseone-gw`, with nothing to move.
 [Migrating from APISIX](/fuseone-gw/differences/) lists what changes for your routes and
 plugins.
 
+## Event Gateway internal token
+
+The Event Gateway no longer starts without `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, the
+token the backend sends to its operational endpoints (metrics, consumer groups).
+
+- **Helm**: nothing to set. The chart generates the token for the backend and the Event
+  Gateway, and keeps it on later upgrades. With a GitOps controller that renders without
+  the cluster, set `eventGateway.secrets.internalToken` or `internalTokenSecret`
+  ([Helm](/install/helm/#production-values)).
+- **Compose**: add it to `.env` (`openssl rand -hex 32`, different from
+  `FUSEONE_EVENT_GATEWAY_KEY`). Set `FUSEONE_EVENT_GATEWAY_INTERNAL_URL=http://127.0.0.1:8090`
+  for the host backend. Export both settings and restart the backend. Keep the data plane's
+  destination on the Compose network.
+- The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
+  when the Event Gateway cannot serve.
+
 ## Upgrading across migration 000054
 
 Migration 000054 drops the last APISIX columns and renames API fields. It needs a one-time
