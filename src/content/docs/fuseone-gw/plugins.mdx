@@ -73,6 +73,8 @@ and a platform flow binds a profile with a `waf` entry, `{"profile": "<id>"}`.
 | [real-ip](/plugins/real-ip/) | The client's address from a variable or header, trusted addresses, recursive. Behind proxies, prefer the gateway's `--real-ip-header` |
 | [request-id](/plugins/request-id/) | uuid, uuidv7, nanoid, ksuid or range_id, to the upstream and the client |
 | [data-masking](/plugins/data-masking/) | **FuseOne.** JSON response fields by path: full, partial, hash, email and phone masks; gzip bodies too |
+| [rest-to-soap](/plugins/rest-to-soap/) | **FuseOne.** A SOAP call in place of the request: an envelope from the JSON body and the gateway's variables (XML-escaped, Gravitee's `jsonPath` read), SOAP 1.1 or 1.2 headers, the client's SOAPAction never sent |
+| [xml-json](/plugins/xml-json/) | **FuseOne.** XML and SOAP answers as JSON: `@` attributes, repeats as lists, values as text, the envelope's Body only, faults with their own status, no entity expansion |
 | [script](/plugins/script/) | **FuseOne.** JavaScript (QuickJS) on the request, the answer's headers, its body and after it: read variables, set headers, path, status and `$ctx_` variables, or answer. Time, memory and stack limits, no I/O, fails closed |
 
 ## Integration

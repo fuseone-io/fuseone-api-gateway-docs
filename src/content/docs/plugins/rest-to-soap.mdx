@@ -1,0 +1,148 @@
+---
+title: rest-to-soap
+description: Call a SOAP service in place of the client's request, with an envelope filled from the JSON body and the gateway's variables; with xml-json, a SOAP service becomes a JSON API.
+---
+
+`rest-to-soap` sends the upstream a SOAP call instead of the client's request. The
+envelope is a template that you write once on the route. It is filled from the request's
+JSON body and the gateway's variables, with values XML-escaped by default. Add
+[xml-json](/plugins/xml-json/) to the route, and the client gets the service's answer as
+JSON.
+
+It follows Gravitee's REST to SOAP policy. Envelopes copied from Gravitee keep working,
+because the gateway reads Gravitee's `{#jsonPath(#request.content, '$.x')}` expressions.
+fuseone-gw only.
+
+## When to use it
+
+- Publish a legacy SOAP service as a JSON API, without changing the service.
+- Call one SOAP operation per route, with fields from the client's body, its URL or its
+  headers.
+- Move REST to SOAP policies from Gravitee, with their envelopes.
+
+Use [grpc-transcode](/fuseone-gw/grpc-transcode/) for gRPC services and
+[degraphql](/plugins/degraphql/) for GraphQL ones.
+
+## How it works
+
+The plugin runs in the access phase at priority 395, after authentication,
+[http-callout](/plugins/http-callout/) (405) and [script](/plugins/script/) (400), so
+their variables and body are there.
+
+1. **The body is read whole**, up to `max_body_size`. Past it the gateway answers **413**.
+   The body read is the one earlier plugins left: for example, the JSON
+   [request-validation](/plugins/request-validation/) validated.
+2. **The envelope is rendered.**
+   - When the template reads the body, a missing body, or one that is not JSON, answers
+     **400**.
+   - A value holding a character XML 1.0 cannot carry (a control character) also answers
+     **400**.
+3. **The SOAP call is sent:**
+   - a POST, with the envelope as its body;
+   - SOAP 1.1: `Content-Type: text/xml; charset=utf-8` and `SOAPAction: "<action>"`;
+   - SOAP 1.2: `Content-Type: application/soap+xml; charset=utf-8; action="<action>"`;
+   - the gateway removes the client's `SOAPAction` and `Content-Encoding` headers.
+     Use a fixed `soap_action` to keep the action independent of client input.
+   - `preserve_query` controls only the query string. The default drops it.
+   - the path is the route's, after [proxy-rewrite](/plugins/proxy-rewrite/).
+
+## The template
+
+| Write | Gets |
+| --- | --- |
+| `${$.customer.id}` | A field of the JSON body |
+| `${$.items[0].sku}`, `${$['a b']}` | An array item, or a field whose name has dots or spaces |
+| `${$}` | The whole body |
+| `$arg_id`, `$http_x_tenant`, `${ctx_user}` | The gateway's variables: query arguments, headers, `$ctx_` variables of http-callout or script |
+| `${$.a ?? none}`, `${ctx_user ?? service}` | A default, when the value is missing |
+| `$$` | A dollar sign |
+| `{#jsonPath(#request.content, '$.a')}` | Gravitee's expression, read as `${$.a}` |
+
+Values are written as follows:
+
+- Strings as they are. Numbers with their digits (`0.10` becomes `0.1`, and long
+  integers stay whole). `true` and `false` as words.
+- Objects and lists as JSON.
+- `null` and missing fields as nothing, or as the default.
+- Every value is XML-escaped (`&`, `<`, `>`, `"`, `'`). Tabs and line ends become
+  character references, so they survive in attributes too.
+- Defaults are written as the template has them, not escaped.
+
+The template is checked when the configuration loads. These are configuration errors,
+and the route answers 503:
+
+- an unclosed `${`;
+- a path with a wildcard or a filter (`$.a[*]`, `$..a`);
+- any other Gravitee expression (`{#request.headers['x'][0]}`; use `$http_x` instead).
+
+## Configuration
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `_meta` | none | Common plugin settings, including `disable` and `filter` |
+| `envelope` | (required) | The envelope template |
+| `soap_version` | `1.1` | `1.1` or `1.2` |
+| `soap_action` | none | The action template. Without it, no action is sent. An action that is not printable ASCII, or holds `"` or `\`, answers 400 |
+| `charset` | `utf-8` | Use UTF-8 (case insensitive). Other values make the route return 503. The gateway sends UTF-8 bytes. |
+| `preserve_query` | `false` | Send the request's query string |
+| `escape` | `true` | XML-escape values. Turned off, values are written as they are and a client can add elements to the envelope (XML injection): turn it off only for values that hold trusted XML |
+| `max_body_size` | `1048576` | Largest request body read, in bytes, up to 64 MiB |
+
+## Example
+
+A `POST /users/lookup` with `{"id": "007"}` calls `GetUser` and answers with its result as
+JSON:
+
+```json
+{
+  "uri": "/users/lookup",
+  "upstream": {"type": "roundrobin", "nodes": {"soap.internal:8080": 1}},
+  "plugins": {
+    "proxy-rewrite": {"uri": "/ws/users"},
+    "rest-to-soap": {
+      "envelope": "<soap:Envelope xmlns:soap='http://schemas.xmlsoap.org/soap/envelope/'><soap:Body><GetUser xmlns='urn:users'><id>${$.id}</id><tenant>$http_x_tenant</tenant></GetUser></soap:Body></soap:Envelope>",
+      "soap_action": "urn:users/GetUser"
+    },
+    "xml-json": {"unwrap_envelope": true}
+  }
+}
+```
+
+The service receives:
+
+```http
+POST /ws/users HTTP/1.1
+Content-Type: text/xml; charset=utf-8
+SOAPAction: "urn:users/GetUser"
+
+<soap:Envelope xmlns:soap='http://schemas.xmlsoap.org/soap/envelope/'><soap:Body><GetUser xmlns='urn:users'><id>007</id><tenant>acme</tenant></GetUser></soap:Body></soap:Envelope>
+```
+
+The service answers with
+`<soap:Envelope ...><soap:Body><GetUserResponse><name>Ana</name></GetUserResponse></soap:Body></soap:Envelope>`.
+The client gets `{"GetUserResponse": {"name": "Ana"}}`. A SOAP fault reaches it with
+status 502; see [xml-json](/plugins/xml-json/#faults).
+
+## In the console
+
+The policy's editor has:
+
+- presets for SOAP 1.1, SOAP 1.2, WS-Security and plain XML;
+- a WSDL import that lets you choose a SOAP binding and operation. Check the generated
+  action, version and envelope. The importer handles simple wrappers declared in
+  embedded schemas and message parts. Review nested fields and external schema
+  references manually.
+- a preview, which renders the envelope from a sample body as the gateway does.
+
+`body-transformer` policies, which the gateway does not run, are shown read-only, with
+their templates next to the matching `rest-to-soap` and `xml-json` settings.
+
+## Good practices
+
+- Keep `escape` on.
+- Validate the client's JSON first with
+  [request-validation](/plugins/request-validation/): the envelope then never gets a
+  value of the wrong shape.
+- Take the credentials of a WS-Security header from `$ctx_` variables an http-callout or
+  a script sets, never from the client's body.
+- One operation per route: routes stay easy to secure, limit and log.

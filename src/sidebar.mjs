@@ -101,6 +101,8 @@ export const sidebar = [
             { label: "gzip", slug: "plugins/gzip" },
             { label: "http-callout", slug: "plugins/http-callout" },
             { label: "script", slug: "plugins/script" },
+            { label: "rest-to-soap", slug: "plugins/rest-to-soap" },
+            { label: "xml-json", slug: "plugins/xml-json" },
             { label: "api-composition", slug: "plugins/api-composition" },
             { label: "public-api", slug: "plugins/public-api" },
         ],
