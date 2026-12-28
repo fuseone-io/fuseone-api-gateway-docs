@@ -45,7 +45,7 @@ The rule of thumb: **only the gateway's proxy port and the portal are on the int
 | Gateway metrics | `:9091` (`FUSEONE_GW_METRICS_LISTEN`, `127.0.0.1` unless set) | Private | Prometheus and the Backend's metrics scraper |
 | Log store | `:9095` | Private | Gateway nodes (ingest token), Backend (query token) |
 | PostgreSQL | `:5432` | Private | Backend, control plane, Event Gateway and authorized database administration or certificate provisioning tools |
-| Event Gateway | `:8090` | Private | Gateway (Event APIs are published as gateway routes), Backend (metrics) |
+| Event Gateway | `:8090` | Private | Gateway (Event APIs are published as gateway routes, with the gateway key), Backend (`/internal/*`, with the internal token), kubelet (`/health`, `/health/live`) |
 | Kafka / NATS | broker ports | Private | Event Gateway |
 | ClickHouse / Elasticsearch / Prometheus | service ports | Private | Backend |
 

@@ -38,7 +38,7 @@ anything.
 | 8080 | Backend (`make backend` or `make dev`) |
 | 3000 | Admin Console (`make frontend` or `make dev`) |
 | 3001 | Developer Portal (`make portal` or `make dev`) |
-| 8090 | Event Gateway (`kafka` or `nats` profile) |
+| 8090 | Event Gateway (`kafka` or `nats` profile), on `127.0.0.1` only |
 | 9092 | Kafka (`kafka` profile) |
 | 4222, 8222 | NATS client and monitoring (`nats` profile) |
 | 8123, 9000 | ClickHouse HTTP and native (`clickhouse` profile) |
@@ -79,6 +79,7 @@ set +a`.
 | `DB_SSLMODE` | `disable` | Use `require` or `verify-full` in production |
 | `GATEWAY_CONFIG_KEY` | placeholder | 32 random bytes (`openssl rand -hex 32`). Seals certificate keys and secret credentials in PostgreSQL. The control plane needs the same value; Compose passes it on |
 | `FUSEONE_EVENT_GATEWAY_KEY` | empty | The key fuseone-gw sends with every Event API request (`openssl rand -hex 32`). Compose passes it to `fuseone-gw` and `event-gateway`; the Event Gateway does not start without it |
+| `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN` | empty | The token the backend sends to the Event Gateway's operational endpoints: metrics, consumer groups, reload (`openssl rand -hex 32`, not the gateway key). Compose passes it to `event-gateway`; export it for the backend too. The Event Gateway does not start without it |
 | `METRICS_SCRAPE_URL` | `http://localhost:9095/metrics` | The data planes' metrics endpoints the backend's analytics read, comma separated |
 | `JWT_SECRET` | placeholder | Signing secret for console sessions, at least 32 characters |
 | `JWT_EXPIRY_MINUTES`, `REFRESH_EXPIRY_DAYS` | `60`, `30` | Token lifetimes |

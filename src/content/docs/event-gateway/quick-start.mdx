@@ -14,13 +14,15 @@ the backend and the console).
 
 <Steps>
 
-1. Set `FUSEONE_EVENT_GATEWAY_KEY` in `.env` at the repository root, the key the gateway
-   sends to the Event Gateway. Compose passes it to both containers; the Event Gateway does
-   not start without it, and refuses requests that lack it. Generate one with:
+1. Set two values in `.env` at the repository root, each generated with
+   `openssl rand -hex 32`:
 
-   ```bash
-   openssl rand -hex 32
-   ```
+   - `FUSEONE_EVENT_GATEWAY_KEY`, the key the gateway sends to the Event Gateway. Compose
+     passes it to both containers, and the Event Gateway refuses requests that lack it.
+   - `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, a different value: the token the backend sends
+     for metrics and consumer groups. Export it in the backend's terminal too.
+
+   The Event Gateway does not start without either.
 
 2. Start Kafka, ZooKeeper and the Event Gateway (the `kafka` Compose profile):
 
@@ -43,7 +45,7 @@ the backend and the console).
 
    ```bash
    curl -s http://localhost:8090/health
-   # {"status":"ok","event_apis":0,"providers":0}
+   # {"status":"ready","database":"ok","access_rules":"loaded","connections":{"total":0,"reachable":0}}
    ```
 
 </Steps>
