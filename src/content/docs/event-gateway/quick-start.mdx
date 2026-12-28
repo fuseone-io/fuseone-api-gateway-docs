@@ -142,8 +142,8 @@ The routes accept any caller so far. Add authentication before anyone else can r
 them. Two ways:
 
 - **For every Event API at once**, in the console: a [platform flow](/fuseone-gw/#platform-flows)
-  with `uris` `["/events/*"]` and the [`key-auth`](/plugins/key-auth/) plugin. No Event API
-  can turn it off.
+  with `uris` `["/events/*"]` and the [`key-auth`](/plugins/key-auth/) plugin set to
+  `{"hide_credentials": true}`. No Event API can turn it off.
 - **For one Event API**, with the admin API: set its `plugins` and deploy again. They are
   copied onto each of its routes. `$TOKEN` is a console login, as in the
   [quick start](/start/quick-start/).
@@ -151,7 +151,7 @@ them. Two ways:
   ```bash
   curl -s -X PUT "http://localhost:8080/api/kafka/event-apis/$EVENT_API_ID" \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"plugins": {"key-auth": {}, "limit-count": {"count": 100, "time_window": 60, "key": "consumer_name"}}}'
+    -d '{"plugins": {"key-auth": {"hide_credentials": true}, "limit-count": {"count": 100, "time_window": 60, "key": "consumer_name"}}}'
   curl -s -X POST "http://localhost:8080/api/kafka/event-apis/$EVENT_API_ID/deploy" \
     -H "Authorization: Bearer $TOKEN"
   ```

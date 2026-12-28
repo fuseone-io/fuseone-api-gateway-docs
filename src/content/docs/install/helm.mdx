@@ -190,6 +190,10 @@ logstore:
 
 ## Production values
 
+Generate `FUSEONE_EVENT_GATEWAY_KEY` once with `openssl rand -hex 32` and store it for
+all releases that serve these Event APIs. If you already have published Event APIs,
+[redeploy their routes when introducing the key](/event-gateway/good-practices/#upgrading-existing-event-apis).
+
 ```bash
 helm install fuseone charts/fuseone -n fuseone \
   -f charts/fuseone/values-production.yaml \
@@ -198,7 +202,7 @@ helm install fuseone charts/fuseone -n fuseone \
   --set postgresql.enabled=false \
   --set postgresql.external.host="$DB_HOST" \
   --set backend.secrets.jwtSecret=$(openssl rand -hex 32) \
-  --set eventGateway.secrets.gatewayKey=$(openssl rand -hex 32) \
+  --set-string eventGateway.secrets.gatewayKey="$FUSEONE_EVENT_GATEWAY_KEY" \
   --set-string backend.secrets.dbPassword="$DB_PASS" \
   ...
 ```
@@ -212,7 +216,9 @@ starts without TLS.
 The Event Gateway needs `eventGateway.secrets.gatewayKey`, at least 32 characters, or
 `eventGateway.secrets.gatewayKeySecret`, an existing Secret with the key in `gateway-key`.
 The chart gives the same Secret to the data planes, which send the key with every Event API
-request. A release with data planes only takes the same value, or the same Secret.
+request. A release with data planes only takes the same value, or a Secret in its own
+namespace with that value. After changing the contents of an existing Secret, restart
+the Event Gateway and all data planes that read it.
 
 ## Images
 

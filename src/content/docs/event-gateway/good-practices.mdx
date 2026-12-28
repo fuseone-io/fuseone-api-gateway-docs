@@ -9,7 +9,9 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   says otherwise. Put [`key-auth`](/plugins/key-auth/), [`jwt-auth`](/plugins/jwt-auth/) or
   another [authentication plugin](/plugins/authentication/) on them: for all Event APIs at
   once with a [platform flow](/fuseone-gw/#platform-flows) on `/events/*`, which no Event
-  API can turn off, or per Event API in its `plugins`.
+  API can turn off, or per Event API in its `plugins`. For `key-auth`, set
+  `hide_credentials: true` so the client's API key stops at the gateway. The Event Gateway
+  uses the authenticated username.
 - **Allow only the consumers that need it.** Add [access rules](/event-gateway/protocols/#access-rules)
   to each Event API: a partner that only reads gets **Can Stream**, a device that only sends
   gets **Can Produce**.
@@ -81,14 +83,40 @@ description: Securing Event APIs, designing topics and keys, writing readers and
 - **Rotate secrets without downtime**: have your endpoint accept the old and the new secret,
   change the subscription's secret, then drop the old one.
 
+## Upgrading existing Event APIs
+
+Plan a maintenance window when upgrading from a version without the gateway key. The new
+Event Gateway returns 401 for requests on old routes until you replace them.
+
+1. Generate the key once with `openssl rand -hex 32`. Store it and set the same
+   `FUSEONE_EVENT_GATEWAY_KEY` on the Event Gateway and every data plane, including those
+   in separate releases.
+2. Upgrade the backend and roll out the Event Gateway and the data planes with that key.
+   A change to the environment alone leaves existing processes running with their old values.
+3. **Redeploy every published Event API in its original environment.** This writes the key
+   reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
+   the environment ID and the Event API ID. Run the following from the admin network.
+
+   ```bash
+   curl -fsS -X POST "$ADMIN_URL/api/kafka/event-apis/$EVENT_API_ID/deploy" \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "X-Environment-ID: $ENVIRONMENT_ID"
+   ```
+
+4. Verify a request through fuseone-gw as an authorized consumer for each Event API.
+
+For later key rotations, coordinate the restart of both services with the same new key.
+The routes already contain the reference, so you can leave them in place.
+
 ## Running it
 
 - **Replicas.** The Event Gateway keeps no state of its own: run two or more (the chart's
   default is 2, and 3 in `values-production.yaml`). Each SSE, WebSocket and REST consume
   session holds its own broker consumer: size memory and the brokers' connection limits for
   the concurrent readers you expect.
-- **Configuration.** `FUSEONE_EVENT_GATEWAY_KEY` is required, at least 32 characters, with
-  the same value on the data planes; without it the Event Gateway does not start.
+- **Configuration.** `FUSEONE_EVENT_GATEWAY_KEY` is required on both the Event Gateway
+  and the data planes. Use the same value with at least 32 characters, no surrounding
+  whitespace and no ASCII control characters.
   Environment variables set the port and the database: `SERVER_PORT`,
   `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`. An optional
   `config.yaml` in `/etc/event-gateway` sets `kafka.sse_keepalive_ms` (15000),

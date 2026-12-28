@@ -43,7 +43,11 @@ it and what each may do:
   **Can Stream** is closed. A WebSocket that loses **Can Produce** stays open, and its next
   publish answers an `error` frame.
 - **Rate limits are plugins.** Add [`limit-count`](/plugins/limit-count/) with
-  `"key": "consumer_name"` to the Event API's plugins for one limit per consumer.
+  `"key": "consumer_name"` to the Event API's plugins. Each route counts requests per
+  consumer. To share a counter across these routes, choose a `group` unique to this Event
+  API. Local counters are per data plane. Use Redis for a shared quota across replicas.
+  The plugin counts the HTTP request that opens a WebSocket. It does not count individual
+  messages on that connection.
 
 The Event Gateway also takes only requests that come through the gateway: each Event API
 route sends the key set in `FUSEONE_EVENT_GATEWAY_KEY`. A request without it answers 401.

@@ -92,6 +92,9 @@ set +a`.
 
 ## Gateway settings
 
+If you already have published Event APIs, [redeploy their routes when introducing the
+gateway key](/event-gateway/good-practices/#upgrading-existing-event-apis).
+
 The `fuseone-gw` service is configured with `FUSEONE_GW_*` environment variables, one per
 command-line option (`fuseone-gw --help` lists them all). Compose sets:
 
