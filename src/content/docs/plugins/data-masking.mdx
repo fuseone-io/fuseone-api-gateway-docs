@@ -74,6 +74,52 @@ booleans are masked as their text (`42`, `true`).
 | `rules[].visible_chars` | `4` | Bytes left visible at the end with `partial`, `1` or more |
 | `content_types` | `["application/json"]` | Response types to mask; each matches when the response's `Content-Type` contains it |
 | `enabled_for_debug` | `false` | When true, requests with an `X-FuseOne-Debug` header get the body unmasked |
+| `max_body_size` | `67108864` (64 MiB) | Largest document masked, in bytes, as received and once decoded: `1` to `67108864`. See [Size limit](#size-limit) |
+
+## Size limit
+
+The plugin masks whole documents only: it never sends part of a body unmasked.
+`max_body_size` bounds the document twice, once as the upstream sends it
+(compressed, when it is) and once decoded. Plain answers count too.
+
+| The answer | What the client gets |
+| --- | --- |
+| Within the limit, received and decoded | The masked document |
+| `Content-Length` over the limit | HTTP 502 with an empty body. The headers have not gone yet |
+| Chunked, and longer than the limit | The status the upstream sent, often 200, and an empty body. The headers are already gone |
+| Compressed, and longer than the limit once decoded | The same: the status already sent, and an empty body |
+| An encoding the plugin does not decode (`compress`, stacked encodings) | HTTP 502 with an empty body |
+
+`HEAD` requests and 204 and 304 answers carry no body, so their `Content-Length` is
+never refused.
+
+When several plugins of the route read the body, the smallest limit of the masking
+ones applies, whichever plugin reads first.
+[response-rewrite](/plugins/response-rewrite/) filters (priority 899) and the
+[script](/plugins/script/) `body` phase (400) run before data-masking (110). Their own
+limits (`max_resp_body_size`, `max_body_size`) still apply to what they read. A body
+that response-rewrite replaces with a literal `body` is not the upstream's: the
+upstream's size does not matter then, and data-masking masks the replacement.
+
+### Memory
+
+The plugin holds the received body, decodes it, parses it into a tree and writes the
+result. The tree costs most. These figures are peak memory over idle for one gateway
+process (release build), from one answer, then several at once:
+
+| Answer | One | Four at once | Sixteen at once |
+| --- | --- | --- | --- |
+| 8 MiB of small objects | 78 MiB | 266 MiB | 728 MiB |
+| 32 MiB of small objects | 316 MiB | 978 MiB | 2.9 GiB |
+| 60 MiB of small objects, plain or gzip | 590 MiB | 2.3 GiB | |
+| 60 MiB in one long string | 240 MiB | 728 MiB | |
+| 100 MiB with `Content-Length`, refused | 0 | 0 | |
+| 100 MiB chunked, discarded at 64 MiB | | 632 MiB | |
+
+Budget about 10 times `max_body_size` for each answer masked at the same time, and
+set `max_body_size` close to the largest document the route returns. A
+`Content-Length` that is refused costs nothing. A chunked body past the limit is held up to the
+limit, then dropped.
 
 ## Examples
 
@@ -112,6 +158,19 @@ The client gets:
 {"contacts":[{"email":"m****@example.com","phone":"+55 1* *****-4321"}],"cpf":"************00","name":"Maria Silva","password_hash":"[REDACTED]"}
 ```
 
+A small lookup API: documents over 1 MiB are refused rather than masked:
+
+```json
+{
+  "plugins": {
+    "data-masking": {
+      "rules": [{ "path": "$.cpf", "strategy": "partial", "visible_chars": 2 }],
+      "max_body_size": 1048576
+    }
+  }
+}
+```
+
 Stable pseudonyms for an analytics export, on JSON and on a vendor type:
 
 ```json
@@ -136,8 +195,9 @@ Stable pseudonyms for an analytics export, on JSON and on a vendor type:
   plugin cannot mask an unexpected format or a misspelled field.
 - `hash` is unsalted SHA-256: values with few possibilities (CPFs, phone numbers) can be
   recovered by trying them all. Use it for joining records, not for secrecy.
-- The whole body is held in memory. Keep the plugin off routes with large downloads or
-  streams; scope `content_types` tightly.
+- The whole body is held in memory, and parsing costs several times its size (see
+  [Memory](#memory)). Set `max_body_size` to what the route really returns, keep the
+  plugin off routes with large downloads or streams, and scope `content_types` tightly.
 - Point paths at text or numbers. A path that reaches an object or array replaces it
   with a string.
 - Test each rule against a real answer: a typo in a path masks nothing and raises no
@@ -145,16 +205,27 @@ Stable pseudonyms for an analytics export, on JSON and on a vendor type:
 
 ## Observability
 
-There are no plugin metrics. Check the warning log for decoding errors and invalid JSON.
+The gateway's metrics endpoint reports every body that response plugins read
+(data-masking, response-rewrite filters, the script `body` phase, xml-json):
+
+| Metric | Labels | What it counts |
+| --- | --- | --- |
+| `fuseone_gw_response_body_discarded_total` | `reason` | Bodies not sent: `too_large` (as received), `decoded_too_large`, `unsupported_encoding`, `undecodable` |
+| `fuseone_gw_response_body_size_bytes` | `stage` | Histogram of sizes, `received` (as held: at most the limit and one byte) and `decoded`, 1 KiB to 64 MiB |
+| `fuseone_gw_response_body_buffered_bytes` | | Response bytes held right now |
+
+A rising `too_large` or `decoded_too_large` count means clients get empty bodies:
+raise `max_body_size` or fix the upstream. Each discard is logged as a warning with
+its reason, never with the content. Invalid JSON is logged as a warning too, and
+forwarded unmasked.
 
 ## Limits and differences
 
 - While masking is active, an unsupported encoding or multiple encodings produce
   HTTP 502 with an empty body. If decoding fails after the headers go out, the
   client receives an empty body with the status already sent, possibly HTTP 200.
-- Input is limited to 64 MiB before and after decompression, including plain
-  responses. A smaller limit on an earlier filter can take effect first.
-  An oversized body is discarded. Allow extra memory for parsing and rewriting JSON.
+- A document over `max_body_size` (64 MiB at most) is discarded whole, before or
+  after decompression, plain answers included. See [Size limit](#size-limit).
 - The masked JSON is written by serde: keys come out sorted and numbers stay exact. The
   Lua plugin's cjson kept 14 significant digits and wrote keys in hash order.
 - Paths support field names and array wildcards. Indexes such as `[0]`, filters
