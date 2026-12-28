@@ -251,6 +251,7 @@ it QuickJS's JSON parse and stringify).
   fit `max_body_size`. A decoding failure or overflow leaves an empty body with
   the status already sent. Plain responses without masking are truncated at the limit.
 - When [data-masking](/plugins/data-masking/) is active, it rejects unsupported
-  or stacked encodings with HTTP 502 and discards oversized bodies.
+  or stacked encodings with HTTP 502 and discards bodies over its
+  [`max_body_size`](/plugins/data-masking/#size-limit).
 - `r.path` is the client's path: a rewrite by [proxy-rewrite](/plugins/proxy-rewrite/) or
   `setPath` changes what goes upstream, not `r.path`.

@@ -151,8 +151,10 @@ Rewrite internal hostnames in plain or compressed HTML or JSON bodies.
   `max_resp_body_size`. If decoding fails or exceeds the limit, the gateway
   sends an empty body with the status already sent. For plain responses without
   active masking, the filter sees only the first `max_resp_body_size` bytes.
-- When [data-masking](/plugins/data-masking/) is active, its limit also applies.
-  It rejects unsupported or stacked encodings with HTTP 502 before sending headers.
+- When [data-masking](/plugins/data-masking/) is active, its
+  [`max_body_size`](/plugins/data-masking/#size-limit) also applies. It refuses a
+  longer `Content-Length` and unsupported or stacked encodings with HTTP 502 before
+  sending headers.
 - Regular expressions use Rust's `regex` engine: linear time, no lookaround and no
   backreferences. Without the `u` option, `\w` and other classes are ASCII, as in PCRE.
 - `body` is sent as written: it does not resolve `$var`.
