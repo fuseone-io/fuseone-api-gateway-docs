@@ -102,8 +102,8 @@ Event Gateway returns 401 for requests on old routes until you replace them.
    [internal token](/install/upgrading/#event-gateway-internal-token).
 2. Upgrade the backend and roll out the Event Gateway and the data planes with that key.
    A change to the environment alone leaves existing processes running with their old values.
-3. **Redeploy every published Event API in its original environment.** This writes the key
-   reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
+3. **Redeploy every published Event API in each environment it is deployed in.** This
+   writes the key reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
    the environment ID and the Event API ID. Run the following from the admin network.
 
    ```bash
@@ -153,10 +153,27 @@ The routes already contain the reference, so you can leave them in place.
 - **Connections.** Changes apply on every replica without a restart, and end the sessions
   open on the connection. See
   [Kafka and NATS](/event-gateway/kafka-and-nats/#changing-a-connection).
-- **Environments.** An Event API is deployed in one environment at a time, the one selected
-  in the console when you deploy. To move it, **Undeploy** it with the old environment
-  selected, then select the new one and **Deploy**. Undeploy an Event API before deleting
-  it, so its routes go too.
+
+### Environments and promotion
+
+An Event API is defined once, and deployed per environment: the connection, the topic and
+the protocol switches are the same everywhere; the routes are not.
+
+- **Deploy** and **Undeploy** act on the environment selected in the console
+  (`X-Environment-ID` with the admin API). Each environment keeps its own routes, the
+  settings they were built from, and who deployed them when. **Redeploy** applies a change
+  of plugins, context path or protocols to the selected environment only.
+- The Event API is **active**, and served by the Event Gateway, while it is deployed in
+  at least one environment. Turning a protocol off in its settings applies everywhere at
+  once (the Event Gateway answers 403); turning one on takes a deploy in each environment.
+- **Promote to…**, on the Event API's page, requests a promotion to another environment,
+  reviewed and executed under **Promotions** as an API's. It deploys in the target the
+  routes as the source has them, and can be rolled back. It takes `kafka:write` as well
+  as `apis:write`.
+- **The slug stays** while the Event API is deployed anywhere, since the routes map it to
+  the topic: undeploy it everywhere before changing it.
+- **Deleting** an Event API removes its routes in every environment, then the Event API.
+  A connection that Event APIs use is not deleted: the answer, 409, names them.
 
 ### Settings
 

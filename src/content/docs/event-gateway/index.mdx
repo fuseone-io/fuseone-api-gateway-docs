@@ -36,7 +36,9 @@ clients directly. See [delivery guarantees](/event-gateway/kafka-and-nats/#deliv
 2. **Deploy** publishes one gateway route per protocol in the environment selected in the
    console, for example `/events/orders/produce` and `/events/orders/stream`. Each route
    points at the Event Gateway, with the Event API's plugins (authentication, rate limits)
-   and the key the Event Gateway requires.
+   and the key the Event Gateway requires. Each environment has its own deployment, and a
+   [promotion](/event-gateway/good-practices/#environments-and-promotion) takes one to
+   the next.
 3. The Event Gateway reads Event APIs, webhooks and schemas from PostgreSQL and follows
    their changes as they are saved, with no restart.
 4. Clients call the gateway. The gateway authenticates them, then forwards to the Event
