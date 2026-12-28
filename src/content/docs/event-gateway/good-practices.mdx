@@ -29,8 +29,10 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   holds a broker consumer.
 - **Authenticate browsers' WebSockets with a token**, in the query string or a header, rather
   than a cookie, so another site cannot open a connection with the user's cookie.
-- **Keep the brokers private.** Connections to Kafka are not encrypted yet: run the Event
-  Gateway on the brokers' network and use SCRAM. For NATS, use `tls://` URLs.
+- **Encrypt the broker connections.** Use `SASL_SSL` with SCRAM for Kafka and TLS for
+  NATS, with the brokers' CA when their certificates are private, and a client certificate
+  where the brokers ask for one. Keep `PLAINTEXT` and `SASL_PLAINTEXT` for isolated
+  networks.
 - **Restrict who manages events.** `kafka:read` and `kafka:write` reach connections,
   credentials and webhook secrets: give them to the people who run event integrations only.
 
