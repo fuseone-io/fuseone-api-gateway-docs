@@ -164,7 +164,12 @@ the protocol switches are the same everywhere; the routes are not.
 - **Deploy** and **Undeploy** act on the environment selected in the console
   (`X-Environment-ID` with the admin API). Each environment keeps its own routes, the
   settings they were built from, and who deployed them when. **Redeploy** applies a change
-  of plugins, context path or protocols to the selected environment only.
+  of policies, context path or protocols to the selected environment only. Until then, the
+  Event API's page says the selected environment's deployment is outdated (`outdated` on
+  each deployment, with the admin API).
+- An Event API's **Policies** (its `plugins`) are an object of plugin configurations, each
+  one an object (`{}` takes the plugin's defaults). `proxy-rewrite` is refused with 400
+  `INVALID_PLUGINS`, because the routes set their own to reach the Event Gateway.
 - The Event API is **active**, and served by the Event Gateway, while it is deployed in
   at least one environment. Turning a protocol off in its settings applies everywhere at
   once (the Event Gateway answers 403); turning one on takes a deploy in each environment.
