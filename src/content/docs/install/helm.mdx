@@ -158,9 +158,13 @@ Planes** page): its stream ends at once.
 | `controlPlane.geoipDownloadURL` | MaxMind's downloads | Where the control plane fetches GeoIP databases for the data planes |
 | `logstore.enabled` | `false` | Run the [log store](/fuseone-gw/log-store/#kubernetes-and-openshift) |
 
-The data plane pods run as the distroless non-root user (65532) with a read-only root
-file system. On OpenShift, set `gateway.podSecurityContext` (and the control plane's and
-log store's) to `{}` so the restricted SCC assigns the user.
+The backend, console, event gateway, control plane, data plane and log store pods run as
+the distroless non-root user (65532) with a read-only root file system, no privilege
+escalation and no capabilities. The backend
+writes backups into an `emptyDir` on `/tmp`, and the console keeps the Next.js cache in an
+`emptyDir` on `/app/.next/cache`. On OpenShift, set each component's `podSecurityContext`
+(`backend`, `frontend`, `eventGateway`, `controlPlane`, `gateway`, `logstore`) to `{}` so
+the restricted SCC assigns the user.
 
 ## Production values
 
@@ -184,14 +188,25 @@ starts without TLS.
 
 ## Images
 
-| Image | Contents |
-| --- | --- |
-| `devopsfuseone/fuseone-api-gateway-backend` | Backend |
-| `devopsfuseone/fuseone-api-gateway-frontend` | Admin Console |
-| `devopsfuseone/fuseone-developer-portal` | Developer Portal |
-| `devopsfuseone/fuseone-event-gateway` | Event Gateway |
-| `devopsfuseone/fuseone-control-plane` | Control plane: the backend Dockerfile's `control-plane` target |
-| `devopsfuseone/fuseone-gw` | fuseone-gw, the data plane and the log store: `gateway/Dockerfile` |
+| Image | Contents | Runtime base |
+| --- | --- | --- |
+| `devopsfuseone/fuseone-api-gateway-backend` | Backend | `distroless/static-debian12:nonroot` |
+| `devopsfuseone/fuseone-api-gateway-frontend` | Admin Console | `distroless/nodejs22-debian12:nonroot` |
+| `devopsfuseone/fuseone-developer-portal` | Developer Portal | `distroless/nodejs22-debian12:nonroot` |
+| `devopsfuseone/fuseone-event-gateway` | Event Gateway | `distroless/static-debian12:nonroot` |
+| `devopsfuseone/fuseone-control-plane` | Control plane: the backend Dockerfile's `control-plane` target | `distroless/static-debian12:nonroot` |
+| `devopsfuseone/fuseone-gw` | fuseone-gw, the data plane and the log store: `gateway/Dockerfile` | `distroless/cc-debian13:nonroot` |
+
+The bases come from `gcr.io/distroless`, pinned by digest. The images have no shell or
+package manager, and their probes are HTTP or TCP. To debug a pod, attach an ephemeral
+container with the tools you need:
+
+```bash
+kubectl debug -it <pod> --image=busybox --target=<container>
+```
+
+For a shell inside an image, rebuild it on its base's `:debug-nonroot` tag, which adds
+busybox.
 
 The control plane and fuseone-gw images are not on Docker Hub yet. Build them from the
 repository, push them to your registry and set `controlPlane.image.repository`,
