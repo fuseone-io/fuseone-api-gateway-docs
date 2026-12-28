@@ -61,10 +61,11 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   Reset** says, and Kafka keeps each group's offsets until its retention expires.
 - **One group per reader that needs everything.** Readers in one group share the messages.
   Ten dashboards that each show every order need ten groups, or one group each per user.
-- **Expect gaps; make processing idempotent.** The HTTP protocols deliver
-  [at most once](/event-gateway/kafka-and-nats/#delivery-guarantees). Treat events as
-  notifications and read the current state from its source when it matters. Recognize a
-  message you saw by `partition` and `offset`.
+- **Expect repeats; make processing idempotent.** With a named group, SSE, WebSocket and
+  REST consume deliver [at least once](/event-gateway/kafka-and-nats/#delivery-guarantees):
+  after a reconnection a few messages can come again. Recognize a message you saw by
+  `partition` and `offset`. Without a group, and on NATS Core, a reader only gets what
+  arrives while it is connected.
 - **Reconnect with backoff.** `EventSource` reconnects by itself. For WebSockets, wait a
   little longer after each failure, up to about 30 seconds, with some randomness.
 - **Keep REST consume calls short**: a `timeout_ms` of a few seconds, well under the

@@ -131,9 +131,10 @@ What the HTTP protocols promise, and what they do not:
 | --- | --- |
 | **Produce** (Kafka, JetStream) | A `201` means the broker stored the message. On a timeout or `502`, it may or may not be stored: retry, and let readers ignore duplicates |
 | **Produce** (NATS Core) | None: a message no one listens to is gone |
-| **SSE, WebSocket, REST consume** | **At most once.** Positions are committed as the Event Gateway fetches. Messages fetched but not delivered, because the client disconnected or a consume call ended, are not sent again to that group |
+| **SSE, WebSocket, REST consume** (Kafka, JetStream) | **At least once, with a named group.** The group moves past a message once it was written to the client: the SSE or WebSocket frame, or the whole REST consume response. A reader that reconnects with the same group gets what it did not receive, and may get again a few messages it did, since positions are committed every few seconds. Without a group, each connection has a group of its own, and nothing resumes |
+| **NATS Core** | At most once: only connected readers get a message |
 | **Webhooks** | At most once per subscription: after the last failed attempt, or while the circuit is open, the message is not sent again |
-| **Order** | Kept per partition for SSE, WebSocket and REST consume. Webhook deliveries run concurrently and can arrive out of order |
+| **Order** | Kept per partition for SSE, WebSocket and REST consume on Kafka. JetStream sends messages that come back to a group after the new ones, so after a reconnection they can arrive out of order. Webhook deliveries run concurrently and can arrive out of order |
 
 The HTTP protocols suit live views, notifications and integrations that tolerate a gap or
 can catch up from a source of truth. A service that must process every message exactly
