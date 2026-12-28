@@ -94,3 +94,19 @@ PostgreSQL when it starts, and older replicas may keep answering HTTP 200 on
 For this release only, Event API creation and updates still accept `apisix_plugins` as an
 input alias; sending both spellings answers HTTP 400. The alias goes away in the next
 release, so update your clients now.
+
+## Kafka and NATS connections
+
+From this release, a connection's security settings decide how the Event Gateway and the
+console reach the brokers:
+
+- `SSL`, `SASL_SSL` and NATS TLS (the switch or a `tls://` URL) connect with TLS 1.2 or
+  later and verify the server's certificate. Brokers with a private or self-signed
+  certificate need their CA in the connection's **CA certificate**.
+- Migration 000056 moves connections that authenticated with SASL under `PLAINTEXT` or
+  `SSL` to `SASL_PLAINTEXT` or `SASL_SSL`, and clears SASL settings no client used.
+- A connection set to `SASL_PLAINTEXT` or `SASL_SSL` without a mechanism, a username and a
+  password no longer connects. Complete it in the console.
+
+Check each connection under **Event Gateway**, then **Manage Connections**, after the
+upgrade.
