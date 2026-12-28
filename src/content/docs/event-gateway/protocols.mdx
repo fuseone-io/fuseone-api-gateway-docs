@@ -223,9 +223,12 @@ ws.onopen = () => ws.send(JSON.stringify({ action: "publish", value: { text: "he
 ## Webhooks
 
 With **Webhook** on, the Event Gateway consumes the topic and posts each message to every
-active webhook subscription of the Event API.
+active webhook subscription of the Event API. Each message is first recorded in the
+delivery log, one delivery per subscription, and only then acknowledged; senders on every
+replica post the recorded deliveries. A delivery survives a restart and is sent at least
+once.
 
-<Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message passes the subscription's filter and circuit breaker and is posted to your URL; on an error it is retried after 10 and 30 seconds, and each attempt is recorded in the delivery log" />
+<Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message that passes a subscription's filter is recorded in the delivery log in PostgreSQL; senders on every replica post the due deliveries to your URL, skipping them while the circuit is open; on an error a delivery is retried after 10, 30 and 90 seconds" />
 
 ### Subscriptions
 
@@ -238,11 +241,17 @@ Add them on the Event API's page, under **Webhook Subscriptions**, or with the a
 | `secret` | none | Signs each delivery (below) |
 | `filter_expression` | none | Sends only the messages that match (below) |
 | `circuit_breaker_threshold` | `5` | Consecutive failed messages that pause the subscription |
-| `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects. Admin API only |
-| `retry_policy` | `{"max_attempts": 3, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the wait before each retry. Admin API only |
-| `is_active` | `true` | Paused subscriptions receive nothing |
+| `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects (below) |
+| `retry_policy` | `{"max_attempts": 4, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the waits between them (below) |
+| `ordered` | `false` | Sends one message at a time per message key (below) |
+| `is_active` | `true` | Messages that arrive while it is off are recorded as skipped |
 
 A new subscription receives the messages that arrive after it is added, not older ones.
+
+`headers` holds up to 32 headers. The Event Gateway sets `Content-Type`, `User-Agent`,
+`X-Delivery-ID`, `X-Event-API-ID` and `X-Webhook-Signature-256` itself, and HTTP sets
+`Host`, `Content-Length` and the connection headers: those names are refused, and so are
+values with line breaks or other control characters, or over 4096 characters.
 
 ### The request
 
@@ -300,18 +309,49 @@ def orders():
 
 - A delivery succeeds on any `2xx` answer within 30 seconds. Anything else, a timeout or a
   connection error, fails the attempt.
-- `max_attempts` counts every attempt, the first included. The wait before retry *n* is
-  `backoff_seconds[n-1]`, the last value repeating when the list is shorter. With the
-  default policy: an attempt, 10 seconds, an attempt, 30 seconds, a last attempt.
-- After the last attempt the delivery is **failed** and the message is not sent again.
-- After `circuit_breaker_threshold` failed messages in a row the circuit **opens**: the
-  subscription's messages are skipped for 5 minutes, then one delivery is tried, and a
-  success closes the circuit. **Reset Circuit Breaker** on the console closes it at once.
-- Deliveries run concurrently: two messages can arrive out of order. Use `partition`
-  and `offset`, or a version in the value, if order matters to you.
+- `max_attempts` counts every attempt, the first included, from 1 to 20. The wait before
+  retry *n* is `backoff_seconds[n-1]`, the last value repeating when the list is shorter:
+  1 to 20 waits, each from 1 to 86400 seconds. With the default policy: an attempt,
+  10 seconds, an attempt, 30 seconds, an attempt, 90 seconds, a last attempt.
+- Retries wait in the delivery log, not in memory: a restart or a new replica picks them
+  up. A replica that stops while posting leaves the delivery to another after 2 minutes,
+  so your endpoint can receive it twice, with the same `X-Delivery-ID`.
+- After the last attempt the delivery is **failed**.
+- After `circuit_breaker_threshold` deliveries in a row failed for good, the circuit
+  **opens**: the subscription's deliveries are **skipped** for 5 minutes, then one is sent
+  as a test. A success closes the circuit; a failure opens it for 5 more minutes.
+  **Reset Circuit Breaker** on the console closes it at once.
 
-The **Delivery Log** of each subscription lists each message's status, attempts, last
-HTTP status and error.
+### Order
+
+Without `ordered`, deliveries go out in parallel, and a retry lets later messages pass:
+use `partition` and `offset`, or a version in the value, if order matters to you.
+
+With `ordered` on, a subscription sends one message at a time per message key, in the
+order received: a message waits until the one before it with the same key was delivered,
+failed or skipped. Messages without a key share one line per subscription. A failing
+endpoint holds up the following messages of the key for the whole retry policy, so keep
+the policy short on ordered subscriptions.
+
+### The delivery log
+
+The **Delivery Log** of each subscription lists each message's delivery:
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Waiting for its first attempt or its next one |
+| `success` | Your endpoint answered `2xx` |
+| `failed` | All attempts failed; the last HTTP status and error are shown |
+| `skipped` | Not sent, with the reason: `subscription_inactive` or `circuit_open` |
+
+**Retry** sends a failed or skipped delivery again, with the policy's attempts anew (on an
+ordered subscription, before the later messages of its key). Deliveries recorded before
+the upgrade to this version did not keep their message and show `no_payload`: they cannot
+be retried.
+
+The delivery log keeps the message of each pending, failed or skipped delivery, and drops
+it once delivered. Finished deliveries are deleted after 7 days; set
+`WEBHOOK_DELIVERY_RETENTION_DAYS` (1 to 365) on the Event Gateway to change it.
 
 ### Filters
 

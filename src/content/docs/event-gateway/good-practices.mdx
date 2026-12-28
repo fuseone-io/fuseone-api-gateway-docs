@@ -82,10 +82,12 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   delivery that takes over 30 seconds counts as failed and is retried.
 - **Deduplicate by `X-Delivery-ID`.** A retry after a timeout can deliver a message you
   already handled.
-- **Do not rely on order.** Deliveries run concurrently. Compare a version or timestamp in
-  the value before applying an older event over a newer one.
+- **Ask for order only where it matters.** Deliveries run in parallel unless the
+  subscription is [ordered](/event-gateway/protocols/#order). Otherwise, compare a version
+  or timestamp in the value before applying an older event over a newer one.
 - **Watch the delivery log and the circuit.** A subscription whose circuit opened skips
-  messages for 5 minutes at a time. Fix the endpoint, then **Reset Circuit Breaker**.
+  messages for 5 minutes at a time. Fix the endpoint, **Reset Circuit Breaker**, then
+  **Retry** the failed and skipped deliveries you need.
 - **Rotate secrets without downtime**: have your endpoint accept the old and the new secret,
   change the subscription's secret, then drop the old one.
 
@@ -172,5 +174,6 @@ range, and names the variable.
 | `KAFKA_SESSION_TIMEOUT_MS` | `30000` | 1000 to 3600000 | Session timeout of the Kafka consumer groups. The brokers bound it with `group.min.session.timeout.ms` and `group.max.session.timeout.ms` |
 | `KAFKA_HEARTBEAT_MS` | `3000` | 100 up to the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
 | `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
+| `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
 
 The `KAFKA_*` settings apply to Kafka connections only. They take effect at startup.

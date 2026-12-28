@@ -162,3 +162,28 @@ on it. You no longer restart the Event Gateway after a change.
 - Every setting can also come from the environment, such as `KAFKA_SSE_KEEPALIVE_MS`.
 - The 000058 down script removes the notification. Run it before rolling the backend back
   past this release, and restart the Event Gateway after connection changes again.
+
+## Durable webhook deliveries
+
+Migration 000059 turns the webhook delivery log into the Event Gateway's queue: each
+message is recorded for each subscription, with the message, before it is acknowledged,
+and [retries](/event-gateway/protocols/#retries-and-failures) wait in the database
+instead of in memory.
+
+- Upgrade the backend first, then roll out the Event Gateway. A replica of the previous
+  release still running finishes the deliveries it started; the deliveries it records
+  have no message, and the new replicas mark them `skipped` with `no_payload`
+  instead of sending them.
+- The migration rewrites `webhook_deliveries` to add its new columns, and locks it while
+  it runs: on a large delivery log, run it in a quiet moment.
+- Deliveries left pending by the previous release, and the failed ones, cannot be retried:
+  they kept no message. The migration marks them `failed` with the reason `no_payload`.
+- New subscriptions default to 4 attempts, 10, 30 and 90 seconds apart. Existing ones
+  keep their policy: `max_attempts` counts every attempt, as before.
+- Finished deliveries are now deleted after 7 days
+  (`WEBHOOK_DELIVERY_RETENTION_DAYS`). Copy out any history you want to keep before the
+  rollout.
+- The admin API now refuses headers the Event Gateway sets itself, and invalid header
+  names or values, on create and update. Subscriptions already stored keep theirs.
+- The 000059 down script removes the new columns and the messages kept in them. Pending
+  deliveries are then lost: let them finish first.
