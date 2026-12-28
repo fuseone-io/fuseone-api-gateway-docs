@@ -164,7 +164,14 @@ export const sidebar = [
   },
   {
     label: "Event Gateway",
-    items: [{ label: "Kafka and NATS as APIs", slug: "event-gateway" }],
+    items: [
+      { label: "What is the Event Gateway?", slug: "event-gateway" },
+      { label: "Quick start", slug: "event-gateway/quick-start" },
+      { label: "Protocols", slug: "event-gateway/protocols" },
+      { label: "Kafka and NATS", slug: "event-gateway/kafka-and-nats" },
+      { label: "Good practices", slug: "event-gateway/good-practices" },
+      { label: "Use cases", slug: "event-gateway/use-cases" },
+    ],
   },
   {
     label: "Observability",

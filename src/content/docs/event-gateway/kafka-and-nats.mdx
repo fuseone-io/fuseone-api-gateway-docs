@@ -1,0 +1,131 @@
+---
+title: Kafka and NATS
+description: How the Event Gateway connects to Kafka, NATS Core and NATS JetStream, how consumer groups, offsets and JetStream streams work, and what each protocol guarantees about delivery and order.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+An Event API uses one **connection**: a Kafka cluster or a NATS server. Several Event APIs
+can share a connection. Add connections in the console under **Event Gateway**, then
+**Manage Connections**, or with the admin API (`/api/kafka/connections`).
+
+## Kafka
+
+| Field | Description |
+| --- | --- |
+| **Brokers** | Bootstrap servers, `host:port`, comma separated, as the Event Gateway reaches them |
+| **Security Protocol** | `PLAINTEXT`, or `SASL_PLAINTEXT` with a username and password |
+| **SASL Mechanism** | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
+
+<Aside type="caution">
+The Event Gateway does not encrypt its connections to Kafka brokers yet. Run it on the
+brokers' private network, and prefer SCRAM, which never sends the password itself.
+</Aside>
+
+- **Topics.** The Event API names one topic. Create it beforehand with the partitions,
+  replication and retention you need. The Event Gateway does not create topics; a broker
+  that allows automatic creation creates one with its defaults on first use.
+- **Keys and partitions.** The producer hashes the key to choose the partition, as Kafka's
+  own clients do. Messages with the same key go to the same partition and stay in order.
+  Without a key, messages spread over the partitions.
+- **Producing** waits for the in-sync replicas, with an idempotent producer: a `201` means
+  the cluster has the message.
+- **Size.** One message can be about 1 MB, and no more than the topic's
+  `max.message.bytes`.
+
+### Consumer groups
+
+Every reader belongs to a Kafka consumer group. The group's name is the Event API's
+**Consumer Group Prefix** (`fuseone-eg` by default), the protocol, and the name you give:
+
+| Protocol | Group |
+| --- | --- |
+| REST consume, `group_id: export` | `fuseone-eg-rest-export` |
+| SSE, `?group=dashboard` | `fuseone-eg-sse-dashboard` |
+| WebSocket, `?group=room-7` | `fuseone-eg-ws-room-7` |
+| SSE or WebSocket without `group` | `fuseone-eg-sse-` or `fuseone-eg-ws-` and 8 random characters: one group per connection |
+| Webhooks | `fuseone-eg-webhook-` and the start of the Event API's id |
+
+- A group keeps its **position** (its committed offsets). A reader that comes back with the
+  same name continues where the group stopped.
+- **Auto Offset Reset** (`latest` by default, or `earliest`), or `?offset=earliest`,
+  only decides where a **new** group starts. A group that has a position keeps it.
+- Readers in the same group **share** the partitions: each message goes to one of them.
+  For every reader to get every message, give each one its own group.
+- Groups do not span protocols: an SSE reader and a REST consumer with the same name are
+  two groups.
+- Two Event APIs on the same topic with the same prefix share a group when readers use the
+  same name. Give each Event API its own prefix.
+
+The Event API's page lists its groups under **Consumer Groups**, with their members and
+the lag of each partition. **Reset Offsets** moves a group to the start (`earliest`) or
+the end (`latest`) of the topic. Reset a group while none of its readers is connected.
+
+## NATS
+
+| Field | Description |
+| --- | --- |
+| **NATS URLs** | `nats://host:4222`, comma separated. Use `tls://host:4222` for TLS, verified against the system's certificate authorities |
+| **Authentication Token** | A token, if the server uses token authentication |
+| **NKey Seed** | An NKey seed (`SU…`), for NKey authentication |
+| **Credentials File** | The path, inside the Event Gateway's container, of a `.creds` file (JWT and NKey) |
+| **JetStream** | On: persistent streams. Off: NATS Core |
+
+The Event API names a **subject**, such as `orders.created`. Use a concrete subject, without
+wildcards. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
+`partition` is always `0`.
+
+The Event Gateway reconnects to NATS by itself, every 2 seconds, for as long as the server
+is away.
+
+### NATS Core
+
+Core NATS keeps nothing. A message reaches only the readers connected when it is published.
+
+- Producing returns `offset: -1`: NATS does not confirm a publish.
+- SSE and WebSocket readers with the same `group` form a queue group and share messages.
+- A REST consume call only gets messages published while it waits.
+- **Consumer Groups** does not apply.
+
+Use it for signals that are worthless a moment later: cache invalidations, presence, live
+positions.
+
+### NATS JetStream
+
+JetStream keeps messages in a **stream**, and each group is a durable consumer.
+
+- **The stream.** The Event Gateway creates a stream for the subject the first time a
+  reader connects, if none exists: named after the subject in upper case with `.` turned
+  into `_` (`orders.created` → `ORDERS_CREATED`), kept on file for 7 days, one replica.
+  Until a stream exists, producing fails with `502`. In production, create the stream
+  yourself, with the retention and replicas you need, before you deploy the Event API.
+- **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
+  `-` and `_`; other characters become `_`). It keeps its position between connections.
+- **Where a new group starts.** `earliest` reads the whole stream. `latest` starts at the
+  last stored message, so a new reader first gets the newest message, then new ones.
+- **Producing** waits for the server's acknowledgement and returns the stream sequence as
+  `offset`.
+- **Reset Offsets** recreates the group's consumer at the start or the end of the stream.
+
+## Delivery guarantees
+
+What the HTTP protocols promise, and what they do not:
+
+| | Guarantee |
+| --- | --- |
+| **Produce** (Kafka, JetStream) | A `201` means the broker stored the message. On a timeout or `502`, it may or may not be stored: retry, and let readers ignore duplicates |
+| **Produce** (NATS Core) | None: a message no one listens to is gone |
+| **SSE, WebSocket, REST consume** | **At most once.** Positions are committed as the Event Gateway fetches. Messages fetched but not delivered, because the client disconnected or a consume call ended, are not sent again to that group |
+| **Webhooks** | At most once per subscription: after the last failed attempt, or while the circuit is open, the message is not sent again |
+| **Order** | Kept per partition for SSE, WebSocket and REST consume. Webhook deliveries run concurrently and can arrive out of order |
+
+The HTTP protocols suit live views, notifications and integrations that tolerate a gap or
+can catch up from a source of truth. A service that must process every message exactly
+once, with its own commits, should consume with a native Kafka or NATS client.
+
+## Changing a connection
+
+The Event Gateway reads Event APIs, webhooks and schemas again as soon as they are saved.
+A **connection** is read once: after you change its brokers, URLs, credentials or
+**Connection active**, restart the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
+or `docker compose restart event-gateway`).

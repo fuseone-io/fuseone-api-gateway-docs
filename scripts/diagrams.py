@@ -85,13 +85,23 @@ class Svg:
         self.text(x + 20, ty, title, size=19, weight=700, fill="#ffffff")
         if sub:
             self.text(x + 20, ty + 22, sub, size=13, fill="#ffffff", opacity=0.85)
-        px, py = x + 20, y + h - 44
+        # rows of pills, laid out from the bottom edge up
+        rows, row, used = [], [], 0
         for p in pills:
             pw = width_of(p, 13, 500) + 28
-            if px + pw > x + w - 16:
-                px, py = x + 20, py + 38
-            self.pill(px, py, p)
-            px += pw + 10
+            if row and used + pw > w - 36:
+                rows.append(row)
+                row, used = [], 0
+            row.append(p)
+            used += pw + 10
+        if row:
+            rows.append(row)
+        py = y + h - 16 - 28 - (len(rows) - 1) * 38
+        for row in rows:
+            px = x + 20
+            for p in row:
+                px += self.pill(px, py, p) + 10
+            py += 38
         return (x, y, w, h)
 
     def pill(self, x, y, label, fill="#ffffff", opacity=0.18, color=TEXT, mono=False):
@@ -412,6 +422,58 @@ def tracing():
     s.arrow([right(col), left(be)], "purple")
     s.text(530, 460, "Span: \u201cGET /orders/:id\u201d, status, attributes; fuseone-timing adds fuseone.rewrite_ms and plugin timings",
            size=13, fill=MUTED, anchor="middle")
+    return s
+
+
+# ---------------------------------------------------------------- event gateway
+
+
+@diagram("event-gateway")
+def event_gateway():
+    s = Svg(1180, 660, "Event Gateway", "Topics and subjects as HTTP APIs, published through the API Gateway")
+    s.legend([("blue", "HTTP"), ("purple", "Kafka or NATS"), ("green", "webhooks"), ("gray", "configuration")])
+    s.group(40, 110, 250, 360, "Clients")
+    apps = s.node(62, 158, 206, 70, "Apps and services", "REST produce, consume", "blue")
+    web = s.node(62, 248, 206, 70, "Browsers", "SSE stream, WebSocket", "blue")
+    dev = s.node(62, 338, 206, 70, "Devices", "REST produce", "blue")
+    g = s.gateway(360, 140, 280, 250, "fuseone-gw", "a route per protocol", pills=("key-auth", "jwt-auth", "limit-count", "cors"))
+    s.text(380, 222, "/events/orders/produce", size=13, fill="#ffffff", mono=True, opacity=0.9)
+    s.text(380, 242, "/events/orders/stream", size=13, fill="#ffffff", mono=True, opacity=0.9)
+    eg = s.node(760, 190, 200, 150, "Event Gateway", ":8090, private network", "purple", "the routes' upstream")
+    kafka = s.node(1010, 150, 140, 90, "Kafka", "topics", "purple")
+    nats = s.node(1010, 290, 140, 90, "NATS", "Core, JetStream", "purple")
+    partner = s.node(1000, 430, 150, 80, "Webhook URLs", "your services", "green")
+    s.group(40, 510, 760, 120, "Control plane")
+    con = s.node(62, 550, 280, 64, "Console and admin API", "Event APIs, deploy", "gray")
+    pg = s.node(420, 550, 280, 64, "PostgreSQL", "configuration, delivery log", "gray")
+    for n in (apps, web, dev):
+        s.arrow([right(n), (322, right(n)[1]), (322, 265), left(g)], "blue")
+    s.arrow([right(g), left(eg)], "blue")
+    s.arrow([right(eg, -40), (985, 225), (985, 195), left(kafka)], "purple", both=True)
+    s.arrow([right(eg, 40), (985, 305), (985, 335), left(nats)], "purple", both=True)
+    s.arrow([(930, 340), (930, 470), left(partner)], "green", "signed POST", at=0.62, label_dy=-10)
+    s.arrow([top(con), (202, 490), (500, 490), bottom(g)], "gray", "deploy: routes", at=0.55, dashed=True)
+    s.arrow([right(pg), (860, 582), bottom(eg, 0)], "gray", "LISTEN/NOTIFY", at=0.62, dashed=True, label_dy=-2)
+    return s
+
+
+@diagram("event-webhooks")
+def event_webhooks():
+    s = Svg(1180, 420, "Webhook delivery", "One consumer per Event API; each message is sent to each active subscription")
+    s.legend([("purple", "messages"), ("green", "delivery"), ("red", "failure")])
+    t = s.node(40, 150, 160, 84, "Topic", "Kafka or NATS", "purple")
+    c = s.node(250, 150, 190, 84, "Consumer group", "…-webhook-<id>", "purple")
+    f = s.node(510, 150, 180, 84, "Filter", "status == shipped", "amber")
+    cb = s.node(770, 150, 150, 84, "Circuit", "closed: send", "amber", "open: skip")
+    u = s.node(1000, 150, 140, 84, "Your URL", "2xx: delivered", "green")
+    s.arrow([right(t), left(c)], "purple")
+    s.arrow([right(c), left(f)], "purple")
+    s.arrow([right(f), left(cb)], "purple", "matches", label_dy=-12)
+    s.arrow([right(cb), left(u)], "green", "POST", label_dy=-12)
+    s.arrow([bottom(u), (1070, 300), (845, 300), bottom(cb)], "red", "error: retry after 10 s, 30 s", at=0.5, label_dy=-2)
+    s.text(590, 360, "Each attempt is in the delivery log. After the last attempt the message is marked failed and not sent again.",
+           size=13, fill=MUTED, anchor="middle")
+    s.text(590, 384, "Several consecutive failed messages open the circuit for 5 minutes.", size=13, fill=MUTED, anchor="middle")
     return s
 
 

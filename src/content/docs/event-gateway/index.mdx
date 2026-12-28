@@ -1,57 +1,81 @@
 ---
-title: Kafka and NATS as APIs
-description: The Event Gateway publishes Kafka topics and NATS subjects as REST, SSE, WebSocket and webhook APIs.
+title: What is the Event Gateway?
+description: The Event Gateway publishes Kafka topics and NATS subjects as HTTP APIs (REST produce and consume, Server-Sent Events, WebSocket and signed webhooks) behind the API Gateway's authentication, rate limits and tracing.
 ---
 
+import { Image } from "astro:assets";
+import eventGateway from "../../../assets/diagrams/event-gateway.svg";
+
 The Event Gateway lets any HTTP client produce and consume events, with no Kafka or NATS
-library. Each **Event API** maps a topic or subject to HTTP endpoints, and the API Gateway
-publishes them as routes, so authentication, rate limits and tracing apply as on any
-other API.
+library. Each **Event API** maps one Kafka topic or NATS subject to HTTP endpoints. The API
+Gateway, [fuseone-gw](/fuseone-gw/), publishes those endpoints as routes, so the callers
+go through the same authentication, rate limits and tracing as for any other API.
+
+<Image src={eventGateway} alt="Clients call fuseone-gw routes under /events; the gateway authenticates and limits them and forwards to the Event Gateway on a private network, which talks to Kafka or NATS and posts signed webhooks. The console deploys the routes, and the Event Gateway reads its configuration from PostgreSQL" />
+
+## When to use it
+
+- **Browsers and mobile apps need live data** that already flows through Kafka or NATS:
+  order status, prices, alerts. A browser cannot speak the Kafka protocol; it can open an
+  `EventSource` or a WebSocket.
+- **Partners or SaaS tools should receive events** without access to your brokers:
+  webhooks push each matching message to their URL, signed with a shared secret.
+- **Devices, scripts and legacy systems publish events** with one HTTP `POST`, with no
+  client library, no broker credentials and no network path to the brokers.
+- **One place to govern event access**: the same API keys, JWTs, rate limits and audit as
+  the REST APIs, instead of one ACL system per broker.
+
+It is not a replacement for native clients inside your platform. Services that process
+every message exactly once, in order, with their own commits, should use Kafka or NATS
+clients directly. See [delivery guarantees](/event-gateway/kafka-and-nats/#delivery-guarantees).
+
+## How it fits together
+
+1. In the console you add a **connection** (a Kafka cluster or a NATS server) and an
+   **Event API**: its slug, the topic or subject, and the protocols it offers.
+2. **Deploy** publishes one gateway route per protocol in the environment selected in the
+   console, for example `/events/orders/produce` and `/events/orders/stream`. Each route
+   points at the Event Gateway, with the Event API's plugins (authentication, rate limits).
+3. The Event Gateway reads Event APIs, webhooks and schemas from PostgreSQL and follows
+   their changes as they are saved, with no restart.
+4. Clients call the gateway. The gateway authenticates them, then forwards to the Event
+   Gateway, which produces to or consumes from the broker.
+
+The Event Gateway itself listens on port 8090 and should be reachable only from the API
+Gateway. See [good practices](/event-gateway/good-practices/#security).
 
 ## Backends
 
-| Backend | Authentication | Delivery |
+| Backend | Authentication to the broker | Delivery |
 | --- | --- | --- |
-| Apache Kafka | PLAINTEXT, SASL_SSL (SCRAM-SHA-256/512) | Persistent, log-based |
-| NATS Core | Plain, TLS, NKey | Fire-and-forget, at most once |
-| NATS JetStream | Plain, TLS, NKey | Persistent, at least once |
+| Apache Kafka | none, or SASL: PLAIN, SCRAM-SHA-256, SCRAM-SHA-512 | Persistent, log-based, consumer groups |
+| NATS Core | token, NKey, credentials file | Fire-and-forget, nothing kept |
+| NATS JetStream | token, NKey, credentials file | Persistent stream, durable consumers |
+
+Details, including how consumer groups and offsets work for each, are in
+[Kafka and NATS](/event-gateway/kafka-and-nats/).
 
 ## Protocols
 
-| Protocol | Endpoint | Use |
+| Protocol | Endpoint (default context path) | Use |
 | --- | --- | --- |
-| REST produce | `POST /events/{api}/produce` | Publish messages |
-| REST consume | `GET /events/{api}/consume` | Poll messages |
-| SSE | `GET /events/{api}/sse` | Stream messages with Server-Sent Events |
-| WebSocket | `WS /events/{api}/ws` | Send and receive on one connection |
-| Webhook | your URL | Push messages to external URLs, with retries and delivery tracking |
+| REST produce | `POST /events/{slug}/produce` | Publish one message |
+| REST consume | `POST /events/{slug}/consume` | Fetch up to 100 messages, for polling jobs |
+| Server-Sent Events | `GET /events/{slug}/stream` | Stream messages to browsers and services |
+| WebSocket | `GET /events/{slug}/ws` | Receive and publish on one connection |
+| Webhooks | your URL | Push each matching message, signed, with retries |
 
-## Try it
+Request and response formats, parameters and status codes are in
+[Protocols](/event-gateway/protocols/).
 
-Start Kafka and the Event Gateway with the `kafka` profile (or NATS with `nats`):
+## Where to go next
 
-```bash
-make infra-kafka
-```
-
-The Event Gateway listens on port 8090. Create an Event API in the Admin Console: it is
-published as a route of the API Gateway, fuseone-gw, like any other API. Then publish and
-stream through the gateway (port 9081 in the [development setup](/start/quick-start/),
-started with `make infra-gw`):
-
-```bash
-curl -X POST http://localhost:9081/events/orders/produce \
-  -H 'Content-Type: application/json' -d '{"order_id": 42}'
-curl -N http://localhost:9081/events/orders/sse
-```
-
-Clients never reach the Event Gateway directly: keep port 8090 on the private network, and
-let the gateway's plugins authenticate and limit the callers.
-
-## Use cases
-
-- **Fintech audit**: fire-and-forget logging with Kafka persistence for compliance.
-- **IoT telemetry**: devices publish over REST, backends consume over SSE.
-- **E-commerce notifications**: order events trigger webhooks to shipping and payment
-  services.
-- **Cache invalidation**: NATS pub/sub purges caches across services in real time.
+- [Quick start](/event-gateway/quick-start/): Kafka, an Event API and the first messages
+  in a few minutes.
+- [Protocols](/event-gateway/protocols/): the reference for each endpoint and for webhooks.
+- [Kafka and NATS](/event-gateway/kafka-and-nats/): connections, consumer groups, offsets
+  and what each backend guarantees.
+- [Good practices](/event-gateway/good-practices/): security, naming, consumers and
+  operations.
+- [Use cases](/event-gateway/use-cases/): complete examples, from live dashboards to partner
+  webhooks.
