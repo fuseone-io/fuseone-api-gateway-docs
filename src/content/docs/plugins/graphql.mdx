@@ -140,14 +140,20 @@ root expanded. Routes with a filter come before the flows on the same path witho
 one. A request the filter does not accept goes to those flows, or gets 404 if there are
 none.
 
-The gateway reads the operation from a GET's `query` and `operationName` arguments, or
-from a POST's `application/json` body (`query`, `operationName`) or
-`application/graphql` body, up to 1 MiB. With several operations, the one
+For a GET, the gateway reads the `query` and `operationName` arguments only when
+the request has no body and its Content-Type is neither `application/json` nor
+`application/graphql`. For a POST, it reads up to 1 MiB of `application/json`
+(`query`, `operationName`) or `application/graphql`. With several operations, the one
 `operationName` names applies. A request a server could read another way matches no
 filter. This covers several operations without `operationName`, a repeated `query` or
 `operationName`, a POST that also has them in its URL, a batch, and a document that is
-not valid GraphQL. Subscriptions cannot be filtered: the deploy refuses them with
-**422** `GRAPHQL_MATCH_INVALID`.
+not valid GraphQL.
+
+In `entrypoint.graphql`, use the exact field names `operation`, `name` and
+`root_fields`. An unknown field, an invalid name or an explicit `subscription`
+filter causes deployment to fail with **422** `GRAPHQL_MATCH_INVALID`.
+Selecting **Any** leaves the operation type unrestricted. An HTTP subscription
+can then match the name and root field conditions.
 
 The same variables work in route and platform flow `vars`, `_meta.filter`,
 `traffic-split` and the loggers. `graphql_root_fields` is a list: `has` tests that it

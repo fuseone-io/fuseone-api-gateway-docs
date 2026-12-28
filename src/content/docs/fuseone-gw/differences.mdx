@@ -109,7 +109,7 @@ operation they describe and when they are unset:
   operation the server will run could pass as the query.
 - **Unset** (as a missing header): several operations and no `operationName`, a
   repeated `query` or `operationName`, a POST that also has them in its URL, a GET with
-  a body, a batch, or a document that does not parse. The document is parsed as the
+  a body or a GraphQL media type, a batch, or a document that does not parse. The document is parsed as the
   GraphQL spec reads it (string escapes, block strings, comments, `subscription`,
   `null`); APISIX's parser, graphql-lua, knows less of the language.
 - **Root fields** expand the fragments selected at the root, and name fields, not
@@ -122,7 +122,8 @@ route, a flow or a plugin uses the variables. A chunked body over 64 KiB then ge
 413, as on a route whose plugins read the body.
 
 The console translates a flow's GraphQL match conditions into these variables. It
-refuses `subscription` and invalid names (HTTP 422, `GRAPHQL_MATCH_INVALID`). The four
+refuses explicit `subscription` filters, invalid names and unknown filter fields
+(HTTP 422, `GRAPHQL_MATCH_INVALID`). The four
 [GraphQL guards](/fuseone-gw/plugins/#graphql) and `graphql-proxy-cache` work as in
 APISIX, `graphql-proxy-cache` with APISIX's parser.
 
