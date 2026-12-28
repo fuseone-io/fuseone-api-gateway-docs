@@ -14,12 +14,25 @@ can share a connection. Add connections in the console under **Event Gateway**, 
 | Field | Description |
 | --- | --- |
 | **Brokers** | Bootstrap servers, `host:port`, comma separated, as the Event Gateway reaches them |
-| **Security Protocol** | `PLAINTEXT`, or `SASL_PLAINTEXT` with a username and password |
-| **SASL Mechanism** | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512` |
+| **Security Protocol** | `PLAINTEXT`, `SSL` (TLS), `SASL_PLAINTEXT` (SASL without TLS) or `SASL_SSL` (SASL over TLS) |
+| **SASL Mechanism** | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`, with a username and a password. SASL protocols only |
+| **CA certificate** | PEM. Verifies the brokers' certificates. Empty: the system's certificate authorities. TLS protocols only |
+| **Client certificate and key** | PEM, for mutual TLS. The console never shows the key once saved. TLS protocols only |
+
+With `SSL` and `SASL_SSL`, the Event Gateway and the console's topic browser connect with
+TLS 1.2 or later and check each broker's certificate against its host name. Saving a
+connection with settings its protocol does not use (certificates without TLS, SASL
+settings without a SASL protocol) fails with `400`. To switch away from SASL, omit the
+SASL fields in the update. The backend clears the saved credentials.
+
+For Kafka and NATS, a custom CA bundle replaces the system roots for that connection.
+The API returns `has_tls_client_key` and keeps the private key out of responses. Omit
+`tls_client_key` on update to keep the stored key. Send both `tls_client_cert` and
+`tls_client_key` as empty strings to remove the client certificate and key.
 
 <Aside type="caution">
-The Event Gateway does not encrypt its connections to Kafka brokers yet. Run it on the
-brokers' private network, and prefer SCRAM, which never sends the password itself.
+`SASL_PLAINTEXT` does not encrypt the connection: with `PLAIN`, the password crosses the
+network in clear text. Use `SASL_SSL` outside an isolated network.
 </Aside>
 
 - **Topics.** The Event API names one topic. Create it beforehand with the partitions,
@@ -65,11 +78,14 @@ the end (`latest`) of the topic. Reset a group while none of its readers is conn
 
 | Field | Description |
 | --- | --- |
-| **NATS URLs** | `nats://host:4222`, comma separated. Use `tls://host:4222` for TLS, verified against the system's certificate authorities |
+| **NATS URLs** | `nats://host:4222`, comma separated. A `tls://host:4222` URL turns TLS on |
 | **Authentication Token** | A token, if the server uses token authentication |
 | **NKey Seed** | An NKey seed (`SU…`), for NKey authentication |
 | **Credentials File** | The path, inside the Event Gateway's container, of a `.creds` file (JWT and NKey) |
 | **JetStream** | On: persistent streams. Off: NATS Core |
+| **TLS** | Connects with TLS 1.2 or later, also on when a URL uses `tls://` |
+| **CA certificate** | PEM. Verifies the server's certificate. Empty: the system's certificate authorities. With TLS only |
+| **Client certificate and key** | PEM, for mutual TLS. The console never shows the key once saved. With TLS only |
 
 The Event API names a **subject**, such as `orders.created`. Use a concrete subject, without
 wildcards. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
@@ -126,6 +142,6 @@ once, with its own commits, should consume with a native Kafka or NATS client.
 ## Changing a connection
 
 The Event Gateway reads Event APIs, webhooks and schemas again as soon as they are saved.
-A **connection** is read once: after you change its brokers, URLs, credentials or
-**Connection active**, restart the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
+After changing a **connection**, including its brokers, URLs, TLS settings, credentials
+or **Connection active**, restart all replicas of the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
 or `docker compose restart event-gateway`).

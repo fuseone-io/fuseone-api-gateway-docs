@@ -108,3 +108,39 @@ PostgreSQL when it starts, and older replicas may keep answering HTTP 200 on
 For this release only, Event API creation and updates still accept `apisix_plugins` as an
 input alias; sending both spellings answers HTTP 400. The alias goes away in the next
 release, so update your clients now.
+
+## Kafka and NATS connections
+
+From this release, a connection's security settings decide how the Event Gateway and the
+console reach the brokers:
+
+- `SSL`, `SASL_SSL` and NATS TLS (the switch or a `tls://` URL) connect with TLS 1.2 or
+  later and verify the server's certificate. Brokers with a private or self-signed
+  certificate need their CA in the connection's **CA certificate**.
+- Migration 000056 moves connections that authenticated with SASL under `PLAINTEXT` or
+  `SSL` to `SASL_PLAINTEXT` or `SASL_SSL`, and clears SASL settings no client used.
+- A connection set to `SASL_PLAINTEXT` or `SASL_SSL` without a mechanism, a username and a
+  password no longer connects. Complete it in the console.
+
+Before upgrading, back up PostgreSQL and confirm that the brokers have listeners for
+the selected protocols. Keep the CA bundle and any client certificates and keys in a
+protected store.
+
+1. Upgrade the backend and console first. The new Event Gateway needs the columns
+   that migration 000056 creates.
+2. Under **Event Gateway** → **Manage Connections**, review the protocols and supply
+   any missing credentials, CA bundles or client certificates.
+3. Roll out the Event Gateway. After any later changes to a connection,
+   [restart all replicas](/event-gateway/kafka-and-nats/#changing-a-connection).
+4. Check a request through an Event API. The console's Kafka topic browser uses a
+   separate client, so a successful topic listing only verifies the backend connection.
+
+### Rolling back broker connections
+
+Confirm that the brokers still support the previous clients before reverting the images.
+The previous Kafka clients ignored the TLS setting. The previous NATS client relied on
+the server URL for TLS and did not use the new certificate fields.
+
+The 000056 down script drops the CA, client certificate and private key columns. It
+leaves the normalized protocols and SASL changes in place. Reapplying the up script
+creates empty columns. Recover the previous data from a protected backup if needed.
