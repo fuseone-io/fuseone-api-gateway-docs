@@ -1,6 +1,6 @@
 ---
 title: Event Gateway protocols
-description: Reference for the Event Gateway's endpoints, REST produce and consume, Server-Sent Events and WebSocket, and for webhooks, with message formats, parameters, signatures, retries, filters and status codes.
+description: Reference for the Event Gateway's endpoints, REST produce and consume, Server-Sent Events and WebSocket, and for webhooks, with message formats, parameters, limits, signatures, retries, filters and errors.
 ---
 
 import { Image } from "astro:assets";
@@ -58,17 +58,30 @@ Every protocol carries the same message:
 
 | Field | Description |
 | --- | --- |
-| `key` | The message key, a string. Kafka uses it to choose the partition; messages with the same key stay in order |
-| `value` | The message, a JSON value |
+| `key` | The message key, a string (`""` without one). Kafka uses it to choose the partition; messages with the same key stay in order |
+| `value` | The message as JSON; `null` for a message without a value |
+| `encoding` | `"base64"` when the value is not JSON; absent otherwise |
 | `headers` | String headers of the message, when it has any |
 | `partition` | The Kafka partition; always `0` on NATS |
-| `offset` | The Kafka offset, or the JetStream sequence |
-| `timestamp` | RFC 3339, to the second |
+| `offset` | The Kafka offset, the JetStream sequence, or `-1` on NATS Core |
+| `timestamp` | RFC 3339 in UTC, with milliseconds: the Kafka record's time, the time JetStream stored the message, or on NATS Core the time the Event Gateway received it |
 
-Values are JSON. Produce through the Event Gateway and they are JSON by construction. A
-message that native clients wrote in another format (Avro, Protobuf, plain text) does not
-fit the streaming protocols and webhooks: keep such topics for native consumers, or give
-the HTTP clients a JSON topic of their own.
+Every field but `encoding` and `headers` is always present.
+
+A value produced through the Event Gateway is JSON, and arrives as written: an object
+as an object, a string as a string. A value that native clients wrote in another format
+(Avro, Protobuf, plain text) arrives as a base64 string of its bytes, with
+`"encoding": "base64"`:
+
+```json
+{"key": "sensor-7", "value": "AAECAw==", "encoding": "base64", "partition": 0, "offset": 88, "timestamp": "2026-12-28T15:04:05.120Z"}
+```
+
+```js
+const bytes = msg.encoding === "base64"
+  ? Uint8Array.from(atob(msg.value), (c) => c.charCodeAt(0))
+  : null; // msg.value is the JSON value
+```
 
 ## REST produce
 
@@ -86,10 +99,13 @@ curl -s -X POST https://api.example.com/events/orders/produce \
 | `key` | no | The message key |
 | `headers` | no | An object of string headers, stored with the message. HTTP request headers are not copied |
 
+The body is one JSON object, of at most 1 MiB (`HTTP_MAX_BODY_BYTES` on the Event
+Gateway, from 1024 bytes to 64 MiB).
+
 The answer, `201 Created`:
 
 ```json
-{"data": {"partition": 0, "offset": 1234, "timestamp": "2026-12-28T15:04:05Z"}}
+{"data": {"partition": 0, "offset": 1234, "timestamp": "2026-12-28T15:04:05.120Z"}}
 ```
 
 The call returns once the broker has the message: on Kafka, when the in-sync replicas
@@ -98,9 +114,10 @@ acknowledged it. On NATS Core, `offset` is `-1`: NATS confirms nothing.
 | Status | When |
 | --- | --- |
 | 201 | Produced |
-| 400 | The body is not JSON, or `value` is missing |
+| 400 | The body is not one JSON object, or `value` is missing |
 | 403 | REST produce is off for this Event API |
 | 404 | No such Event API, or it is not deployed |
+| 413 | The body is over the limit |
 | 422 | The value fails the Event API's [schema](#schema-validation) |
 | 502 | The broker refused or could not be reached |
 
@@ -114,25 +131,26 @@ WebSocket.
 ```bash
 curl -s -X POST https://api.example.com/events/orders/consume \
   -H 'apikey: …' -H 'Content-Type: application/json' \
-  -d '{"group_id": "nightly-export", "timeout_ms": 5000}'
+  -d '{"group_id": "nightly-export", "max_messages": 500, "timeout_ms": 5000}'
 ```
 
 | Body field | Required | Description |
 | --- | --- | --- |
 | `group_id` | yes | Your consumer group. The broker keeps its position between calls |
-| `timeout_ms` | no | How long to gather messages, 5000 by default |
+| `max_messages` | no | The most messages to return, 100 by default, up to 1000 (`HTTP_MAX_CONSUME_MESSAGES` on the Event Gateway, from 1 to 10000) |
+| `timeout_ms` | no | How long to gather messages, 5000 by default, up to 30000 |
 
-The call joins the group, gathers messages until it has 100 or `timeout_ms` has passed,
-and answers:
+A value over its limit answers 400. The call joins the group, gathers messages until it
+has `max_messages` or `timeout_ms` has passed, and answers:
 
 ```json
 {"data": [
-  {"key": "order-42", "value": "{\"order_id\":42,\"status\":\"paid\"}", "partition": 0,
-   "offset": 1234, "timestamp": "2026-12-28T15:04:05Z", "headers": {"source": "checkout"}}
+  {"key": "order-42", "value": {"order_id": 42, "status": "paid"}, "partition": 0,
+   "offset": 1234, "timestamp": "2026-12-28T15:04:05.120Z", "headers": {"source": "checkout"}}
 ]}
 ```
 
-- Here `value` is the message as a **string**: parse it as JSON.
+- `value` is the JSON value itself, as in the other protocols.
 - A call usually lasts the whole `timeout_ms`, joining the group included. Keep it well
   under the gateway's upstream timeout, 60 seconds by default.
 - The group moves past the messages once the response is written. A call whose response
@@ -156,7 +174,7 @@ Each message is one event:
 ```text
 id: 0-1234
 event: message
-data: {"key":"order-42","offset":1234,"partition":0,"timestamp":"2026-12-28T15:04:05Z","value":{"order_id":42,"status":"paid"}}
+data: {"key":"order-42","value":{"order_id":42,"status":"paid"},"partition":0,"offset":1234,"timestamp":"2026-12-28T15:04:05.120Z"}
 ```
 
 - `id` is `{partition}-{offset}`. `value` is the JSON value itself.
@@ -189,23 +207,24 @@ The server sends JSON text frames:
 
 ```json
 {"type": "connected", "message": "WebSocket session established", "group": "fuseone-eg-ws-chat", "topic": "orders"}
-{"type": "message", "key": "order-42", "value": {"order_id": 42}, "partition": 1, "offset": 1234, "timestamp": "2026-12-28T15:04:05Z"}
-{"type": "published", "partition": 1, "offset": 1235, "timestamp": "2026-12-28T15:04:06Z"}
-{"type": "pong", "timestamp": "2026-12-28T15:04:07Z"}
+{"type": "message", "key": "order-42", "value": {"order_id": 42}, "partition": 1, "offset": 1234, "timestamp": "2026-12-28T15:04:05.120Z"}
+{"type": "published", "partition": 1, "offset": 1235, "timestamp": "2026-12-28T15:04:06.031Z"}
+{"type": "pong", "timestamp": "2026-12-28T15:04:07.002Z"}
 {"type": "error", "message": "unknown action: \"subscribe\" (supported: publish, ping)"}
 ```
 
-In `message` and `published` frames, a partition or offset of `0` is left out: read a
-missing field as `0`.
+A `message` frame carries the [message fields](#messages); a `published` frame always
+carries `partition`, `offset` and `timestamp`.
 
 The client sends:
 
 | Frame | Effect |
 | --- | --- |
-| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error`. With [access rules](#access-rules), it needs **Can Produce** |
+| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; `value` is required. The server answers `published` or `error`. With [access rules](#access-rules), it needs **Can Produce** |
 | `{"action": "ping"}` | The server answers `pong` |
 
-- A frame from the client can be at most 32 KiB; a larger one closes the connection.
+- A frame from the client can be at most 1 MiB, the produce limit (`HTTP_MAX_BODY_BYTES`);
+  a larger one closes the connection with status 1009.
 - The server pings every 30 seconds at the WebSocket level and closes a connection that
   does not answer.
 - Messages published from a WebSocket are not checked against the schema: use REST produce
@@ -263,8 +282,10 @@ X-Delivery-ID: 6f1d…
 X-Event-API-ID: 3b2a…
 X-Webhook-Signature-256: sha256=5d41402abc4b2a76b9719d911017c592…
 
-{"key":"order-42","value":{"order_id":42,"status":"shipped"},"partition":0,"offset":1234,"timestamp":"2026-12-28T15:04:05Z","topic":"orders","slug":"orders"}
+{"key":"order-42","value":{"order_id":42,"status":"shipped"},"partition":0,"offset":1234,"timestamp":"2026-12-28T15:04:05.120Z","topic":"orders","slug":"orders"}
 ```
+
+The body holds the [message fields](#messages), with the topic and the Event API's slug.
 
 - `X-Delivery-ID` identifies the delivery, and stays the same on each retry: use it to
   ignore a delivery you already processed.
@@ -393,14 +414,22 @@ written by native clients. Without an active schema, every value passes.
 
 ## Errors
 
-Errors answer with the status in the tables above and a short body of the form
-`{"error": "…"}`. Refusals by [access rules](#access-rules), and unknown Event APIs, are
-sent as `application/json`; the other errors still as `text/plain`. Rely on the status
-code; treat the text as a message for people.
+Every error answers JSON, with a stable code and a message for people:
 
-| Status | Meaning |
-| --- | --- |
-| 401 | The Event API has access rules and the request has no authenticated consumer, or the request did not come through the gateway |
-| 403 | The consumer has no rule on this Event API, or its rule does not allow this protocol; or the protocol is off |
-| 404 | No active Event API has this slug |
-| 503 | The Event Gateway has not loaded its access rules yet (just after it starts, while PostgreSQL is unreachable) |
+```json
+{"error": {"code": "invalid_request", "message": "group_id is required"}}
+```
+
+Rely on the status or the code; the message may change.
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | The body or an argument is invalid |
+| 401 | `unauthorized` | The Event API has access rules and the request has no authenticated consumer, or the request did not come through the gateway |
+| 403 | `forbidden` | The consumer has no rule on this Event API, or its rule does not allow this protocol; or the protocol is off |
+| 404 | `not_found` | No active Event API has this slug |
+| 413 | `payload_too_large` | The produce body is over the limit |
+| 422 | `schema_validation_failed` | The value fails the Event API's schema |
+| 500 | `internal_error` | An error in the Event Gateway |
+| 502 | `broker_error` | The broker refused or could not be reached |
+| 503 | `unavailable` | The Event Gateway has not loaded its access rules yet (just after it starts, while PostgreSQL is unreachable) |
