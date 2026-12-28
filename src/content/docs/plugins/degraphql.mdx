@@ -36,6 +36,9 @@ It supplies the GraphQL operation in the GET query string or the POST body.
    - With `variables`, a missing body or a body other than a JSON object or array
      receives **400**. Selected object fields keep their JSON types. An array
      supplies no named values.
+   - Use unique JSON keys. For a repeated top-level field, the gateway selects the
+     last value. It forwards each selected value as written, including any repeated
+     keys inside nested objects. The upstream decides how to interpret those keys.
    - Without `variables`, the client can omit the body or send non-JSON content.
      The gateway discards the original body.
    - The replacement body is plain JSON. The gateway removes the original `Content-Encoding` header.
@@ -47,9 +50,10 @@ It supplies the GraphQL operation in the GET query string or the POST body.
    configure it to use only the POST body or remove those parameters first.
 
 The gateway checks the query when loading the route. The document must parse and
-contain an operation. With more than one definition, set `operation_name` to the
-name of the operation to run. For example, a named query and one fragment count as
-two definitions. If any of these checks fail, the route answers 503.
+contain an operation. If it has multiple definitions, the configuration must include
+`operation_name`. A named query and one fragment count as two definitions.
+If any check fails, the route answers 503. The upstream GraphQL server checks
+whether `operation_name` matches an operation in the document.
 
 The plugin shares its parser with [graphql-proxy-cache](/plugins/graphql-proxy-cache/).
 See [What the parser accepts](/fuseone-gw/response-cache/#what-the-parser-accepts).
