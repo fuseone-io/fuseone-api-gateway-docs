@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 520" width="1000" height="520" role="img">
+<title>Consistent hashing ring</title>
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1673dc"/><stop offset="0.55" stop-color="#0f5fb8"/><stop offset="1" stop-color="#950fb8"/></linearGradient>
+  <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow" cx="0.9" cy="0" r="0.8"><stop offset="0" stop-color="#950fb8" stop-opacity="0.16"/><stop offset="1" stop-color="#950fb8" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow2" cx="0" cy="1" r="0.8"><stop offset="0" stop-color="#0f5fb8" stop-opacity="0.2"/><stop offset="1" stop-color="#0f5fb8" stop-opacity="0"/></radialGradient>
+  <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4f9dff"/></marker><marker id="a-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c77dff"/></marker><marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7387a8"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3ecf8e"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f5b44a"/></marker><marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b81"/></marker>
+</defs>
+<rect width="1000" height="520" rx="20" fill="#0a1628"/>
+<rect width="1000" height="520" rx="20" fill="url(#bgglow)"/>
+<rect width="1000" height="520" rx="20" fill="url(#bgglow2)"/>
+<text x="40" y="52" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#eef3fc">Consistent hashing ring</text>
+<text x="40" y="74" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a7c8">A key goes to the first node point after its own position</text>
+<circle cx="280" cy="300" r="170" fill="none" stroke="#24426e" stroke-width="14"/>
+<circle cx="280" cy="300" r="170" fill="none" stroke="#5d7396" stroke-width="1.2" stroke-dasharray="2 5"/>
+<circle cx="315.3" cy="133.7" r="9" fill="#4f9dff"/>
+<text x="321.6" y="109.4" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#4f9dff" text-anchor="middle">A</text>
+<circle cx="389.3" cy="169.8" r="9" fill="#c77dff"/>
+<text x="408.6" y="151.8" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#c77dff" text-anchor="middle">B</text>
+<circle cx="444.2" cy="256.0" r="9" fill="#4f9dff"/>
+<text x="473.2" y="253.2" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#4f9dff" text-anchor="middle">A</text>
+<circle cx="439.7" cy="358.1" r="9" fill="#3ecf8e"/>
+<text x="467.9" y="373.4" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#3ecf8e" text-anchor="middle">C</text>
+<circle cx="365.0" cy="447.2" r="9" fill="#c77dff"/>
+<text x="380.0" y="478.2" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#c77dff" text-anchor="middle">B</text>
+<circle cx="265.2" cy="469.4" r="9" fill="#4f9dff"/>
+<text x="262.6" y="504.2" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#4f9dff" text-anchor="middle">A</text>
+<circle cx="166.2" cy="426.3" r="9" fill="#3ecf8e"/>
+<text x="146.2" y="453.6" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#3ecf8e" text-anchor="middle">C</text>
+<circle cx="115.8" cy="344.0" r="9" fill="#c77dff"/>
+<text x="86.8" y="356.8" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#c77dff" text-anchor="middle">B</text>
+<circle cx="120.3" cy="241.9" r="9" fill="#3ecf8e"/>
+<text x="92.1" y="236.6" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#3ecf8e" text-anchor="middle">C</text>
+<circle cx="182.5" cy="160.7" r="9" fill="#4f9dff"/>
+<text x="165.3" y="141.2" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#4f9dff" text-anchor="middle">A</text>
+<circle cx="449.1" cy="317.8" r="7" fill="#0a1628" stroke="#f5b44a" stroke-width="3"/>
+<path d="M423.2 315.1 L422.9 317.5 L422.6 320.0 L422.2 322.5 L421.8 325.0 L421.4 327.5 L420.9 329.9 L420.3 332.4 L419.7 334.8 L419.1 337.3 L418.4 339.7 L417.7 342.1 L417.0 344.5" fill="none" stroke="#f5b44a" stroke-width="2.4" marker-end="url(#a-amber)"/>
+<text x="280.0" y="256.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="middle">0 … 2³²</text>
+<text x="280.0" y="280.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">160 points per unit of weight</text>
+<text x="395.3" y="329.4" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="14" font-weight="600" fill="#f5b44a" text-anchor="end">key "42"</text>
+<rect x="590" y="130" width="370" height="74" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="590" y="143.0" width="4" height="48" rx="2" fill="#f5b44a"/>
+<text x="610.0" y="163.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">crc32("42") → a ring position</text>
+<text x="610.0" y="185.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">the key: a header, an argument, the client IP…</text>
+<rect x="590" y="222" width="370" height="74" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="590" y="235.0" width="4" height="48" rx="2" fill="#3ecf8e"/>
+<text x="610.0" y="255.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Next point clockwise: C</text>
+<text x="610.0" y="277.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">the request goes to node C</text>
+<rect x="590" y="314" width="370" height="92" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="590" y="336.0" width="4" height="48" rx="2" fill="#c77dff"/>
+<text x="610.0" y="346.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">A node leaves: only its keys move</text>
+<text x="610.0" y="368.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">With three nodes and one removed, about</text>
+<text x="610.0" y="387.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">a third of the keys move, not two thirds</text>
+<circle cx="598" cy="440" r="7" fill="#4f9dff"/>
+<text x="612.0" y="445.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">points of node A</text>
+<circle cx="728" cy="440" r="7" fill="#c77dff"/>
+<text x="742.0" y="445.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">points of node B</text>
+<circle cx="858" cy="440" r="7" fill="#3ecf8e"/>
+<text x="872.0" y="445.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">points of node C</text>
+</svg>

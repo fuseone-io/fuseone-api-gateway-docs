@@ -3,6 +3,9 @@ title: Tracing plugins
 description: Distributed tracing in the gateway, with opentelemetry spans, fuseone-timing's per-plugin times, and what to do with zipkin configurations.
 ---
 
+import { Image } from "astro:assets";
+import tracingFlow from "../../../assets/diagrams/tracing.svg";
+
 A trace follows one request across every service it touches. In the gateway, tracing answers
 two questions: where the request went after the gateway, and where its time went inside the
 gateway. Three plugins are involved:
@@ -15,15 +18,7 @@ gateway. Three plugins are involved:
 
 ## How they fit together
 
-```text
-client ──traceparent?──▶ gateway ──traceparent (gateway span)──▶ upstream service
-                           │
-                           ├─ opentelemetry: span "GET /orders/:id", status, attributes
-                           ├─ fuseone-timing: fuseone.rewrite_ms, fuseone.plugin_timing...
-                           ▼
-                  OTLP/HTTP batches ──▶ OpenTelemetry Collector ──▶ Jaeger, Tempo, Zipkin,
-                                                                   a SaaS backend...
-```
+<Image src={tracingFlow} alt="The client sends a request with an optional traceparent; fuseone-gw creates a span, passes traceparent to the upstream and exports OTLP batches to an OpenTelemetry Collector, which feeds Jaeger, Tempo or another backend" />
 
 1. `fuseone-timing` (priority 15000) starts its clock, then `opentelemetry` (priority 12009)
    reads the client's `traceparent`, decides whether to sample, and sets `traceparent` on

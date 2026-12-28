@@ -4,6 +4,10 @@ description: Proxy TCP connections and UDP datagrams (databases, brokers, mail, 
 ---
 
 import { Aside } from "@astrojs/starlight/components";
+import { Image } from "astro:assets";
+import streamTcp from "../../../assets/diagrams/stream-tcp.svg";
+import streamTls from "../../../assets/diagrams/stream-tls.svg";
+import streamUdp from "../../../assets/diagrams/stream-udp.svg";
 
 Most of the gateway works at **layer 7**: it reads each HTTP request, its method, path and
 headers, picks a route by them, and runs plugins that can read and change the request and
@@ -16,11 +20,7 @@ SNMP, game and VoIP traffic) are proxied the same way, by datagram (see [UDP](#u
 That is the **stream proxy**, configured with **stream routes** (APISIX's
 `stream_routes`).
 
-```text
-psql ──TCP :9100──▶ fuseone-gw ──TCP──▶ postgres-1:5432
-                    stream route         (or postgres-2, if postgres-1 is down)
-                    server_port 9100
-```
+<Image src={streamTcp} alt="psql connects to fuseone-gw on port 9100; the stream route sends the connection to postgres-1, or postgres-2 when postgres-1 is down" />
 
 ## When to use it
 
@@ -354,13 +354,7 @@ Many TCP services speak TLS: PostgreSQL and MySQL with SSL, Redis with TLS, MQTT
 (8883), SMTPS, LDAPS. The gateway can handle TLS on a stream port in two ways, chosen per
 port by the operator, as APISIX's `stream_proxy` listeners (`tls`, `tls_passthrough`).
 
-```text
-terminate:   client ══TLS══▶ fuseone-gw ──TCP (or TLS again)──▶ node
-                              certificate for the SNI, from the console
-
-passthrough: client ══════════TLS (untouched)═════════════════▶ node
-                     fuseone-gw reads the SNI in the ClientHello
-```
+<Image src={streamTls} alt="Terminate: the gateway ends TLS with a certificate for the SNI and connects to the node over TCP or TLS. Pass through: the gateway reads the SNI and forwards the TLS bytes untouched" />
 
 | | Terminate (`--stream-tls-ports`) | Pass through (`--stream-passthrough-ports`) |
 |---|---|---|
@@ -425,10 +419,7 @@ plain port, or their TLS-from-the-start variant (SMTPS on 465, PostgreSQL 17's
 UDP has no connections: a client sends datagrams, and the server may answer with
 datagrams, or not. The gateway proxies them by **session**, as nginx's stream module:
 
-```text
-dig ──UDP :9153──▶ fuseone-gw ──UDP──▶ coredns-1:53
-     (10.0.0.5:41000)   session of 10.0.0.5:41000 → coredns-1
-```
+<Image src={streamUdp} alt="dig sends datagrams from 10.0.0.5:41000 to fuseone-gw on UDP port 9153; the session of that address goes to coredns-1, and the answers come back the same way" />
 
 1. The first datagram from a client address (IP and port) opens a session. The route is
    found as for TCP, by `server_port`, `server_addr` and `remote_addr`, and its plugins

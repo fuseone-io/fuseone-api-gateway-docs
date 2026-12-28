@@ -4,6 +4,8 @@ description: Call gRPC services from browsers through fuseone-gw's grpc-web plug
 ---
 
 import { Aside } from "@astrojs/starlight/components";
+import { Image } from "astro:assets";
+import grpcWeb from "../../../assets/diagrams/grpc-web.svg";
 
 A browser cannot be a [gRPC](/fuseone-gw/grpc/) client. gRPC needs control over HTTP/2
 that `fetch` and `XMLHttpRequest` do not give: the browser picks the protocol, and a page
@@ -26,11 +28,7 @@ gRPC services do not speak gRPC-Web themselves: something in front translates. T
 `grpc-web` plugin makes fuseone-gw that translator, so the page talks to the gateway and
 the gateway talks gRPC to the service.
 
-```text
-browser ──POST /grpc/helloworld.Greeter/SayHello──▶ fuseone-gw ──gRPC (HTTP/2)──▶ service
-        application/grpc-web-text                      grpc-web plugin
-        ◀── messages + trailer frame ───────────── ◀── messages + trailers ──────
-```
+<Image src={grpcWeb} alt="The browser sends gRPC-Web to fuseone-gw, whose grpc-web plugin calls the gRPC service over HTTP/2 and returns the messages with a trailer frame" />
 
 ## When to use it
 

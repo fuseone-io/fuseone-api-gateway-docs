@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 370" width="1000" height="370" role="img">
+<title>Stream proxy (TCP)</title>
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1673dc"/><stop offset="0.55" stop-color="#0f5fb8"/><stop offset="1" stop-color="#950fb8"/></linearGradient>
+  <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow" cx="0.9" cy="0" r="0.8"><stop offset="0" stop-color="#950fb8" stop-opacity="0.16"/><stop offset="1" stop-color="#950fb8" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow2" cx="0" cy="1" r="0.8"><stop offset="0" stop-color="#0f5fb8" stop-opacity="0.2"/><stop offset="1" stop-color="#0f5fb8" stop-opacity="0"/></radialGradient>
+  <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4f9dff"/></marker><marker id="a-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c77dff"/></marker><marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7387a8"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3ecf8e"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f5b44a"/></marker><marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b81"/></marker>
+</defs>
+<rect width="1000" height="370" rx="20" fill="#0a1628"/>
+<rect width="1000" height="370" rx="20" fill="url(#bgglow)"/>
+<rect width="1000" height="370" rx="20" fill="url(#bgglow2)"/>
+<text x="40" y="52" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#eef3fc">Stream proxy (TCP)</text>
+<text x="40" y="74" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a7c8">A stream route picks the upstream by the port the client connected to</text>
+<text x="904.9" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">failover</text>
+<line x1="868.88" y1="52" x2="896.88" y2="52" stroke="#7387a8" stroke-width="2.4"/>
+<text x="778.0" y="57.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">connection</text>
+<line x1="741.98" y1="52" x2="769.98" y2="52" stroke="#4f9dff" stroke-width="2.4"/>
+<rect x="40" y="160" width="200" height="80" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="40" y="176.0" width="4" height="48" rx="2" fill="#4f9dff"/>
+<text x="60.0" y="196.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">psql</text>
+<text x="60.0" y="218.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">any TCP client</text>
+<rect x="370" y="135" width="250" height="130" rx="16" fill="url(#gw)"/>
+<rect x="370" y="135" width="250" height="130" rx="16" fill="url(#glow)"/>
+<text x="390.0" y="169.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff" text-anchor="start">fuseone-gw</text>
+<text x="390.0" y="191.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#ffffff" text-anchor="start" fill-opacity="0.85">stream route</text>
+<rect x="390.0" y="221.0" width="138.2" height="28" rx="14" fill="#ffffff" fill-opacity="0.18"/>
+<text x="459.1" y="240.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="#eef3fc" text-anchor="middle">server_port 9100</text>
+<rect x="750" y="110" width="210" height="80" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="750" y="126.0" width="4" height="48" rx="2" fill="#3ecf8e"/>
+<text x="770.0" y="146.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">postgres-1:5432</text>
+<text x="770.0" y="168.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">healthy: chosen</text>
+<rect x="750" y="230" width="210" height="80" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="750" y="246.0" width="4" height="48" rx="2" fill="#7387a8"/>
+<text x="770.0" y="266.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">postgres-2:5432</text>
+<text x="770.0" y="288.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">when postgres-1 is down</text>
+<path d="M240.0 200.0 L370.0 200.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<rect x="263.2" y="173.0" width="83.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#4f9dff" stroke-opacity="0.35"/>
+<text x="305.0" y="189.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#4f9dff" text-anchor="middle">TCP :9100</text>
+<path d="M620.0 180.0 L690.0 180.0 L690.0 150.0 L750.0 150.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<rect x="648.8" y="155.0" width="38.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#4f9dff" stroke-opacity="0.35"/>
+<text x="668.0" y="171.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#4f9dff" text-anchor="middle">TCP</text>
+<path d="M620.0 220.0 L690.0 220.0 L690.0 270.0 L750.0 270.0" fill="none" stroke="#7387a8" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#a-gray)"/>
+<text x="500.0" y="340.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">ip-restriction, limit-conn and the upstream's health checks apply as for HTTP routes</text>
+</svg>

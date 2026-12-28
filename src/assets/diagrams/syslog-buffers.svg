@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 330" width="1100" height="330" role="img">
+<title>Two stages hold syslog lines</title>
+<defs>
+  <linearGradient id="gw" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1673dc"/><stop offset="0.55" stop-color="#0f5fb8"/><stop offset="1" stop-color="#950fb8"/></linearGradient>
+  <radialGradient id="glow" cx="0.2" cy="0.1" r="0.9"><stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow" cx="0.9" cy="0" r="0.8"><stop offset="0" stop-color="#950fb8" stop-opacity="0.16"/><stop offset="1" stop-color="#950fb8" stop-opacity="0"/></radialGradient>
+  <radialGradient id="bgglow2" cx="0" cy="1" r="0.8"><stop offset="0" stop-color="#0f5fb8" stop-opacity="0.2"/><stop offset="1" stop-color="#0f5fb8" stop-opacity="0"/></radialGradient>
+  <marker id="a-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4f9dff"/></marker><marker id="a-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c77dff"/></marker><marker id="a-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7387a8"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3ecf8e"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f5b44a"/></marker><marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ff6b81"/></marker>
+</defs>
+<rect width="1100" height="330" rx="20" fill="#0a1628"/>
+<rect width="1100" height="330" rx="20" fill="url(#bgglow)"/>
+<rect width="1100" height="330" rx="20" fill="url(#bgglow2)"/>
+<text x="40" y="52" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#eef3fc">Two stages hold syslog lines</text>
+<text x="40" y="74" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#93a7c8">Lines reach the server only when the second buffer fills</text>
+<rect x="40" y="140" width="170" height="76" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="40" y="154.0" width="4" height="48" rx="2" fill="#4f9dff"/>
+<text x="60.0" y="174.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Request</text>
+<text x="60.0" y="196.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">its log line</text>
+<rect x="290" y="125" width="250" height="106" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="290" y="154.0" width="4" height="48" rx="2" fill="#c77dff"/>
+<text x="310.0" y="164.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Batch processor</text>
+<text x="310.0" y="186.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">hands lines over at batch_max_size</text>
+<text x="310.0" y="205.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">or after inactive_timeout</text>
+<rect x="620" y="125" width="250" height="106" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="620" y="154.0" width="4" height="48" rx="2" fill="#f5b44a"/>
+<text x="640.0" y="164.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Socket logger buffer</text>
+<text x="640.0" y="186.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">sends when it reaches</text>
+<text x="640.0" y="205.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">flush_limit (about 4 KB)</text>
+<rect x="950" y="140" width="120" height="76" rx="14" fill="#11223d" stroke="#24426e"/>
+<rect x="950" y="154.0" width="4" height="48" rx="2" fill="#3ecf8e"/>
+<text x="970.0" y="174.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#eef3fc" text-anchor="start">Syslog</text>
+<text x="970.0" y="196.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="start">server</text>
+<path d="M210.0 178.0 L290.0 178.0" fill="none" stroke="#4f9dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-blue)"/>
+<path d="M540.0 178.0 L620.0 178.0" fill="none" stroke="#c77dff" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-purple)"/>
+<path d="M870.0 178.0 L950.0 178.0" fill="none" stroke="#f5b44a" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-amber)"/>
+<text x="550.0" y="290.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">No timer sends a buffer that is not full: with little traffic, lines can wait minutes</text>
+</svg>
