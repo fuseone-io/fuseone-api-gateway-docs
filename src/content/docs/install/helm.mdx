@@ -198,6 +198,7 @@ helm install fuseone charts/fuseone -n fuseone \
   --set postgresql.enabled=false \
   --set postgresql.external.host="$DB_HOST" \
   --set backend.secrets.jwtSecret=$(openssl rand -hex 32) \
+  --set eventGateway.secrets.gatewayKey=$(openssl rand -hex 32) \
   --set-string backend.secrets.dbPassword="$DB_PASS" \
   ...
 ```
@@ -207,6 +208,11 @@ anti-affinity for the stateless components, `pullPolicy: Always`, TLS to Postgre
 (`dbSSLMode: require`) and `debugEnabled: "false"`. Supply an existing TLS-enabled
 PostgreSQL for the `gateway` user of the `fuseone_gateway` database: the bundled image
 starts without TLS.
+
+The Event Gateway needs `eventGateway.secrets.gatewayKey`, at least 32 characters, or
+`eventGateway.secrets.gatewayKeySecret`, an existing Secret with the key in `gateway-key`.
+The chart gives the same Secret to the data planes, which send the key with every Event API
+request. A release with data planes only takes the same value, or the same Secret.
 
 ## Images
 

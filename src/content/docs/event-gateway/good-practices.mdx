@@ -10,13 +10,19 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   another [authentication plugin](/plugins/authentication/) on them: for all Event APIs at
   once with a [platform flow](/fuseone-gw/#platform-flows) on `/events/*`, which no Event
   API can turn off, or per Event API in its `plugins`.
+- **Allow only the consumers that need it.** Add [access rules](/event-gateway/protocols/#access-rules)
+  to each Event API: a partner that only reads gets **Can Stream**, a device that only sends
+  gets **Can Produce**.
 - **Let only the gateway reach the Event Gateway.** Clients go through the API Gateway,
-  where authentication and limits run. Keep port 8090 off the internet and off shared
-  networks: in Kubernetes, a NetworkPolicy that admits the gateway's and the backend's pods
+  where authentication and limits run. Each Event API route sends the key in
+  `FUSEONE_EVENT_GATEWAY_KEY`, and the Event Gateway refuses requests without it. Generate
+  it with `openssl rand -hex 32`, keep it in a secret store, and set the same value on the
+  Event Gateway and on every data plane. Keep port 8090 off the internet and off shared
+  networks as well: in Kubernetes, a NetworkPolicy that admits the gateway's and the backend's pods
   only (the backend reads metrics and consumer groups from it); with Compose, do not publish
   the port outside the host.
 - **Limit producers and connections.** [`limit-count`](/plugins/limit-count/) or
-  [`limit-req`](/plugins/limit-req/) per consumer on produce routes, and
+  [`limit-req`](/plugins/limit-req/) per consumer (`"key": "consumer_name"`) on produce routes, and
   [`limit-conn`](/plugins/limit-conn/) on stream and WebSocket routes, where each connection
   holds a broker consumer.
 - **Authenticate browsers' WebSockets with a token**, in the query string or a header, rather
@@ -81,11 +87,15 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   default is 2, and 3 in `values-production.yaml`). Each SSE, WebSocket and REST consume
   session holds its own broker consumer: size memory and the brokers' connection limits for
   the concurrent readers you expect.
-- **Configuration.** Environment variables set the port and the database: `SERVER_PORT`,
+- **Configuration.** `FUSEONE_EVENT_GATEWAY_KEY` is required, at least 32 characters, with
+  the same value on the data planes; without it the Event Gateway does not start.
+  Environment variables set the port and the database: `SERVER_PORT`,
   `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`. An optional
   `config.yaml` in `/etc/event-gateway` sets `kafka.sse_keepalive_ms` (15000),
   `server.idle_timeout` (120 seconds) and `server.shutdown_sec` (30 seconds). In the
-  [Helm chart](/install/helm/), set `eventGateway.enabled: true`; it uses the backend's
+  [Helm chart](/install/helm/), set `eventGateway.enabled: true` and
+  `eventGateway.secrets.gatewayKey` (or `gatewayKeySecret`, an existing Secret with the key
+  in `gateway-key`); the chart hands the key to the data planes too. It uses the backend's
   database credentials unless `eventGateway.secrets` has its own.
 - **Health.** `GET /health` answers `{"status":"ok"}`, or `"degraded"` when the Event
   Gateway cannot reach PostgreSQL. Container images run `event-gateway healthcheck`, which

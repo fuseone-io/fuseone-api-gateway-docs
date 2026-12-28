@@ -78,6 +78,7 @@ set +a`.
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | `localhost`, `5432`, `fuseone_gateway`, `gateway`, `gateway` | PostgreSQL connection. Set `DB_PASSWORD` before PostgreSQL's first start; Compose passes it to the database |
 | `DB_SSLMODE` | `disable` | Use `require` or `verify-full` in production |
 | `GATEWAY_CONFIG_KEY` | placeholder | 32 random bytes (`openssl rand -hex 32`). Seals certificate keys and secret credentials in PostgreSQL. The control plane needs the same value; Compose passes it on |
+| `FUSEONE_EVENT_GATEWAY_KEY` | empty | The key fuseone-gw sends with every Event API request (`openssl rand -hex 32`). Compose passes it to `fuseone-gw` and `event-gateway`; the Event Gateway does not start without it |
 | `METRICS_SCRAPE_URL` | `http://localhost:9095/metrics` | The data planes' metrics endpoints the backend's analytics read, comma separated |
 | `JWT_SECRET` | placeholder | Signing secret for console sessions, at least 32 characters |
 | `JWT_EXPIRY_MINUTES`, `REFRESH_EXPIRY_DAYS` | `60`, `30` | Token lifetimes |

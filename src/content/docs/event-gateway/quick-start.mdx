@@ -14,7 +14,15 @@ the backend and the console).
 
 <Steps>
 
-1. Start Kafka, ZooKeeper and the Event Gateway (the `kafka` Compose profile):
+1. Set `FUSEONE_EVENT_GATEWAY_KEY` in `.env` at the repository root, the key the gateway
+   sends to the Event Gateway. Compose passes it to both containers; the Event Gateway does
+   not start without it, and refuses requests that lack it. Generate one with:
+
+   ```bash
+   openssl rand -hex 32
+   ```
+
+2. Start Kafka, ZooKeeper and the Event Gateway (the `kafka` Compose profile):
 
    ```bash
    make infra-kafka
@@ -22,7 +30,8 @@ the backend and the console).
 
    For NATS with JetStream instead, run `docker compose --profile nats up -d`.
 
-2. Start the control plane and fuseone-gw, if they are not running yet:
+3. Start the control plane and fuseone-gw. If they are already running, run it anyway:
+   Compose recreates fuseone-gw with the key.
 
    ```bash
    make infra-gw
@@ -30,7 +39,7 @@ the backend and the console).
 
    In this setup the gateway listens on port 9081.
 
-3. Check the Event Gateway:
+4. Check the Event Gateway:
 
    ```bash
    curl -s http://localhost:8090/health
@@ -142,7 +151,7 @@ them. Two ways:
   ```bash
   curl -s -X PUT "http://localhost:8080/api/kafka/event-apis/$EVENT_API_ID" \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d '{"plugins": {"key-auth": {}, "limit-count": {"count": 100, "time_window": 60}}}'
+    -d '{"plugins": {"key-auth": {}, "limit-count": {"count": 100, "time_window": 60, "key": "consumer_name"}}}'
   curl -s -X POST "http://localhost:8080/api/kafka/event-apis/$EVENT_API_ID/deploy" \
     -H "Authorization: Bearer $TOKEN"
   ```
@@ -153,6 +162,14 @@ header:
 ```bash
 curl -N -H 'apikey: my-key' 'http://localhost:9081/events/orders/stream?group=quickstart'
 ```
+
+## 6. Allow only some consumers
+
+Every authenticated consumer can use the Event API so far. To narrow it, open the Event
+API in the console and, under **Access Control**, choose **Add Permission**: the
+consumer's username and what it may do (**Can Produce**, **Can Consume**, **Can Stream**).
+From the first rule on, consumers without a rule get 403. Requests without a consumer get
+401. See [access rules](/event-gateway/protocols/#access-rules).
 
 ## Next steps
 
