@@ -64,7 +64,7 @@ Details, including how consumer groups and offsets work for each, are in
 | REST produce | `POST /events/{slug}/produce` | Publish one message |
 | REST consume | `POST /events/{slug}/consume` | Fetch up to 100 messages, for polling jobs |
 | Server-Sent Events | `GET /events/{slug}/stream` | Stream messages to browsers and services |
-| WebSocket | `GET /events/{slug}/ws` | Receive and publish on one connection |
+| WebSocket | `GET /events/{slug}/ws` | Receive, and publish with **WebSocket publishing** on, over one connection |
 | Webhooks | your URL | Push each matching message, signed, with retries |
 
 Request and response formats, parameters and status codes are in

@@ -14,7 +14,7 @@ Gateway, under the Event API's **context path** (`/events` by default) and its *
 | REST produce | **REST Produce** | `POST /events/{slug}/produce` | on |
 | REST consume | **REST Consume** | `POST /events/{slug}/consume` | off |
 | Server-Sent Events | **SSE Stream** | `GET /events/{slug}/stream` | on |
-| WebSocket | **WebSocket** | `GET /events/{slug}/ws` | off |
+| WebSocket | **WebSocket**, and **WebSocket publishing** to publish | `GET /events/{slug}/ws` | off |
 | Webhooks | **Webhook** | none: the Event Gateway calls your URLs | off |
 
 A protocol that is off answers 403. Turning one on or off takes effect in the Event Gateway
@@ -27,7 +27,7 @@ it and what each may do:
 
 | Permission | Covers |
 | --- | --- |
-| **Can Produce** | REST produce, and publishing over WebSocket |
+| **Can Produce** | REST produce, publishing over WebSocket, and publish-only WebSocket sessions |
 | **Can Consume** | REST consume |
 | **Can Stream** | Server-Sent Events, and reading over WebSocket |
 
@@ -178,8 +178,11 @@ string (`?apikey=…`, accepted by [`key-auth`](/plugins/key-auth/)), only over 
 
 ## WebSocket
 
-`GET /events/{slug}/ws` opens a WebSocket that receives the topic's messages and can
-publish to it. It takes the same `group` and `offset` arguments as SSE.
+`GET /events/{slug}/ws` opens a WebSocket that receives the topic's messages and, with
+**WebSocket publishing** on, publishes to it. It takes the same `group` and `offset`
+arguments as SSE. With `?mode=publish`, the session only publishes: it opens no consumer,
+and with [access rules](#access-rules) it needs **Can Produce** instead of **Can Stream**.
+Any other `mode` answers 400.
 
 The server sends JSON text frames:
 
@@ -198,14 +201,23 @@ The client sends:
 
 | Frame | Effect |
 | --- | --- |
-| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error`. With [access rules](#access-rules), it needs **Can Produce** |
+| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error` |
 | `{"action": "ping"}` | The server answers `pong` |
 
-- A frame from the client can be at most 32 KiB; a larger one closes the connection.
+- **Each publish follows the REST produce rules** in force when it arrives:
+  **WebSocket publishing** on, **Can Produce** with access rules, a `value`, and the active
+  schema when validation is on. A refused publish answers an `error` frame; the session
+  goes on.
+- **Browsers connect from allowed origins only**: the gateway's own host and the Event
+  API's **Allowed browser origins** (`websocket_allowed_origins` in the admin API), such as
+  `https://app.example.com`, one per line, without wildcards. A browser on another origin
+  gets 403 before the upgrade. Clients that send no `Origin` header (servers, CLIs) are not
+  browsers and are accepted; the Event API's authentication still applies to them.
+- A frame from the client can be at most `WEBSOCKET_MAX_MESSAGE_BYTES` (1 MiB by default,
+  from 1 KiB to 64 MiB, set on the Event Gateway); a larger one closes the connection with
+  code 1009.
 - The server pings every 30 seconds at the WebSocket level and closes a connection that
   does not answer.
-- Messages published from a WebSocket are not checked against the schema: use REST produce
-  where validation matters.
 
 ```js
 const ws = new WebSocket("wss://api.example.com/events/chat/ws?group=room-7");

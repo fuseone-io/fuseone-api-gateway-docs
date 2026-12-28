@@ -124,7 +124,8 @@ The routes already contain the reference, so you can leave them in place.
   and the data planes. Use the same value with at least 32 characters, no surrounding
   whitespace and no ASCII control characters.
   Environment variables set the port and the database: `SERVER_PORT`,
-  `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`. An optional
+  `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`;
+  `WEBSOCKET_MAX_MESSAGE_BYTES` bounds a WebSocket client's frames (1 MiB). An optional
   `config.yaml` in `/etc/event-gateway` sets `kafka.sse_keepalive_ms` (15000),
   `server.idle_timeout` (120 seconds) and `server.shutdown_sec` (30 seconds). In the
   [Helm chart](/install/helm/), set `eventGateway.enabled: true` and
