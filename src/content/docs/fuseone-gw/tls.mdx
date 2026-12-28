@@ -77,7 +77,10 @@ trusts only that CA for the control plane, not the system's. See
 ## Upstreams
 
 HTTPS and `grpcs` upstreams have their certificates verified unless the upstream sets
-`tls.verify: false`. The gateway does not present a client certificate to upstreams.
+`tls.verify: false`. A node given as an IP address is checked against the certificate's
+IP SANs, and no server name is sent to it. A node given by name is checked against the
+certificate's DNS names. A DNS name or common name that spells the address does not match
+it. The gateway does not present a client certificate to upstreams.
 
 ## Metrics
 
