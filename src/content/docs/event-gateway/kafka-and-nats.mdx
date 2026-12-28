@@ -83,12 +83,15 @@ the end (`latest`) of the topic. Reset a group while none of its readers is conn
 | **NKey Seed** | An NKey seed (`SU…`), for NKey authentication |
 | **Credentials File** | The path, inside the Event Gateway's container, of a `.creds` file (JWT and NKey) |
 | **JetStream** | On: persistent streams. Off: NATS Core |
+| **Stream settings** | With JetStream: retention, storage, replicas and maximum age of the streams the Event Gateway creates (below) |
 | **TLS** | Connects with TLS 1.2 or later, also on when a URL uses `tls://` |
 | **CA certificate** | PEM. Verifies the server's certificate. Empty: the system's certificate authorities. With TLS only |
 | **Client certificate and key** | PEM, for mutual TLS. The console never shows the key once saved. With TLS only |
 
-The Event API names a **subject**, such as `orders.created`. Use a concrete subject, without
-wildcards. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
+The Event API names a **subject**, such as `orders.created`: tokens separated by dots,
+without spaces. A subject with wildcards (`orders.*`, `orders.>`) can be read, but not
+produced to: the console refuses **REST Produce** for it, and a WebSocket publish answers
+an error. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
 `partition` is always `0`.
 
 The Event Gateway reconnects to NATS by itself, every 2 seconds, for as long as the server
@@ -110,18 +113,35 @@ positions.
 
 JetStream keeps messages in a **stream**, and each group is a durable consumer.
 
-- **The stream.** The Event Gateway creates a stream for the subject the first time a
-  reader connects, if none exists: named after the subject in upper case with `.` turned
-  into `_` (`orders.created` → `ORDERS_CREATED`), kept on file for 7 days, one replica.
-  Until a stream exists, producing fails with `502`. In production, create the stream
-  yourself, with the retention and replicas you need, before you deploy the Event API.
+- **The stream.** The Event Gateway uses the stream that holds the subject, whatever its
+  name, as it is. Without one, it creates a stream on the first produce or read, named
+  after the subject in upper case with `.` turned into `_` (`orders.created` →
+  `ORDERS_CREATED`), with the connection's **Stream settings**. It creates none for a
+  subject with wildcards: reading one without a stream answers an error until you create
+  a stream that holds it.
 - **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
   `-` and `_`; other characters become `_`). It keeps its position between connections.
-- **Where a new group starts.** `earliest` reads the whole stream. `latest` starts at the
-  last stored message, so a new reader first gets the newest message, then new ones.
+- **Where a new group starts.** `earliest` reads the whole stream. `latest` starts with
+  the messages produced after the group was created.
 - **Producing** waits for the server's acknowledgement and returns the stream sequence as
   `offset`.
 - **Reset Offsets** recreates the group's consumer at the start or the end of the stream.
+
+#### Stream settings
+
+The connection's **Stream settings** apply to the streams the Event Gateway creates. A
+stream that already exists is never changed: to change one, edit it with the `nats` CLI or
+your NATS tooling.
+
+| Setting | Values | Without settings |
+| --- | --- | --- |
+| Retention | **Limits**: messages stay until they age out. **Interest**: a message stays until every group that existed when it arrived acknowledged it | Limits |
+| Storage | File or memory. Memory streams are lost when the server restarts | File |
+| Replicas | 1 to 5, up to the servers of your JetStream cluster | 1 |
+| Max age | In days; 0 keeps messages without an age limit | 7 days |
+
+In production, decide the retention and replicas before the first message: set them on the
+connection, or create the stream yourself before you deploy the Event API.
 
 ## Delivery guarantees
 
