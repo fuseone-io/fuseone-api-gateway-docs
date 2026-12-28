@@ -51,8 +51,8 @@ Gateway. See [good practices](/event-gateway/good-practices/#security).
 | Backend | Authentication to the broker | Delivery |
 | --- | --- | --- |
 | Apache Kafka | none, or SASL: PLAIN, SCRAM-SHA-256, SCRAM-SHA-512 | Persistent, log-based, consumer groups |
-| NATS Core | token, NKey, credentials file | Fire-and-forget, nothing kept |
-| NATS JetStream | token, NKey, credentials file | Persistent stream, durable consumers |
+| NATS Core | token, NKey seed or `.creds` content | Fire-and-forget, nothing kept |
+| NATS JetStream | token, NKey seed or `.creds` content | Persistent stream, durable consumers |
 
 Details, including how consumer groups and offsets work for each, are in
 [Kafka and NATS](/event-gateway/kafka-and-nats/).
