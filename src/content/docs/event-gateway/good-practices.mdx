@@ -95,7 +95,8 @@ Event Gateway returns 401 for requests on old routes until you replace them.
 
 1. Generate the key once with `openssl rand -hex 32`. Store it and set the same
    `FUSEONE_EVENT_GATEWAY_KEY` on the Event Gateway and every data plane, including those
-   in separate releases.
+   in separate releases. Give the backend and the Event Gateway a separate
+   [internal token](/install/upgrading/#event-gateway-internal-token).
 2. Upgrade the backend and roll out the Event Gateway and the data planes with that key.
    A change to the environment alone leaves existing processes running with their old values.
 3. **Redeploy every published Event API in its original environment.** This writes the key
@@ -134,8 +135,11 @@ The routes already contain the reference, so you can leave them in place.
 - **Health.** `GET /health/live` answers while the process serves HTTP: use it for
   liveness. `GET /health` is readiness: `503` with `"status":"not_ready"` while PostgreSQL
   does not answer, the access rules are not loaded yet, or no connection in use reaches its
-  brokers. With several connections, one down leaves the Event Gateway ready; the answer
-  counts them under `connections`. One check answers the probes for 5 seconds. Container
+  brokers. With PostgreSQL available and the rules loaded, the pod is ready if no
+  connections are in use or at least one is reachable. Each distinct connection used by
+  active Event APIs counts once, even if it could not open. Monitor `connections.reachable`
+  against `connections.total` to detect partial outages. Results are cached for 5 seconds.
+  Container
   images run `event-gateway healthcheck`, which checks `/health`. Watch the brokers with
   their own monitoring too.
 - **Metrics.** Each Event API's page charts produced and consumed messages, open SSE and

@@ -63,7 +63,9 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
   the cluster, set `eventGateway.secrets.internalToken` or `internalTokenSecret`
   ([Helm](/install/helm/#production-values)).
 - **Compose**: add it to `.env` (`openssl rand -hex 32`, different from
-  `FUSEONE_EVENT_GATEWAY_KEY`) and export it for the backend.
+  `FUSEONE_EVENT_GATEWAY_KEY`). Set `FUSEONE_EVENT_GATEWAY_INTERNAL_URL=http://127.0.0.1:8090`
+  for the host backend. Export both settings and restart the backend. Keep the data plane's
+  destination on the Compose network.
 - The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
   when the Event Gateway cannot serve.
 
