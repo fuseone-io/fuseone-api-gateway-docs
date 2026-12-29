@@ -258,6 +258,10 @@ X-Webhook-Signature-256: sha256=5d41402abc4b2a76b9719d911017c592…
 - `X-Webhook-Signature-256`, when the subscription has a secret, is `sha256=` and the hex
   HMAC-SHA256 of the raw body with that secret.
 
+If the Event Gateway can read the broker message but cannot open the signing secret,
+it still records the delivery when the subscription's filter matches. The delivery stays
+pending. A sender must open the secret before it can send the signed request.
+
 Verify the signature on the raw body, before parsing it, with a constant-time comparison:
 
 ```js
