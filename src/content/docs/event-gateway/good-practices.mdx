@@ -212,7 +212,7 @@ histograms' buckets run from 1 ms to 10 s. Join `event_api_info` to see the slug
 ```promql
 sum by (event_api) (
   rate(fuseone_event_gateway_produce_requests_total[5m])
-  * on (event_api_id) group_left (event_api) fuseone_event_gateway_event_api_info
+  * on (job, instance, event_api_id) group_left (event_api) fuseone_event_gateway_event_api_info
 )
 ```
 
