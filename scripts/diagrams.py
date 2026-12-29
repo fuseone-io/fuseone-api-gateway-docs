@@ -473,7 +473,7 @@ def event_webhooks():
     s.arrow([right(log), left(snd)], "gray")
     s.arrow([right(snd), left(u)], "green")
     s.arrow([bottom(u), (1090, 300), (725, 300), bottom(log)], "red", "error: retry after 10 s, 30 s, 90 s", at=0.5, label_dy=-2)
-    s.text(590, 360, "The message is acknowledged once its deliveries are recorded; each is sent at least once, with one X-Delivery-ID.",
+    s.text(590, 360, "Kafka and JetStream messages are acknowledged after the log write. Retries of a delivery keep its X-Delivery-ID.",
            size=13, fill=MUTED, anchor="middle")
     s.text(590, 384, "After the last attempt a delivery is failed, and can be retried. Several failures in a row open the circuit for 5 minutes.",
            size=13, fill=MUTED, anchor="middle")

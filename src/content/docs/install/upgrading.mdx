@@ -69,6 +69,21 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
 - The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
   when the Event Gateway cannot serve.
 
+## WebSocket publishing and origins
+
+Upgrade the backend first: migration 000057 adds the settings the new Event Gateway reads.
+
+- **Publishing** has its own switch, **WebSocket publishing**. The migration turns it on
+  for Event APIs with both **WebSocket** and **REST Produce** on. On the others, a publish
+  now answers an `error` frame; turn the switch on where clients publish.
+- **Browsers** may open a WebSocket only from the gateway's own origin and the Event API's
+  **Allowed browser origins**. List the origins of pages served from another origin before
+  upgrading the Event Gateway. Clients that send no `Origin` header are not affected.
+- Publishes are checked against the active schema, as REST produce is.
+- A client message may now be 1 MiB (`WEBSOCKET_MAX_MESSAGE_BYTES`) instead of 32 KiB.
+- Rolling back drops both settings. Older Event Gateways let every session publish from
+  any origin.
+
 ## Upgrading across migration 000054
 
 Migration 000054 drops the last APISIX columns and renames API fields. It needs a one-time
@@ -196,6 +211,12 @@ Migration 000060 adds the **Stream settings** of JetStream connections. From thi
   `502` until a reader connected.
 - The Event Gateway looks a subject's stream up by subject, so it also uses streams you
   created under another name. Streams it created before keep their name and their groups.
+- On shared streams, give each subject a separate group prefix. The gateway only binds
+  to consumers with a single filter that exactly matches the Event API's subject.
+  Reconnect readers after moving a subject. Consumer positions belong to the old stream.
+- Check the [stream settings](/event-gateway/kafka-and-nats/#stream-settings) before
+  publishing. With **Interest**, a message published before any matching consumer exists
+  is acknowledged and immediately discarded.
 - A new group with `latest` starts with the messages produced after it, without the newest
   stored one. Existing groups keep their position.
 - The admin API checks NATS subjects, and refuses REST produce on a subject with
@@ -205,26 +226,30 @@ Migration 000060 adds the **Stream settings** of JetStream connections. From thi
 
 ## One HTTP contract for Event API messages
 
-The Event Gateway now carries [messages](/event-gateway/protocols/#messages) and
-[errors](/event-gateway/protocols/#errors) the same way in every protocol. This release
-has no migration. Update HTTP clients that rely on the old formats:
+The Event Gateway now uses a common [message format](/event-gateway/protocols/#messages)
+and a new format for [HTTP errors](/event-gateway/protocols/#errors). This release
+has no migration. Update HTTP clients that rely on the old formats.
 
 - **REST consume** returns `value` as the JSON value, as SSE, WebSocket and webhooks
   do. Before, it was a string to parse. Clients that call `JSON.parse(msg.value)` on an
   object value must drop the call.
-- **Errors** answer `{"error": {"code": "…", "message": "…"}}`, always as JSON. Before,
-  `error` was a string, often in a `text/plain` response.
+- **HTTP errors** now use `{"error": {"code": "…", "message": "…"}}`. Before,
+  `error` was a string, often in a `text/plain` response. After a WebSocket upgrade,
+  a refused publish still returns a frame with `type: "error"` and a `message`.
 - **Timestamps** carry milliseconds: `2026-12-28T15:04:05.120Z`. JetStream messages carry
   the time the stream stored them, instead of the time they were read.
 - **Values that are not JSON**, written by native clients, now reach SSE, WebSocket,
   REST consume and webhooks as base64, with `"encoding": "base64"`. Before, webhooks
   dropped them, and the streaming protocols sent invalid JSON or skipped them.
-- **WebSocket** frames always carry `partition` and `offset`, `0` included. A client
-  frame may now reach 1 MiB instead of 32 KiB, and a `publish` needs a `value`.
-- **Limits:** a produce body over 1 MiB answers `413`, and a body with anything after its
-  JSON object answers `400`. REST consume takes `max_messages`, 100 by default, up to
-  1000. A `timeout_ms` over 30000 answers `400`. The body field `max_bytes`, which had no
-  effect, is gone. See the [settings](/event-gateway/good-practices/#settings).
+  A zero-byte Kafka value arrives as an empty base64 string. A tombstone arrives as `null`.
+- **WebSocket** frames of type `message` and `published` always carry `partition` and
+  `offset`, including zero. Invalid UTF-8 closes the connection with code 1007.
+- **REST limits** apply to the entire request body. Produce defaults to 1 MiB and
+  consume has a fixed limit of 64 KiB. Both return `413` for an oversized body and
+  `400` for invalid UTF-8 or extra data after the JSON object, except whitespace.
+  REST consume takes `max_messages` (default 100, capped at the configured maximum,
+  normally 1000). A `timeout_ms` over 30000 returns `400`. The body field `max_bytes`,
+  which had no effect, is gone. See the [settings](/event-gateway/good-practices/#settings).
 
 ## Event APIs per environment
 
