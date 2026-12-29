@@ -169,8 +169,10 @@ the protocol switches are the same everywhere; the routes are not.
   once (the Event Gateway answers 403); turning one on takes a deploy in each environment.
 - **Promote to…**, on the Event API's page, requests a promotion to another environment,
   reviewed and executed under **Promotions** as an API's. It deploys in the target the
-  routes as the source has them, and can be rolled back. It takes `kafka:write` as well
-  as `apis:write`.
+  source deployment captured when the request was created. The admin API uses the
+  current definition if the source has no deployment. Rollback requires a previous
+  deployment in the target and the promotion must still be the latest deployment there.
+  Promotion requires both `kafka:write` and `apis:write`.
 - **The slug stays** while the Event API is deployed anywhere, since the routes map it to
   the topic: undeploy it everywhere before changing it.
 - **Deleting** an Event API removes its routes in every environment, then the Event API.
