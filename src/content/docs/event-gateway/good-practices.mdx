@@ -80,8 +80,9 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   with a constant-time comparison on the raw body.
 - **Answer fast.** Put the message on your own queue, answer `204`, and work afterwards. A
   delivery that takes over 30 seconds counts as failed and is retried.
-- **Deduplicate by `X-Delivery-ID`.** A retry after a timeout can deliver a message you
-  already handled.
+- **Deduplicate retries by `X-Delivery-ID`.** The ID belongs to one delivery row. A broker
+  redelivery after the row was saved but before acknowledgement can create a new row
+  with another ID. Use a stable business event ID to deduplicate across rows.
 - **Ask for order only where it matters.** Deliveries run in parallel unless the
   subscription is [ordered](/event-gateway/protocols/#order). Otherwise, compare a version
   or timestamp in the value before applying an older event over a newer one.
