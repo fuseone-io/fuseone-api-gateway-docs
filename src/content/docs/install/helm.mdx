@@ -220,7 +220,7 @@ request. A release with data planes only takes the same value, or a Secret in it
 namespace with that value. After changing the contents of an existing Secret, restart
 the Event Gateway and all data planes that read it.
 
-The backend reaches the Event Gateway's operational endpoints (metrics, consumer groups)
+The backend reaches the Event Gateway's operational endpoints (consumer groups, reload)
 with a second secret, the internal token. The chart generates it in
 `<release>-event-gateway-internal-token` on the first install and reads it back on each
 `helm upgrade`. Tools that render the chart without the cluster, such as GitOps
@@ -228,6 +228,15 @@ controllers, would generate a new one at every render: set
 `eventGateway.secrets.internalToken` (at least 32 characters, not the gateway key) or
 `eventGateway.secrets.internalTokenSecret`, an existing Secret with the token in
 `internal-token`.
+
+The Event Gateway's pods serve [Prometheus metrics](/event-gateway/good-practices/#metrics-logs-and-traces)
+on `eventGateway.config.metricsPort` (`9464`; `"0"` turns the listener off), with the
+`prometheus.io/*` annotations of `eventGateway.podAnnotations`. A ServiceMonitor can
+use the `metrics` port on the `ClusterIP` Service. If `eventGateway.service.type` is
+`LoadBalancer` or `NodePort`, the chart creates a separate `ClusterIP` Service for
+metrics. `eventGateway.config.metricsRetentionDays` defaults to 30 days.
+Set `eventGateway.config.accessLog=false` to turn off access logging and use
+`eventGateway.extraEnv` for the `OTEL_*` variables.
 
 ## Images
 

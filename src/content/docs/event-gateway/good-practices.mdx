@@ -16,7 +16,7 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   to each Event API: a partner that only reads gets **Can Stream**, a device that only sends
   gets **Can Produce**.
 - **Keep the two secrets apart.** The gateway key opens the Event APIs and the internal
-  token opens the operational endpoints (metrics, consumer groups, reload). The Event
+  token opens the operational endpoints (consumer groups, reload). The Event
   Gateway refuses to start when they are the same.
 - **Let only the gateway reach the Event Gateway.** Clients go through the API Gateway,
   where authentication and limits run. Each Event API route sends the key in
@@ -24,8 +24,9 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   it with `openssl rand -hex 32`, keep it in a secret store, and set the same value on the
   Event Gateway and on every data plane. Keep port 8090 off the internet and off shared
   networks as well: in Kubernetes, a NetworkPolicy that admits the gateway's and the backend's pods
-  only (the backend reads metrics and consumer groups from it); with Compose, do not publish
-  the port outside the host.
+  only (the backend reads consumer groups from it); with Compose, do not publish
+  the port outside the host. The [metrics](#metrics-logs-and-traces) port, 9464, has no
+  authentication: admit Prometheus only.
 - **Limit producers and connections.** [`limit-count`](/plugins/limit-count/) or
   [`limit-req`](/plugins/limit-req/) per consumer (`"key": "consumer_name"`) on produce routes, and
   [`limit-conn`](/plugins/limit-conn/) on stream and WebSocket routes, where each connection
@@ -52,8 +53,8 @@ description: Securing Event APIs, designing topics and keys, writing readers and
 - **JSON values, with a version.** Every HTTP protocol carries JSON. Put a field such as
   `"schema": "order.v2"` in the value, and evolve it by adding fields.
 - **Validate what outsiders publish.** Turn on [schema validation](/event-gateway/protocols/#schema-validation)
-  on Event APIs that partners or devices produce to, so a bad payload answers 422 instead
-  of reaching every reader.
+  on Event APIs that partners or devices publish to. If a value fails validation,
+  REST produce returns 422 and WebSocket sends an `error` frame.
 - **Create topics and JetStream streams yourself**, with their retention, partitions and
   replicas, before you deploy. See [Kafka and NATS](/event-gateway/kafka-and-nats/).
 
@@ -64,10 +65,12 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   Reset** says, and Kafka keeps each group's offsets until its retention expires.
 - **One group per reader that needs everything.** Readers in one group share the messages.
   Ten dashboards that each show every order need ten groups, or one group each per user.
-- **Expect gaps; make processing idempotent.** The HTTP protocols deliver
-  [at most once](/event-gateway/kafka-and-nats/#delivery-guarantees). Treat events as
-  notifications and read the current state from its source when it matters. Recognize a
-  message you saw by `partition` and `offset`.
+- **Expect repeats and make processing idempotent.** On Kafka and JetStream, a named
+  group gives SSE, WebSocket and REST consume [at-least-once delivery up to the gateway
+  write](/event-gateway/kafka-and-nats/#delivery-guarantees). Use `partition` and `offset`
+  to recognize repeats within a topic. Without `group`, each SSE or WebSocket connection
+  starts fresh and can replay stored messages according to the reset policy. NATS Core
+  delivers only messages published while the reader is connected.
 - **Reconnect with backoff.** `EventSource` reconnects by itself. For WebSockets, wait a
   little longer after each failure, up to about 30 seconds, with some randomness.
 - **Keep REST consume calls short**: a `timeout_ms` of a few seconds, well under the
@@ -82,12 +85,15 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   with a constant-time comparison on the raw body.
 - **Answer fast.** Put the message on your own queue, answer `204`, and work afterwards. A
   delivery that takes over 30 seconds counts as failed and is retried.
-- **Deduplicate by `X-Delivery-ID`.** A retry after a timeout can deliver a message you
-  already handled.
-- **Do not rely on order.** Deliveries run concurrently. Compare a version or timestamp in
-  the value before applying an older event over a newer one.
+- **Deduplicate retries by `X-Delivery-ID`.** The ID belongs to one delivery row. A broker
+  redelivery after the row was saved but before acknowledgement can create a new row
+  with another ID. Use a stable business event ID to deduplicate across rows.
+- **Ask for order only where it matters.** Deliveries run in parallel unless the
+  subscription is [ordered](/event-gateway/protocols/#order). Otherwise, compare a version
+  or timestamp in the value before applying an older event over a newer one.
 - **Watch the delivery log and the circuit.** A subscription whose circuit opened skips
-  messages for 5 minutes at a time. Fix the endpoint, then **Reset Circuit Breaker**.
+  messages for 5 minutes at a time. Fix the endpoint, **Reset Circuit Breaker**, then
+  **Retry** the failed and skipped deliveries you need.
 - **Rotate secrets without downtime**: have your endpoint accept the old and the new secret,
   change the subscription's secret, then drop the old one.
 
@@ -102,8 +108,8 @@ Event Gateway returns 401 for requests on old routes until you replace them.
    [internal token](/install/upgrading/#event-gateway-internal-token).
 2. Upgrade the backend and roll out the Event Gateway and the data planes with that key.
    A change to the environment alone leaves existing processes running with their old values.
-3. **Redeploy every published Event API in its original environment.** This writes the key
-   reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
+3. **Redeploy every published Event API in each environment it is deployed in.** This
+   writes the key reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
    the environment ID and the Event API ID. Run the following from the admin network.
 
    ```bash
@@ -127,9 +133,10 @@ The routes already contain the reference, so you can leave them in place.
   and the data planes. Use the same value with at least 32 characters, no surrounding
   whitespace and no ASCII control characters.
   Environment variables set the port and the database: `SERVER_PORT`,
-  `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`. An optional
-  `config.yaml` in `/etc/event-gateway` sets `kafka.sse_keepalive_ms` (15000),
-  `server.idle_timeout` (120 seconds) and `server.shutdown_sec` (30 seconds). In the
+  `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SSLMODE`. The other
+  settings come from the environment or from an optional `config.yaml` in
+  `/etc/event-gateway`, where `KAFKA_SSE_KEEPALIVE_MS` is `kafka.sse_keepalive_ms`. See
+  the [settings](#settings) below. In the
   [Helm chart](/install/helm/), set `eventGateway.enabled: true` and
   `eventGateway.secrets.gatewayKey` (or `gatewayKeySecret`, an existing Secret with the key
   in `gateway-key`); the chart hands the key to the data planes too. The chart generates the
@@ -145,13 +152,152 @@ The routes already contain the reference, so you can leave them in place.
   Container
   images run `event-gateway healthcheck`, which checks `/health`. Watch the brokers with
   their own monitoring too.
-- **Metrics.** Each Event API's page charts produced and consumed messages, open SSE and
-  WebSocket connections, produce latency and webhook results, sampled every minute. With
-  several replicas those charts show part of the traffic. For totals, use the gateway's
-  [metrics](/observability/) of the Event API's routes, and your brokers' metrics for lag.
-- **Connections.** After changing a connection, restart the Event Gateway. See
+- **Metrics.** Each Event API's page summarizes the last 24 hours across replicas.
+  It shows REST produce and consume activity, average produce latency, peak SSE and
+  WebSocket connections sampled by the minute, and webhook results.
+  Scrape each replica with Prometheus for alerts and dashboards (see
+  [metrics, logs and traces](#metrics-logs-and-traces)), and watch your brokers' own
+  metrics for lag.
+- **Connections.** Changes apply on every replica without a restart, and end the sessions
+  open on the connection. See
   [Kafka and NATS](/event-gateway/kafka-and-nats/#changing-a-connection).
-- **Environments.** An Event API is deployed in one environment at a time, the one selected
-  in the console when you deploy. To move it, **Undeploy** it with the old environment
-  selected, then select the new one and **Deploy**. Undeploy an Event API before deleting
-  it, so its routes go too.
+
+### Environments and promotion
+
+An Event API shares its connection, topic and protocol switches across environments.
+Each environment has its own routes. Changes to **WebSocket publishing**, **Allowed
+browser origins** and schema validation apply everywhere once the Event Gateway
+reloads the settings. It checks origins at the handshake and checks publishing
+permissions and the active schema on each publish.
+
+- **Deploy** and **Undeploy** act on the selected environment. With the admin API,
+  send one `X-Environment-ID` header with its UUID. Omit it to use the default.
+  An empty, malformed, repeated or all-zero value returns 400. An unknown UUID returns 404.
+- **Redeploy** updates the selected environment's routes, plugins and context path.
+  The console shows a warning when the saved route settings differ from the selected
+  deployment's snapshot. The admin API reports `outdated` for each deployment.
+  Restoring the original settings clears the warning too. WebSocket publishing,
+  allowed origins and schema validation do not affect this flag.
+  Turning off REST produce, REST consume, SSE or WebSocket blocks new requests on
+  existing routes everywhere (403). Turning it back on lets those routes work again.
+  Deploy wherever the route is missing.
+- **Policies** apply to every route of the Event API. In an admin API update, omit
+  `plugins` to keep the current policies. Sending `plugins` replaces the whole set.
+  Sending `"plugins": {}` removes all policies specific to this Event API.
+  Each plugin takes an object. For example, `key-auth` accepts `{}` for its defaults,
+  while `limit-count` needs `count` and `time_window` or a list of `rules`.
+  The routes set their own `proxy-rewrite` to reach the Event Gateway. Supplying
+  it in `plugins` returns 400 `INVALID_PLUGINS`.
+- An Event API stays **active** while deployed in at least one environment. **Webhooks**
+  read directly from the broker and require no public route. A deployment can therefore
+  have an empty `route_ids` list. Deploying in another environment does not create a
+  second copy of the webhook subscriptions.
+- **Promote to…**, on the Event API's page, requests a promotion to another environment,
+  reviewed and executed under **Promotions**. It applies the source deployment's saved
+  route settings as captured at request time. The admin API uses the
+  current definition if the source has no deployment. Rollback requires a previous
+  deployment in the target and the promotion must still be the latest deployment there.
+  Promotion requires both `kafka:write` and `apis:write`.
+- **The slug stays** while the Event API is deployed anywhere, since the routes map it to
+  the topic: undeploy it everywhere before changing it.
+- **Deleting** an Event API removes its routes in every environment, then the Event API.
+  A connection that Event APIs use is not deleted: the answer, 409, names them.
+
+### Metrics, logs and traces
+
+**Prometheus.** Each replica serves `/metrics` on a listener of its own, `METRICS_PORT`
+(9464). It has no authentication and the gateway does not publish it. The Helm chart adds
+the `prometheus.io/*` annotations to the pods and a `metrics` port to a `ClusterIP` Service.
+Reading the counters never resets them. Every series carries `event_api_id`.
+
+| Family | Type | Counts |
+| --- | --- | --- |
+| `fuseone_event_gateway_produce_requests_total` | counter | REST produce requests sent to the broker |
+| `fuseone_event_gateway_produce_errors_total` | counter | REST produce requests the broker refused or did not answer |
+| `fuseone_event_gateway_produce_duration_seconds` | histogram | Time the broker took to answer a REST produce request |
+| `fuseone_event_gateway_consume_requests_total` | counter | REST consume responses flushed successfully |
+| `fuseone_event_gateway_consume_messages_total` | counter | Messages in those responses, even if the subsequent broker commit fails |
+| `fuseone_event_gateway_sse_sessions` | gauge | SSE streams open now |
+| `fuseone_event_gateway_sse_sessions_total` | counter | SSE streams opened |
+| `fuseone_event_gateway_sse_messages_total` | counter | Messages sent on SSE streams |
+| `fuseone_event_gateway_websocket_sessions` | gauge | WebSocket sessions open now |
+| `fuseone_event_gateway_websocket_sessions_total` | counter | WebSocket sessions opened |
+| `fuseone_event_gateway_websocket_messages_total` | counter | WebSocket messages by `direction`: `in`, published by clients; `out`, delivered to them |
+| `fuseone_event_gateway_webhook_deliveries_total` | counter | Webhook deliveries finished, by `result`: `delivered`, or `failed` after the last attempt |
+| `fuseone_event_gateway_webhook_attempt_duration_seconds` | histogram | Time a webhook endpoint took to answer an attempt |
+| `fuseone_event_gateway_broker_errors_total` | counter | Broker failures by `operation`: `publish` (REST produce, WebSocket publish), `fetch` (REST consume), `subscribe` (SSE, WebSocket) |
+| `fuseone_event_gateway_event_api_info` | gauge | 1 for each active Event API loaded on the replica, including those still waiting for a provider, with its slug in `event_api` and the broker type in `connection_type` |
+
+Requests refused before the broker (validation, access rules) are not in these families:
+the gateway's [metrics](/observability/) of the Event API's routes count them. The
+histograms' buckets run from 1 ms to 10 s. Join `event_api_info` to see the slug:
+
+```promql
+sum by (event_api) (
+  rate(fuseone_event_gateway_produce_requests_total[5m])
+  * on (job, instance, event_api_id) group_left (event_api) fuseone_event_gateway_event_api_info
+)
+```
+
+Each replica exposes its own `event_api_info`, so the join matches on `job` and
+`instance` too, the labels Prometheus gives each scraped target. On `event_api_id`
+alone, two replicas make the query fail with duplicate series.
+
+**The console's summary.** Each minute, every replica writes its counters and open
+session counts to PostgreSQL. Give each running replica a distinct `METRICS_INSTANCE`.
+It defaults to the host name, usually the pod name in Kubernetes. Reusing a name in
+the same minute adds the counters but replaces the session counts. The console sums
+the replicas' session counts for each minute and shows the highest sum for each protocol.
+The samples stay `METRICS_RETENTION_DAYS` days.
+
+After a failed write, the replica keeps the counter changes in memory until the next
+successful write. It samples open sessions again at that point. A graceful shutdown
+attempts a final write. A crash or a failed final write can lose pending counts.
+
+**Access logs.** A `request` line per request carries `request_id`, `method`, `route`,
+`path` (without the query string), `status`, `bytes`, `duration` and `remote_ip`.
+The line includes `trace_id` when a valid trace context is available, and `span_id`
+when the server span is recorded. 5xx answers log at warn level. The probes
+`GET /health` and `GET /health/live` skip logging and tracing. An SSE stream or a WebSocket
+session logs when it ends, with its duration. The Event Gateway keeps the gateway's
+`X-Request-ID` when it is at most 128 printable ASCII characters without spaces. Otherwise
+it makes a new one. `LOG_ACCESS=false` turns the lines off.
+
+**Traces.** The server span continues the gateway's `traceparent`. REST produce and
+consume add a child span around the broker call, `send <topic>` and `receive <topic>`
+respectively. To export spans over OTLP/HTTP, set `OTEL_EXPORTER_OTLP_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Setting `OTEL_SDK_DISABLED=true` disables recording
+and export even with an endpoint. The SDK also reads
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER` and `OTEL_SERVICE_NAME`
+(`fuseone-event-gateway` by default). By default the Event Gateway follows the gateway's
+sampling decision. In Helm, set them in `eventGateway.extraEnv`. Without an endpoint
+nothing is recorded or sent.
+
+### Settings
+
+Set these values through environment variables or in `config.yaml`. Unless the table
+gives a different key, use lowercase and replace the first underscore with a dot.
+For example, `KAFKA_HEARTBEAT_MS` maps to `kafka.heartbeat_ms`. Environment variables
+take precedence. If a value is out of range, the Event Gateway refuses to start and
+names the variable.
+
+| Variable | Default | Range | Effect |
+| --- | --- | --- | --- |
+| `SERVER_IDLE_TIMEOUT` | `120` | | Seconds an idle HTTP connection stays open |
+| `SERVER_SHUTDOWN_SEC` | `30` | | Seconds requests get to finish at shutdown |
+| `WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` (1 MiB) | 1024 to 67108864 | Largest incoming [WebSocket](/event-gateway/protocols/#websocket) message, JSON envelope included, even across several frames. A larger one closes the session with code 1009. In `config.yaml`, `server.websocket_max_message_bytes` |
+| `KAFKA_SSE_KEEPALIVE_MS` | `15000` | 1000 to 300000 | Interval of the SSE keepalive comments |
+| `KAFKA_MAX_POLL_RECORDS` | `100` | 1 to 10000 | Records a Kafka consumer takes per poll |
+| `KAFKA_SESSION_TIMEOUT_MS` | `30000` | 1000 to 3600000 | Session timeout of the Kafka consumer groups. The brokers bound it with `group.min.session.timeout.ms` and `group.max.session.timeout.ms` |
+| `KAFKA_HEARTBEAT_MS` | `3000` | 100 to one millisecond below the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
+| `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
+| `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
+| `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body |
+| `HTTP_MAX_CONSUME_MESSAGES` | `1000` | 1 to 10000 | Largest `max_messages` a [REST consume](/event-gateway/protocols/#rest-consume) call may ask for |
+| `METRICS_PORT` | `9464` | 0 to 65535, not `SERVER_PORT` | Port of the [Prometheus metrics](#metrics-logs-and-traces); `0` turns the listener off |
+| `METRICS_RETENTION_DAYS` | `30` | 1 to 365 | Days the console's per-minute samples stay |
+| `METRICS_INSTANCE` | the host name | up to 253 bytes | Name of this replica's samples |
+| `LOG_ACCESS` | `true` | | A log line per request |
+
+`KAFKA_SSE_KEEPALIVE_MS` applies to SSE on both Kafka and NATS. The other `KAFKA_*`
+settings apply to Kafka connections only. These settings take effect at startup.
