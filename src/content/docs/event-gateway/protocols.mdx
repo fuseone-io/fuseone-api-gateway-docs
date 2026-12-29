@@ -221,10 +221,13 @@ ws.onopen = () => ws.send(JSON.stringify({ action: "publish", value: { text: "he
 
 ## Webhooks
 
-With **Webhook** on, the Event Gateway consumes the topic and posts each message to every
-active webhook subscription of the Event API.
+With **Webhook** on, the Event Gateway records one delivery for each active subscription
+whose filter accepts the message. On Kafka and JetStream it acknowledges the message
+only after saving those deliveries. NATS Core cannot replay a message lost before that
+write. Once saved, a delivery survives a restart. Senders on every replica pick up due
+deliveries. An open circuit or a paused subscription can skip a delivery before any POST.
 
-<Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message passes the subscription's filter and circuit breaker and is posted to your URL; on an error it is retried after 10 and 30 seconds, and each attempt is recorded in the delivery log" />
+<Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message that passes a subscription's filter is recorded in the delivery log in PostgreSQL; senders on every replica post the due deliveries to your URL, skipping them while the circuit is open; on an error a delivery is retried after 10, 30 and 90 seconds" />
 
 ### Subscriptions
 
@@ -237,11 +240,20 @@ Add them on the Event API's page, under **Webhook Subscriptions**, or with the a
 | `secret` | none | Signs each delivery (below) |
 | `filter_expression` | none | Sends only the messages that match (below) |
 | `circuit_breaker_threshold` | `5` | Consecutive failed messages that pause the subscription |
-| `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects. Admin API only |
-| `retry_policy` | `{"max_attempts": 3, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the wait before each retry. Admin API only |
-| `is_active` | `true` | Paused subscriptions receive nothing |
+| `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects (below) |
+| `retry_policy` | `{"max_attempts": 4, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the waits between them (below) |
+| `ordered` | `false` | Sends one message at a time per message key (below) |
+| `is_active` | `true` | The gateway creates deliveries only for active subscriptions. If a sender finds the subscription paused, it marks the pending delivery `skipped` with reason `subscription_inactive` |
 
-A new subscription receives the messages that arrive after it is added, not older ones.
+The gateway checks subscriptions when it consumes a message. This can include older
+messages when the consumer reads a backlog. Adding a subscription never copies existing
+delivery log entries to it.
+
+`headers` holds up to 32 headers. Each name can be up to 256 bytes and appears once,
+regardless of case. The gateway reserves `Content-Type`, `User-Agent`, `X-Delivery-ID`,
+`X-Event-API-ID`, `X-Webhook-Signature-256`, `Host`, `Content-Length`, connection headers
+and names starting with `Proxy-`. Each value is a string of up to 4096 bytes, without
+leading or trailing whitespace. The only control character allowed is an inner tab.
 
 ### The request
 
@@ -299,18 +311,52 @@ def orders():
 
 - A delivery succeeds on any `2xx` answer within 30 seconds. Anything else, a timeout or a
   connection error, fails the attempt.
-- `max_attempts` counts every attempt, the first included. The wait before retry *n* is
-  `backoff_seconds[n-1]`, the last value repeating when the list is shorter. With the
-  default policy: an attempt, 10 seconds, an attempt, 30 seconds, a last attempt.
-- After the last attempt the delivery is **failed** and the message is not sent again.
-- After `circuit_breaker_threshold` failed messages in a row the circuit **opens**: the
-  subscription's messages are skipped for 5 minutes, then one delivery is tried, and a
-  success closes the circuit. **Reset Circuit Breaker** on the console closes it at once.
-- Deliveries run concurrently: two messages can arrive out of order. Use `partition`
-  and `offset`, or a version in the value, if order matters to you.
+- Redirects are not followed: a `3xx` answer fails the attempt. Give the subscription the
+  endpoint's final URL.
+- `max_attempts` counts every attempt, the first included, from 1 to 20. The wait before
+  retry *n* is `backoff_seconds[n-1]`, the last value repeating when the list is shorter:
+  1 to 20 waits, each from 1 to 86400 seconds. With the default policy: an attempt,
+  10 seconds, an attempt, 30 seconds, an attempt, 90 seconds, a last attempt.
+- Retries wait in the delivery log, not in memory: a restart or a new replica picks them
+  up. A replica that stops while posting leaves the delivery to another after 2 minutes,
+  so your endpoint can receive it twice, with the same `X-Delivery-ID`.
+- After the last attempt the delivery is **failed**.
+- After `circuit_breaker_threshold` deliveries in a row failed for good, the circuit
+  **opens**: the subscription's deliveries are **skipped** for 5 minutes, then one is sent
+  as a test. A success closes the circuit; a failure opens it for 5 more minutes.
+  **Reset Circuit Breaker** on the console closes it at once.
 
-The **Delivery Log** of each subscription lists each message's status, attempts, last
-HTTP status and error.
+### Order
+
+Without `ordered`, deliveries go out in parallel, and a retry lets later messages pass:
+use `partition` and `offset`, or a version in the value, if order matters to you.
+
+With `ordered` on, a subscription sends one message at a time per message key, in the
+order received: a message waits until the one before it with the same key was delivered,
+failed or skipped. Messages without a key share one line per subscription. A failing
+endpoint holds up the following messages of the key for the whole retry policy, so keep
+the policy short on ordered subscriptions.
+
+### The delivery log
+
+The **Delivery Log** of each subscription lists each message's delivery:
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Waiting for its first attempt or its next one |
+| `success` | Your endpoint answered `2xx` |
+| `failed` | All attempts failed; the last HTTP status and error are shown |
+| `skipped` | The sender skipped this attempt because of `subscription_inactive`, `circuit_open` or a missing body during an upgrade (`no_payload`) |
+
+**Retry** queues a failed or skipped delivery again if its body is available. It resets
+the attempt count. On an ordered subscription, a manual retry waits for the delivery
+already in progress for its key, including that delivery's automatic retries. It then
+keeps its original position among the remaining pending deliveries. Rows marked
+`no_payload` have no body to retry.
+
+The delivery log keeps the message of each pending, failed or skipped delivery, and drops
+it once delivered. Finished deliveries are deleted after 7 days; set
+`WEBHOOK_DELIVERY_RETENTION_DAYS` (1 to 365) on the Event Gateway to change it.
 
 ### Filters
 
