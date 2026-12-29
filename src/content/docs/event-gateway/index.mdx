@@ -33,9 +33,10 @@ clients directly. See [delivery guarantees](/event-gateway/kafka-and-nats/#deliv
 
 1. In the console you add a **connection** (a Kafka cluster or a NATS server) and an
    **Event API**: its slug, the topic or subject, and the protocols it offers.
-2. **Deploy** publishes one gateway route per protocol in the environment selected in the
-   console, for example `/events/orders/produce` and `/events/orders/stream`. Each route
-   points at the Event Gateway, with the Event API's plugins (authentication, rate limits)
+2. **Deploy** publishes a route for each enabled REST, SSE or WebSocket endpoint in the
+   selected environment. Webhooks consume from the broker and need no public route.
+   Routes such as `/events/orders/produce` and `/events/orders/stream` each
+   point at the Event Gateway, with the Event API's plugins (authentication, rate limits)
    and the key the Event Gateway requires. Each environment has its own deployment, and a
    [promotion](/event-gateway/good-practices/#environments-and-promotion) takes one to
    the next.
@@ -66,7 +67,7 @@ Details, including how consumer groups and offsets work for each, are in
 | REST produce | `POST /events/{slug}/produce` | Publish one message |
 | REST consume | `POST /events/{slug}/consume` | Fetch up to 100 messages, for polling jobs |
 | Server-Sent Events | `GET /events/{slug}/stream` | Stream messages to browsers and services |
-| WebSocket | `GET /events/{slug}/ws` | Receive and publish on one connection |
+| WebSocket | `GET /events/{slug}/ws` | Receive, and publish with **WebSocket publishing** on, over one connection |
 | Webhooks | your URL | Push each matching message, signed, with retries |
 
 Request and response formats, parameters and status codes are in

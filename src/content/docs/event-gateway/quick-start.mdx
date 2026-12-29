@@ -19,8 +19,8 @@ the backend and the console).
 
    - `FUSEONE_EVENT_GATEWAY_KEY`, the key the gateway sends to the Event Gateway. Compose
      passes it to both containers, and the Event Gateway refuses requests that lack it.
-   - `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, a different value: the token the backend sends
-     for metrics and consumer groups.
+   - `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, a different value that the backend sends
+     for consumer group operations and configuration reloads.
 
    The Event Gateway needs both. In the same `.env`, set
    `FUSEONE_EVENT_GATEWAY_INTERNAL_URL=http://127.0.0.1:8090` for the backend on the host.
@@ -101,7 +101,7 @@ on **JetStream** to keep messages.
    | Context Path | `/events` (the default) |
    | Auto Offset Reset | `earliest`, so a new consumer reads the topic from the start |
 
-3. Turn on **REST Produce**, **REST Consume**, **SSE Stream** and **WebSocket**, and save.
+3. Turn on **REST Produce**, **REST Consume**, **SSE Stream** and **WebSocket** with **WebSocket publishing**, and save.
    The Event API is created as a **Draft**.
 4. On its page, choose **Deploy**. The console publishes four routes in the environment
    selected at the top of the console, and lists them under **Endpoints**.
