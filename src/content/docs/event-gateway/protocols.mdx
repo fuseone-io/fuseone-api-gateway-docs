@@ -1,6 +1,6 @@
 ---
 title: Event Gateway protocols
-description: Reference for the Event Gateway's endpoints, REST produce and consume, Server-Sent Events and WebSocket, and for webhooks, with message formats, parameters, signatures, retries, filters and status codes.
+description: Reference for the Event Gateway's endpoints, REST produce and consume, Server-Sent Events and WebSocket, and for webhooks, with message formats, parameters, limits, signatures, retries, filters and errors.
 ---
 
 import { Image } from "astro:assets";
@@ -14,7 +14,7 @@ Gateway, under the Event API's **context path** (`/events` by default) and its *
 | REST produce | **REST Produce** | `POST /events/{slug}/produce` | on |
 | REST consume | **REST Consume** | `POST /events/{slug}/consume` | off |
 | Server-Sent Events | **SSE Stream** | `GET /events/{slug}/stream` | on |
-| WebSocket | **WebSocket** | `GET /events/{slug}/ws` | off |
+| WebSocket | **WebSocket**, and **WebSocket publishing** to publish | `GET /events/{slug}/ws` | off |
 | Webhooks | **Webhook** | none: the Event Gateway calls your URLs | off |
 
 A protocol that is off answers 403. Turning one on or off takes effect in the Event Gateway
@@ -27,7 +27,7 @@ it and what each may do:
 
 | Permission | Covers |
 | --- | --- |
-| **Can Produce** | REST produce, and publishing over WebSocket |
+| **Can Produce** | REST produce, publishing over WebSocket, and publish-only WebSocket sessions |
 | **Can Consume** | REST consume |
 | **Can Stream** | Server-Sent Events, and reading over WebSocket |
 
@@ -58,17 +58,30 @@ Every protocol carries the same message:
 
 | Field | Description |
 | --- | --- |
-| `key` | The message key, a string. Kafka uses it to choose the partition; messages with the same key stay in order |
-| `value` | The message, a JSON value |
+| `key` | The message key, a string (`""` without one). Kafka uses it to choose the partition; messages with the same key stay in order |
+| `value` | The message as JSON; `null` for a message without a value |
+| `encoding` | `"base64"` when the value is not JSON; absent otherwise |
 | `headers` | String headers of the message, when it has any |
 | `partition` | The Kafka partition; always `0` on NATS |
-| `offset` | The Kafka offset, or the JetStream sequence |
-| `timestamp` | RFC 3339, to the second |
+| `offset` | The Kafka offset, the JetStream sequence, or `-1` on NATS Core |
+| `timestamp` | RFC 3339 in UTC, with milliseconds: the Kafka record's time, the time JetStream stored the message, or on NATS Core the time the Event Gateway received it |
 
-Values are JSON. Produce through the Event Gateway and they are JSON by construction. A
-message that native clients wrote in another format (Avro, Protobuf, plain text) does not
-fit the streaming protocols and webhooks: keep such topics for native consumers, or give
-the HTTP clients a JSON topic of their own.
+Every field but `encoding` and `headers` is always present.
+
+The Event Gateway treats any valid UTF-8 JSON value as JSON, even if a native client
+wrote it. The bytes `42` arrive as a number and `"42"` as a string. A Kafka tombstone
+has no value and arrives as `null`. A present value of zero bytes arrives as `""` with
+`"encoding": "base64"`. Any other non-JSON value also arrives as a base64 string.
+
+```json
+{"key": "sensor-7", "value": "AAECAw==", "encoding": "base64", "partition": 0, "offset": 88, "timestamp": "2026-12-28T15:04:05.120Z"}
+```
+
+```js
+const bytes = msg.encoding === "base64"
+  ? Uint8Array.from(atob(msg.value), (c) => c.charCodeAt(0))
+  : null; // msg.value is the JSON value
+```
 
 ## REST produce
 
@@ -86,10 +99,13 @@ curl -s -X POST https://api.example.com/events/orders/produce \
 | `key` | no | The message key |
 | `headers` | no | An object of string headers, stored with the message. HTTP request headers are not copied |
 
+Send a single JSON object in UTF-8. The body limit defaults to 1 MiB. Set
+`HTTP_MAX_BODY_BYTES` on the Event Gateway to a value from 1024 bytes to 64 MiB.
+
 The answer, `201 Created`:
 
 ```json
-{"data": {"partition": 0, "offset": 1234, "timestamp": "2026-12-28T15:04:05Z"}}
+{"data": {"partition": 0, "offset": 1234, "timestamp": "2026-12-28T15:04:05.120Z"}}
 ```
 
 The call returns once the broker has the message: on Kafka, when the in-sync replicas
@@ -98,9 +114,10 @@ acknowledged it. On NATS Core, `offset` is `-1`: NATS confirms nothing.
 | Status | When |
 | --- | --- |
 | 201 | Produced |
-| 400 | The body is not JSON, or `value` is missing |
+| 400 | The body is not one JSON object, or `value` is missing |
 | 403 | REST produce is off for this Event API |
 | 404 | No such Event API, or it is not deployed |
+| 413 | The body is over the limit |
 | 422 | The value fails the Event API's [schema](#schema-validation) |
 | 502 | The broker refused or could not be reached |
 
@@ -110,34 +127,39 @@ WebSocket.
 ## REST consume
 
 `POST /events/{slug}/consume` fetches messages for a consumer group, for jobs that poll.
+Send a single JSON object in UTF-8. The body can be at most 64 KiB, including
+whitespace. The gateway checks the whole body before fetching any messages.
 
 ```bash
 curl -s -X POST https://api.example.com/events/orders/consume \
   -H 'apikey: …' -H 'Content-Type: application/json' \
-  -d '{"group_id": "nightly-export", "timeout_ms": 5000}'
+  -d '{"group_id": "nightly-export", "max_messages": 500, "timeout_ms": 5000}'
 ```
 
 | Body field | Required | Description |
 | --- | --- | --- |
 | `group_id` | yes | Your consumer group. The broker keeps its position between calls |
-| `timeout_ms` | no | How long to gather messages, 5000 by default |
+| `max_messages` | no | Up to `HTTP_MAX_CONSUME_MESSAGES` (default 1000, configurable from 1 to 10000). Omit or set to 0 for 100 messages or the configured limit, whichever is lower |
+| `timeout_ms` | no | How long to gather messages, up to 30000 ms. Omit or set to 0 or less for 5000 ms |
 
-The call joins the group, gathers messages until it has 100 or `timeout_ms` has passed,
-and answers:
+A negative `max_messages` or either field above its limit returns 400. An oversized
+body returns 413. A valid call joins the group and gathers messages until it has
+`max_messages` or `timeout_ms` has passed.
 
 ```json
 {"data": [
-  {"key": "order-42", "value": "{\"order_id\":42,\"status\":\"paid\"}", "partition": 0,
-   "offset": 1234, "timestamp": "2026-12-28T15:04:05Z", "headers": {"source": "checkout"}}
+  {"key": "order-42", "value": {"order_id": 42, "status": "paid"}, "partition": 0,
+   "offset": 1234, "timestamp": "2026-12-28T15:04:05.120Z", "headers": {"source": "checkout"}}
 ]}
 ```
 
-- Here `value` is the message as a **string**: parse it as JSON.
+- `value` is the JSON value itself, as in the other protocols.
 - A call usually lasts the whole `timeout_ms`, joining the group included. Keep it well
   under the gateway's upstream timeout, 60 seconds by default.
-- Positions are committed for you. There is no commit call, so a message handed to a call
-  that fails on your side is not handed out again. For processing that must not miss a
-  message, use a native client. See [delivery guarantees](/event-gateway/kafka-and-nats/#delivery-guarantees).
+- On Kafka and JetStream, the Event Gateway commits a batch after it writes and flushes
+  the response. A write or flush error leaves the batch uncommitted. A successful flush
+  cannot confirm receipt by the application. Record or process the response before the
+  next call. See [delivery guarantees](/event-gateway/kafka-and-nats/#delivery-guarantees).
 - On NATS Core, a call only sees messages published while it waits.
 
 ## Server-Sent Events
@@ -154,15 +176,17 @@ Each message is one event:
 ```text
 id: 0-1234
 event: message
-data: {"key":"order-42","offset":1234,"partition":0,"timestamp":"2026-12-28T15:04:05Z","value":{"order_id":42,"status":"paid"}}
+data: {"key":"order-42","value":{"order_id":42,"status":"paid"},"partition":0,"offset":1234,"timestamp":"2026-12-28T15:04:05.120Z"}
 ```
 
 - `id` is `{partition}-{offset}`. `value` is the JSON value itself.
 - A comment line, `: keepalive`, goes every 15 seconds, so proxies keep the stream open.
 - Connections that share a `group` **share** the messages: each message goes to one of
   them. Give each reader that needs every message its own group.
-- `Last-Event-ID` is not read. To resume where a reader stopped, reconnect with the same
-  `group`: the broker kept its position.
+- On Kafka and JetStream, reconnect with the same `group` to resume. On Kafka,
+  `Last-Event-ID` lets the gateway skip events through that offset in that partition.
+  JetStream can redeliver out of order, so the gateway forwards earlier sequences too.
+  Deduplicate them in the reader. NATS Core has no replay.
 
 ```js
 const stream = new EventSource("/events/orders/stream?group=ops-dashboard");
@@ -178,34 +202,53 @@ string (`?apikey=…`, accepted by [`key-auth`](/plugins/key-auth/)), only over 
 
 ## WebSocket
 
-`GET /events/{slug}/ws` opens a WebSocket that receives the topic's messages and can
-publish to it. It takes the same `group` and `offset` arguments as SSE.
+`GET /events/{slug}/ws` opens a WebSocket that receives the topic's messages and, with
+**WebSocket publishing** on, publishes to it. It takes the same `group` and `offset`
+arguments as SSE. With `?mode=publish`, the session only publishes: it opens no consumer,
+and with [access rules](#access-rules) it needs **Can Produce** instead of **Can Stream**.
+Omit `mode` or supply it once with the value `publish`. An empty, repeated or unknown mode answers 400.
 
 The server sends JSON text frames:
 
 ```json
 {"type": "connected", "message": "WebSocket session established", "group": "fuseone-eg-ws-chat", "topic": "orders"}
-{"type": "message", "key": "order-42", "value": {"order_id": 42}, "partition": 1, "offset": 1234, "timestamp": "2026-12-28T15:04:05Z"}
-{"type": "published", "partition": 1, "offset": 1235, "timestamp": "2026-12-28T15:04:06Z"}
-{"type": "pong", "timestamp": "2026-12-28T15:04:07Z"}
+{"type": "message", "key": "order-42", "value": {"order_id": 42}, "partition": 1, "offset": 1234, "timestamp": "2026-12-28T15:04:05.120Z"}
+{"type": "published", "partition": 1, "offset": 1235, "timestamp": "2026-12-28T15:04:06.031Z"}
+{"type": "pong", "timestamp": "2026-12-28T15:04:07.002Z"}
 {"type": "error", "message": "unknown action: \"subscribe\" (supported: publish, ping)"}
 ```
 
-In `message` and `published` frames, a partition or offset of `0` is left out: read a
-missing field as `0`.
+A `message` frame carries the [message fields](#messages); a `published` frame always
+carries `partition`, `offset` and `timestamp`.
 
 The client sends:
 
 | Frame | Effect |
 | --- | --- |
-| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error`. With [access rules](#access-rules), it needs **Can Produce** |
+| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error` |
 | `{"action": "ping"}` | The server answers `pong` |
 
-- A frame from the client can be at most 32 KiB; a larger one closes the connection.
+- **Each publish follows the REST produce rules** in force when it arrives:
+  **WebSocket publishing** on, **Can Produce** with access rules, a `value`, and the active
+  schema when validation is on. A refused publish answers an `error` frame; the session
+  goes on.
+- **Browsers connect from allowed origins only**: the gateway's own origin and the Event
+  API's **Allowed browser origins** (`websocket_allowed_origins` in the admin API), such as
+  `https://app.example.com`, one per line, without wildcards. The gateway's origin includes the public scheme
+  (HTTP for WS, HTTPS for WSS), host and effective port. An unlisted cross-origin
+  request gets 403 before the upgrade. Clients that send no `Origin` header skip this
+  check. Authentication still applies.
+- The gateway's origin comes from the `X-Forwarded-Proto` and `X-Forwarded-Host` that
+  fuseone-gw sets. When TLS ends at a load balancer in front of it, list that balancer in
+  `FUSEONE_GW_TRUSTED_ADDRESSES`, so the public scheme and host reach the Event Gateway.
+  Otherwise a page served over `https://` is refused, unless its origin is listed.
+- The Event Gateway applies `WEBSOCKET_MAX_MESSAGE_BYTES` to the entire incoming JSON
+  message, including its envelope, even across multiple frames. The default is 1 MiB.
+  Set a value from 1 KiB to 64 MiB. Larger messages close the connection with code 1009.
+- Send one UTF-8 JSON object per message. Malformed JSON or invalid UTF-8 closes the
+  connection with code 1007.
 - The server pings every 30 seconds at the WebSocket level and closes a connection that
   does not answer.
-- Messages published from a WebSocket are not checked against the schema: use REST produce
-  where validation matters.
 
 ```js
 const ws = new WebSocket("wss://api.example.com/events/chat/ws?group=room-7");
@@ -218,10 +261,13 @@ ws.onopen = () => ws.send(JSON.stringify({ action: "publish", value: { text: "he
 
 ## Webhooks
 
-With **Webhook** on, the Event Gateway consumes the topic and posts each message to every
-active webhook subscription of the Event API.
+With **Webhook** on, the Event Gateway records one delivery for each active subscription
+whose filter accepts the message. On Kafka and JetStream it acknowledges the message
+only after saving those deliveries. NATS Core cannot replay a message lost before that
+write. Once saved, a delivery survives a restart. Senders on every replica pick up due
+deliveries. An open circuit or a paused subscription can skip a delivery before any POST.
 
-<Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message passes the subscription's filter and circuit breaker and is posted to your URL; on an error it is retried after 10 and 30 seconds, and each attempt is recorded in the delivery log" />
+<Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message that passes a subscription's filter is recorded in the delivery log in PostgreSQL; senders on every replica post the due deliveries to your URL, skipping them while the circuit is open; on an error a delivery is retried after 10, 30 and 90 seconds" />
 
 ### Subscriptions
 
@@ -234,11 +280,20 @@ Add them on the Event API's page, under **Webhook Subscriptions**, or with the a
 | `secret` | none | Signs each delivery (below). Write-only: responses carry `secret_set`, and an update without it keeps the stored one |
 | `filter_expression` | none | Sends only the messages that match (below) |
 | `circuit_breaker_threshold` | `5` | Consecutive failed messages that pause the subscription |
-| `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects. Admin API only |
-| `retry_policy` | `{"max_attempts": 3, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the wait before each retry. Admin API only |
-| `is_active` | `true` | Paused subscriptions receive nothing |
+| `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects (below) |
+| `retry_policy` | `{"max_attempts": 4, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the waits between them (below) |
+| `ordered` | `false` | Sends one message at a time per message key (below) |
+| `is_active` | `true` | The gateway creates deliveries only for active subscriptions. If a sender finds the subscription paused, it marks the pending delivery `skipped` with reason `subscription_inactive` |
 
-A new subscription receives the messages that arrive after it is added, not older ones.
+The gateway checks subscriptions when it consumes a message. This can include older
+messages when the consumer reads a backlog. Adding a subscription never copies existing
+delivery log entries to it.
+
+`headers` holds up to 32 headers. Each name can be up to 256 bytes and appears once,
+regardless of case. The gateway reserves `Content-Type`, `User-Agent`, `X-Delivery-ID`,
+`X-Event-API-ID`, `X-Webhook-Signature-256`, `Host`, `Content-Length`, connection headers
+and names starting with `Proxy-`. Each value is a string of up to 4096 bytes, without
+leading or trailing whitespace. The only control character allowed is an inner tab.
 
 ### The request
 
@@ -250,8 +305,10 @@ X-Delivery-ID: 6f1d…
 X-Event-API-ID: 3b2a…
 X-Webhook-Signature-256: sha256=5d41402abc4b2a76b9719d911017c592…
 
-{"key":"order-42","value":{"order_id":42,"status":"shipped"},"partition":0,"offset":1234,"timestamp":"2026-12-28T15:04:05Z","topic":"orders","slug":"orders"}
+{"key":"order-42","value":{"order_id":42,"status":"shipped"},"partition":0,"offset":1234,"timestamp":"2026-12-28T15:04:05.120Z","topic":"orders","slug":"orders"}
 ```
+
+The body holds the [message fields](#messages), with the topic and the Event API's slug.
 
 - `X-Delivery-ID` identifies the delivery, and stays the same on each retry: use it to
   ignore a delivery you already processed.
@@ -300,18 +357,52 @@ def orders():
 
 - A delivery succeeds on any `2xx` answer within 30 seconds. Anything else, a timeout or a
   connection error, fails the attempt.
-- `max_attempts` counts every attempt, the first included. The wait before retry *n* is
-  `backoff_seconds[n-1]`, the last value repeating when the list is shorter. With the
-  default policy: an attempt, 10 seconds, an attempt, 30 seconds, a last attempt.
-- After the last attempt the delivery is **failed** and the message is not sent again.
-- After `circuit_breaker_threshold` failed messages in a row the circuit **opens**: the
-  subscription's messages are skipped for 5 minutes, then one delivery is tried, and a
-  success closes the circuit. **Reset Circuit Breaker** on the console closes it at once.
-- Deliveries run concurrently: two messages can arrive out of order. Use `partition`
-  and `offset`, or a version in the value, if order matters to you.
+- Redirects are not followed: a `3xx` answer fails the attempt. Give the subscription the
+  endpoint's final URL.
+- `max_attempts` counts every attempt, the first included, from 1 to 20. The wait before
+  retry *n* is `backoff_seconds[n-1]`, the last value repeating when the list is shorter:
+  1 to 20 waits, each from 1 to 86400 seconds. With the default policy: an attempt,
+  10 seconds, an attempt, 30 seconds, an attempt, 90 seconds, a last attempt.
+- Retries wait in the delivery log, not in memory: a restart or a new replica picks them
+  up. A replica that stops while posting leaves the delivery to another after 2 minutes,
+  so your endpoint can receive it twice, with the same `X-Delivery-ID`.
+- After the last attempt the delivery is **failed**.
+- After `circuit_breaker_threshold` deliveries in a row failed for good, the circuit
+  **opens**: the subscription's deliveries are **skipped** for 5 minutes, then one is sent
+  as a test. A success closes the circuit; a failure opens it for 5 more minutes.
+  **Reset Circuit Breaker** on the console closes it at once.
 
-The **Delivery Log** of each subscription lists each message's status, attempts, last
-HTTP status and error.
+### Order
+
+Without `ordered`, deliveries go out in parallel, and a retry lets later messages pass:
+use `partition` and `offset`, or a version in the value, if order matters to you.
+
+With `ordered` on, a subscription sends one message at a time per message key, in the
+order received: a message waits until the one before it with the same key was delivered,
+failed or skipped. Messages without a key share one line per subscription. A failing
+endpoint holds up the following messages of the key for the whole retry policy, so keep
+the policy short on ordered subscriptions.
+
+### The delivery log
+
+The **Delivery Log** of each subscription lists each message's delivery:
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Waiting for its first attempt or its next one |
+| `success` | Your endpoint answered `2xx` |
+| `failed` | All attempts failed; the last HTTP status and error are shown |
+| `skipped` | The sender skipped this attempt because of `subscription_inactive`, `circuit_open` or a missing body during an upgrade (`no_payload`) |
+
+**Retry** queues a failed or skipped delivery again if its body is available. It resets
+the attempt count. On an ordered subscription, a manual retry waits for the delivery
+already in progress for its key, including that delivery's automatic retries. It then
+keeps its original position among the remaining pending deliveries. Rows marked
+`no_payload` have no body to retry.
+
+The delivery log keeps the message of each pending, failed or skipped delivery, and drops
+it once delivered. Finished deliveries are deleted after 7 days; set
+`WEBHOOK_DELIVERY_RETENTION_DAYS` (1 to 365) on the Event Gateway to change it.
 
 ### Filters
 
@@ -332,10 +423,10 @@ everything and filter in your endpoint.
 
 ## Schema validation
 
-An Event API can check what REST produce publishes against a **JSON Schema**. Turn on
-**Schema Validation**, then **Add Schema Version** with the schema. Each version is kept;
-the newest active one applies. A value that fails it answers **422** with the reason, and
-nothing is published.
+An Event API can check REST and WebSocket publishes against a **JSON Schema**. Turn on
+**Schema Validation**, then **Add Schema Version** with the schema. Each version is kept.
+The newest active one applies. If validation fails, nothing is published. REST produce
+returns **422**. WebSocket sends an `error` frame and keeps the session open.
 
 ```json
 {
@@ -348,19 +439,31 @@ nothing is published.
 }
 ```
 
-Validation applies to REST produce only, not to WebSocket publishing nor to messages
+REST produce and WebSocket publishing validate messages. This check does not cover messages
 written by native clients. Without an active schema, every value passes.
 
 ## Errors
 
-Errors answer with the status in the tables above and a short body of the form
-`{"error": "…"}`. Refusals by [access rules](#access-rules), and unknown Event APIs, are
-sent as `application/json`; the other errors still as `text/plain`. Rely on the status
-code; treat the text as a message for people.
+The Event Gateway returns HTTP errors for Event API requests as JSON, including errors
+during the WebSocket handshake. After the upgrade, a refused publish gets a
+[WebSocket `error` frame](#websocket).
 
-| Status | Meaning |
-| --- | --- |
-| 401 | The Event API has access rules and the request has no authenticated consumer, or the request did not come through the gateway |
-| 403 | The consumer has no rule on this Event API, or its rule does not allow this protocol; or the protocol is off |
-| 404 | No active Event API has this slug |
-| 503 | The Event Gateway has not loaded its access rules yet (just after it starts, while PostgreSQL is unreachable) |
+```json
+{"error": {"code": "invalid_request", "message": "group_id is required"}}
+```
+
+Rely on the HTTP status or the code. The message may change.
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | The body or an argument is invalid |
+| 401 | `unauthorized` | The Event API has access rules and the request has no authenticated consumer, or the request did not come through the gateway |
+| 403 | `forbidden` | The consumer has no rule on this Event API, or its rule does not allow this protocol; or the protocol is off |
+| 404 | `not_found` | The route or Event API was not found |
+| 405 | `method_not_allowed` | The route does not accept this HTTP method |
+| 413 | `payload_too_large` | The REST produce or consume body is over its limit |
+| 422 | `schema_validation_failed` | The value fails the Event API's schema |
+| 426 | `upgrade_required` | The WebSocket endpoint needs an upgrade request |
+| 500 | `internal_error` | An error in the Event Gateway |
+| 502 | `broker_error` | The broker refused or could not be reached |
+| 503 | `unavailable` | The Event Gateway has not loaded its access rules yet (just after it starts, while PostgreSQL is unreachable) |

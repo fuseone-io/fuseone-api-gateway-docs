@@ -19,8 +19,8 @@ the backend and the console).
 
    - `FUSEONE_EVENT_GATEWAY_KEY`, the key the gateway sends to the Event Gateway. Compose
      passes it to both containers, and the Event Gateway refuses requests that lack it.
-   - `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, a different value: the token the backend sends
-     for metrics and consumer groups.
+   - `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, a different value that the backend sends
+     for consumer group operations and configuration reloads.
 
    The Event Gateway needs both. In the same `.env`, set
    `FUSEONE_EVENT_GATEWAY_INTERNAL_URL=http://127.0.0.1:8090` for the backend on the host.
@@ -101,7 +101,7 @@ on **JetStream** to keep messages.
    | Context Path | `/events` (the default) |
    | Auto Offset Reset | `earliest`, so a new consumer reads the topic from the start |
 
-3. Turn on **REST Produce**, **REST Consume**, **SSE Stream** and **WebSocket**, and save.
+3. Turn on **REST Produce**, **REST Consume**, **SSE Stream** and **WebSocket** with **WebSocket publishing**, and save.
    The Event API is created as a **Draft**.
 4. On its page, choose **Deploy**. The console publishes four routes in the environment
    selected at the top of the console, and lists them under **Endpoints**.
@@ -125,7 +125,7 @@ Publish from another terminal:
 curl -s -X POST http://localhost:9081/events/orders/produce \
   -H 'Content-Type: application/json' \
   -d '{"key": "order-42", "value": {"order_id": 42, "status": "paid"}}'
-# {"data":{"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05Z"}}
+# {"data":{"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05.120Z"}}
 ```
 
 The stream prints the message as a Server-Sent Event:
@@ -133,7 +133,7 @@ The stream prints the message as a Server-Sent Event:
 ```text
 id: 0-0
 event: message
-data: {"key":"order-42","offset":0,"partition":0,"timestamp":"2026-12-28T15:04:05Z","value":{"order_id":42,"status":"paid"}}
+data: {"key":"order-42","value":{"order_id":42,"status":"paid"},"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05.120Z"}
 ```
 
 Fetch messages with a REST consumer, as a batch job would:
@@ -159,8 +159,12 @@ them. Two ways:
 - **For every Event API at once**, in the console: a [platform flow](/fuseone-gw/#platform-flows)
   with `uris` `["/events/*"]` and the [`key-auth`](/plugins/key-auth/) plugin set to
   `{"hide_credentials": true}`. No Event API can turn it off.
-- **For one Event API**, with the admin API: set its `plugins` and deploy again. They are
-  copied onto each of its routes. `$TOKEN` is a console login, as in the
+- **For one Event API**, in the console: on the Event API's page, **Policies** → **Add
+  policy**, pick `key-auth`, turn on **Hide Credentials** and **Apply**. Then **Save** and
+  **Redeploy** in each environment where the Event API is deployed. Keep the key
+  itself on the consumer under **Applications**. With the admin API, the example below
+  replaces the Event API's policies with `key-auth` and a per-consumer rate limit,
+  then deploys to the default environment. `$TOKEN` is a console login, as in the
   [quick start](/start/quick-start/).
 
   ```bash

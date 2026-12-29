@@ -79,7 +79,7 @@ set +a`.
 | `DB_SSLMODE` | `disable` | Use `require` or `verify-full` in production |
 | `GATEWAY_CONFIG_KEY` | placeholder | 32 random bytes (`openssl rand -hex 32`). Seals certificate keys, secret credentials, broker credentials and webhook secrets in PostgreSQL. The control plane and the Event Gateway need the same value; Compose passes it on |
 | `FUSEONE_EVENT_GATEWAY_KEY` | empty | The key fuseone-gw sends with every Event API request (`openssl rand -hex 32`). Compose passes it to `fuseone-gw` and `event-gateway`; the Event Gateway does not start without it |
-| `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN` | empty | The token the backend sends to the Event Gateway's operational endpoints: metrics, consumer groups, reload (`openssl rand -hex 32`, not the gateway key). Compose passes it to `event-gateway`; export it for the backend too. The Event Gateway does not start without it |
+| `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN` | empty | The token the backend sends to the Event Gateway's operational endpoints: consumer groups, reload (`openssl rand -hex 32`, not the gateway key). Compose passes it to `event-gateway`; export it for the backend too. The Event Gateway does not start without it |
 | `FUSEONE_EVENT_GATEWAY_INTERNAL_URL` | `http://127.0.0.1:8090` | Operational calls from the backend on the host. The published routes keep the Compose address `event-gateway:8090` |
 | `METRICS_SCRAPE_URL` | `http://localhost:9095/metrics` | The data planes' metrics endpoints the backend's analytics read, comma separated |
 | `JWT_SECRET` | placeholder | Signing secret for console sessions, at least 32 characters |

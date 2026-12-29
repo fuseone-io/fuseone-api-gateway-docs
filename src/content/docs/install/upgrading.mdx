@@ -92,7 +92,7 @@ content, in memory, no longer as a path in its container.
 ## Event Gateway internal token
 
 The Event Gateway no longer starts without `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, the
-token the backend sends to its operational endpoints (metrics, consumer groups).
+token the backend sends to its operational endpoints (consumer groups, reload).
 
 - **Helm**: nothing to set. The chart generates the token for the backend and the Event
   Gateway, and keeps it on later upgrades. With a GitOps controller that renders without
@@ -104,6 +104,21 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
   destination on the Compose network.
 - The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
   when the Event Gateway cannot serve.
+
+## WebSocket publishing and origins
+
+Upgrade the backend first: migration 000057 adds the settings the new Event Gateway reads.
+
+- **Publishing** has its own switch, **WebSocket publishing**. The migration turns it on
+  for Event APIs with both **WebSocket** and **REST Produce** on. On the others, a publish
+  now answers an `error` frame; turn the switch on where clients publish.
+- **Browsers** may open a WebSocket only from the gateway's own origin and the Event API's
+  **Allowed browser origins**. List the origins of pages served from another origin before
+  upgrading the Event Gateway. Clients that send no `Origin` header are not affected.
+- Publishes are checked against the active schema, as REST produce is.
+- A client message may now be 1 MiB (`WEBSOCKET_MAX_MESSAGE_BYTES`) instead of 32 KiB.
+- Rolling back drops both settings. Older Event Gateways let every session publish from
+  any origin.
 
 ## Upgrading across migration 000054
 
@@ -168,8 +183,7 @@ protected store.
    that migration 000056 creates.
 2. Under **Event Gateway** → **Manage Connections**, review the protocols and supply
    any missing credentials, CA bundles or client certificates.
-3. Roll out the Event Gateway. After any later changes to a connection,
-   [restart all replicas](/event-gateway/kafka-and-nats/#changing-a-connection).
+3. Roll out the Event Gateway.
 4. Check a request through an Event API. The console's Kafka topic browser uses a
    separate client, so a successful topic listing only verifies the backend connection.
 
@@ -182,3 +196,150 @@ the server URL for TLS and did not use the new certificate fields.
 The 000056 down script drops the CA, client certificate and private key columns. It
 leaves the normalized protocols and SASL changes in place. Reapplying the up script
 creates empty columns. Recover the previous data from a protected backup if needed.
+
+## Connection changes without a restart
+
+Migration 000058 makes PostgreSQL notify the Event Gateway when a broker connection is
+edited or deleted. From this release, every replica applies a connection change on its
+own, and [ends the sessions](/event-gateway/kafka-and-nats/#changing-a-connection) open
+on it. You no longer restart the Event Gateway after a change.
+
+- Upgrade the backend first, as always, then roll out the Event Gateway. Until both run
+  this release, restart the Event Gateway after a connection change.
+- The `kafka.*` settings now take effect, and the Event Gateway checks them at startup.
+  A `config.yaml` with `kafka.heartbeat_ms` at or above `kafka.session_timeout_ms`, or
+  a value out of [range](/event-gateway/good-practices/#settings), stops it from
+  starting: fix the value before the rollout.
+- Every setting can also come from the environment, such as `KAFKA_SSE_KEEPALIVE_MS`.
+- The 000058 down script removes the notification. Run it before rolling the backend back
+  past this release, and restart the Event Gateway after connection changes again.
+
+## Durable webhook deliveries
+
+Migration 000059 turns the webhook delivery log into the Event Gateway's queue: each
+message is recorded for each subscription, with the message, before it is acknowledged,
+and [retries](/event-gateway/protocols/#retries-and-failures) wait in the database
+instead of in memory.
+
+- Upgrade the backend first, then roll out the Event Gateway. A replica of the previous
+  release still running finishes the deliveries it started; the deliveries it records
+  have no message, and the new replicas mark them `skipped` with `no_payload`
+  instead of sending them.
+- The migration rewrites `webhook_deliveries` to add its new columns, and locks it while
+  it runs: on a large delivery log, run it in a quiet moment.
+- Deliveries left pending by the previous release, and the failed ones, cannot be retried:
+  they kept no message. The migration marks them `failed` with the reason `no_payload`.
+- New subscriptions default to 4 attempts, 10, 30 and 90 seconds apart. Existing ones
+  keep their policy: `max_attempts` counts every attempt, as before.
+- Finished deliveries are now deleted after 7 days
+  (`WEBHOOK_DELIVERY_RETENTION_DAYS`). Copy out any history you want to keep before the
+  rollout.
+- The admin API now refuses headers the Event Gateway sets itself, and invalid header
+  names or values, on create and update. Subscriptions already stored keep theirs.
+- The 000059 down script removes the new columns and the messages kept in them. Pending
+  deliveries are then lost: let them finish first.
+
+## JetStream streams
+
+Migration 000060 adds the **Stream settings** of JetStream connections. From this release:
+
+- Producing to a subject without a stream creates the stream, instead of failing with
+  `502` until a reader connected.
+- The Event Gateway looks a subject's stream up by subject, so it also uses streams you
+  created under another name. Streams it created before keep their name and their groups.
+- On shared streams, give each subject a separate group prefix. The gateway only binds
+  to consumers with a single filter that exactly matches the Event API's subject.
+  Reconnect readers after moving a subject. Consumer positions belong to the old stream.
+- Check the [stream settings](/event-gateway/kafka-and-nats/#stream-settings) before
+  publishing. With **Interest**, a message published before any matching consumer exists
+  is acknowledged and immediately discarded.
+- A new group with `latest` starts with the messages produced after it, without the newest
+  stored one. Existing groups keep their position.
+- The admin API checks NATS subjects, and refuses REST produce on a subject with
+  wildcards. Event APIs already stored keep working; the check runs when you change their
+  subject, connection or REST produce.
+- The 000060 down script removes the settings; streams already created stay as they are.
+
+## One HTTP contract for Event API messages
+
+The Event Gateway now uses a common [message format](/event-gateway/protocols/#messages)
+and a new format for [HTTP errors](/event-gateway/protocols/#errors). This release
+has no migration. Update HTTP clients that rely on the old formats.
+
+- **REST consume** returns `value` as the JSON value, as SSE, WebSocket and webhooks
+  do. Before, it was a string to parse. Clients that call `JSON.parse(msg.value)` on an
+  object value must drop the call.
+- **HTTP errors** now use `{"error": {"code": "…", "message": "…"}}`. Before,
+  `error` was a string, often in a `text/plain` response. After a WebSocket upgrade,
+  a refused publish still returns a frame with `type: "error"` and a `message`.
+- **Timestamps** carry milliseconds: `2026-12-28T15:04:05.120Z`. JetStream messages carry
+  the time the stream stored them, instead of the time they were read.
+- **Values that are not JSON**, written by native clients, now reach SSE, WebSocket,
+  REST consume and webhooks as base64, with `"encoding": "base64"`. Before, webhooks
+  dropped them, and the streaming protocols sent invalid JSON or skipped them.
+  A zero-byte Kafka value arrives as an empty base64 string. A tombstone arrives as `null`.
+- **WebSocket** frames of type `message` and `published` always carry `partition` and
+  `offset`, including zero. Invalid UTF-8 closes the connection with code 1007.
+- **REST limits** apply to the entire request body. Produce defaults to 1 MiB and
+  consume has a fixed limit of 64 KiB. Both return `413` for an oversized body and
+  `400` for invalid UTF-8 or extra data after the JSON object, except whitespace.
+  REST consume takes `max_messages` (default 100, capped at the configured maximum,
+  normally 1000). A `timeout_ms` over 30000 returns `400`. The body field `max_bytes`,
+  which had no effect, is gone. See the [settings](/event-gateway/good-practices/#settings).
+
+## Event APIs per environment
+
+Migration 000061 tracks each Event API's deployments by environment. See
+[environments and promotion](/event-gateway/good-practices/#environments-and-promotion).
+
+**Before upgrading**, check the backend database for draft Event APIs with routes
+left behind by earlier deployments. Migration 000061 reactivates these APIs,
+including any enabled webhooks. This read-only query lists the affected routes.
+
+```sql
+SELECT a.slug AS event_api, a.webhook_enabled, e.slug AS environment, r.resource_id
+FROM event_apis a
+JOIN gateway_resources r ON r.kind = 'routes'
+    AND r.value -> 'labels' ->> '_fuseone_event_api' = a.id::text
+JOIN environments e ON e.id = r.environment_id
+WHERE a.status = 'draft'
+ORDER BY a.slug, e.slug, r.resource_id;
+```
+
+- Each environment with a matching route gets a deployment. Check whether these
+  APIs should resume serving traffic and delivering webhooks before upgrading.
+  After the upgrade, you can undeploy unwanted routes in their respective environments.
+- Earlier releases stored only one set of deployment details. The migration uses the
+  current settings and the last recorded deployer and time for all recovered deployments.
+  These settings can differ from the routes in place. Check the paths, protocols and
+  plugins before promoting or rolling back. Redeploy to record a verified configuration.
+- An active Event API with no matching routes and **Webhook** enabled gets one
+  deployment with no public routes in the default environment. This keeps its broker
+  consumer running. If you want a different environment, deploy there before removing
+  the default deployment. Other active Event APIs without routes become drafts.
+- The slug can no longer change while an Event API is deployed, and deleting one removes
+  its routes everywhere. Deleting a connection that Event APIs use answers 409.
+- Promotions can be of an Event API. The 000061 down script deletes those promotions,
+  and keeps one deployment per Event API: the default environment's, or the latest.
+- The admin API's Event API answer has `deployments` in place of `route_ids`,
+  `deployed_at` and `deployed_by`. The next release drops those columns.
+
+## Event Gateway metrics from every replica
+
+Each Event Gateway replica now writes its own counts to PostgreSQL every minute, and the
+console adds them up. Before, the backend read one replica a minute, so with several
+replicas the charts showed part of the traffic. See
+[metrics, logs and traces](/event-gateway/good-practices/#metrics-logs-and-traces).
+
+- Migration 000062 gives each replica its own row per minute, and keeps the samples
+  already written. Upgrade the backend first. It stops scraping older replicas, so the
+  rollout can leave gaps in the console. If a new replica starts before the migration,
+  its writes fail. Pending counters survive in memory only while that process runs.
+- The backend no longer reads `/internal/metrics`, which the Event Gateway no longer
+  serves. Prometheus metrics are on port 9464, without authentication: keep it private,
+  and let your NetworkPolicies admit Prometheus to it. `METRICS_PORT=0` turns the listener
+  off.
+- Every replica deletes expired samples at startup and hourly. To keep more than
+  30 days of history, set `METRICS_RETENTION_DAYS` on **all replicas before startup**.
+- Access logs are on by default except for health probes. `LOG_ACCESS=false` turns them
+  off. To export traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.

@@ -459,21 +459,24 @@ def event_gateway():
 
 @diagram("event-webhooks")
 def event_webhooks():
-    s = Svg(1180, 420, "Webhook delivery", "One consumer per Event API; each message is sent to each active subscription")
-    s.legend([("purple", "messages"), ("green", "delivery"), ("red", "failure")])
-    t = s.node(40, 150, 160, 84, "Topic", "Kafka or NATS", "purple")
-    c = s.node(250, 150, 190, 84, "Consumer group", "…-webhook-<id>", "purple")
-    f = s.node(510, 150, 180, 84, "Filter", "status == shipped", "amber")
-    cb = s.node(770, 150, 150, 84, "Circuit", "closed: send", "amber", "open: skip")
-    u = s.node(1000, 150, 140, 84, "Your URL", "2xx: delivered", "green")
+    s = Svg(1180, 420, "Webhook delivery", "One consumer per Event API records each message for each active subscription; senders post them")
+    s.legend([("purple", "messages"), ("gray", "delivery log"), ("green", "delivery"), ("red", "failure")])
+    t = s.node(40, 150, 150, 84, "Topic", "Kafka or NATS", "purple")
+    c = s.node(230, 150, 170, 84, "Consumer group", "…-webhook-<id>", "purple")
+    f = s.node(440, 150, 160, 84, "Filter", "status == shipped", "amber")
+    log = s.node(640, 150, 170, 84, "Delivery log", "PostgreSQL", "gray", "pending until done")
+    snd = s.node(850, 150, 140, 84, "Sender", "every replica", "amber", "circuit open: skip")
+    u = s.node(1030, 150, 120, 84, "Your URL", "signed POST", "green", "2xx: delivered")
     s.arrow([right(t), left(c)], "purple")
     s.arrow([right(c), left(f)], "purple")
-    s.arrow([right(f), left(cb)], "purple", "matches", label_dy=-12)
-    s.arrow([right(cb), left(u)], "green", "POST", label_dy=-12)
-    s.arrow([bottom(u), (1070, 300), (845, 300), bottom(cb)], "red", "error: retry after 10 s, 30 s", at=0.5, label_dy=-2)
-    s.text(590, 360, "Each attempt is in the delivery log. After the last attempt the message is marked failed and not sent again.",
+    s.arrow([right(f), left(log)], "gray")
+    s.arrow([right(log), left(snd)], "gray")
+    s.arrow([right(snd), left(u)], "green")
+    s.arrow([bottom(u), (1090, 300), (725, 300), bottom(log)], "red", "error: retry after 10 s, 30 s, 90 s", at=0.5, label_dy=-2)
+    s.text(590, 360, "Kafka and JetStream messages are acknowledged after the log write. Retries of a delivery keep its X-Delivery-ID.",
            size=13, fill=MUTED, anchor="middle")
-    s.text(590, 384, "Several consecutive failed messages open the circuit for 5 minutes.", size=13, fill=MUTED, anchor="middle")
+    s.text(590, 384, "After the last attempt a delivery is failed, and can be retried. Several failures in a row open the circuit for 5 minutes.",
+           size=13, fill=MUTED, anchor="middle")
     return s
 
 
