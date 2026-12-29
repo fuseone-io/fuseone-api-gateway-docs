@@ -74,9 +74,15 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
 With `GATEWAY_CONFIG_KEY` set, the backend seals connection credentials, TLS client keys
 and webhook signing secrets when it starts, rows stored in clear included.
 
-- Give the Event Gateway the same `GATEWAY_CONFIG_KEY` before you upgrade it. Compose and
-  the Helm chart pass the backend's. Without the key, connections and webhooks with sealed
+- **Upgrade the Event Gateway replicas first**, with the backend's `GATEWAY_CONFIG_KEY`.
+  They read values in clear and sealed alike, while the older ones read only values in
+  clear. Then start the new backend: it seals the rows at startup. Compose and the Helm
+  chart pass the backend's key. Without the key, connections and webhooks with sealed
   secrets stop working, and the Event Gateway logs which field it could not open.
+- When the same upgrade adds columns the new Event Gateway reads (the backend's
+  migrations add them), its replicas cannot start first. Stop the old replicas, upgrade
+  the backend, then start the new replicas with the key.
+- Check a broker connection and a signed webhook before you resume traffic.
 - The admin API no longer returns these values: scripts that read them back get
   `*_set` flags instead.
 - Rolling back to a release that reads them in clear needs the values set again.
