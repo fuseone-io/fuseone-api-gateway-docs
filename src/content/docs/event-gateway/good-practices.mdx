@@ -272,15 +272,17 @@ nothing is recorded or sent.
 
 ### Settings
 
-Each setting is an environment variable, or the key in `config.yaml` written in lower case
-with a `.` after the section (`kafka.heartbeat_ms` for `KAFKA_HEARTBEAT_MS`). The
-environment wins over the file. The Event Gateway refuses to start with a value out of
-range, and names the variable.
+Set these values through environment variables or in `config.yaml`. Unless the table
+gives a different key, use lowercase and replace the first underscore with a dot.
+For example, `KAFKA_HEARTBEAT_MS` maps to `kafka.heartbeat_ms`. Environment variables
+take precedence. If a value is out of range, the Event Gateway refuses to start and
+names the variable.
 
 | Variable | Default | Range | Effect |
 | --- | --- | --- | --- |
 | `SERVER_IDLE_TIMEOUT` | `120` | | Seconds an idle HTTP connection stays open |
 | `SERVER_SHUTDOWN_SEC` | `30` | | Seconds requests get to finish at shutdown |
+| `WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` (1 MiB) | 1024 to 67108864 | Largest incoming [WebSocket](/event-gateway/protocols/#websocket) message, JSON envelope included, even across several frames. A larger one closes the session with code 1009. In `config.yaml`, `server.websocket_max_message_bytes` |
 | `KAFKA_SSE_KEEPALIVE_MS` | `15000` | 1000 to 300000 | Interval of the SSE keepalive comments |
 | `KAFKA_MAX_POLL_RECORDS` | `100` | 1 to 10000 | Records a Kafka consumer takes per poll |
 | `KAFKA_SESSION_TIMEOUT_MS` | `30000` | 1000 to 3600000 | Session timeout of the Kafka consumer groups. The brokers bound it with `group.min.session.timeout.ms` and `group.max.session.timeout.ms` |
@@ -288,7 +290,6 @@ range, and names the variable.
 | `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
 | `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body |
-| `WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest [WebSocket](/event-gateway/protocols/#websocket) message from a client, its JSON envelope included; a larger one closes the connection with code 1009. In `config.yaml`, `server.websocket_max_message_bytes` |
 | `HTTP_MAX_CONSUME_MESSAGES` | `1000` | 1 to 10000 | Largest `max_messages` a [REST consume](/event-gateway/protocols/#rest-consume) call may ask for |
 | `METRICS_PORT` | `9464` | 0 to 65535, not `SERVER_PORT` | Port of the [Prometheus metrics](#metrics-logs-and-traces); `0` turns the listener off |
 | `METRICS_RETENTION_DAYS` | `30` | 1 to 365 | Days the console's per-minute samples stay |
