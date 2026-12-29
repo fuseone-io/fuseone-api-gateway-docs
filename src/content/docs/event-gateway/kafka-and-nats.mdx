@@ -122,7 +122,9 @@ JetStream keeps messages in a **stream**, and each group is a durable consumer.
 - **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
   `-` and `_`; other characters become `_`). It keeps its position between connections.
   Durable names are unique within a stream. Give Event APIs on different subjects of
-  the same stream distinct consumer group prefixes.
+  the same stream distinct consumer group prefixes. An Event API lists, describes and
+  resets only the groups of its own subject: another subject's group answers 404, and a
+  reset of a name another subject uses answers 409.
 - **Where a new group starts.** `earliest` reads the whole stream. `latest` starts with
   the messages produced after the group was created.
 - **Producing** waits for the server's acknowledgement and returns the stream sequence as
