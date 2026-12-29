@@ -158,21 +158,26 @@ The routes already contain the reference, so you can leave them in place.
 
 ### Environments and promotion
 
-An Event API is defined once, and deployed per environment: the connection, the topic and
-the protocol switches are the same everywhere; the routes are not. **WebSocket
-publishing**, the **Allowed browser origins** and schema validation are settings of the
-Event API too: a change applies in every environment at once, without a deploy.
+An Event API shares its connection, topic and protocol switches across environments.
+Each environment has its own routes. Changes to **WebSocket publishing**, **Allowed
+browser origins** and schema validation apply everywhere once the Event Gateway
+reloads the settings. It checks origins at the handshake and checks publishing
+permissions and the active schema on each publish.
 
-- **Deploy** and **Undeploy** act on the environment selected in the console
-  (`X-Environment-ID` with the admin API). Each environment keeps its own routes, the
-  settings they were built from, and who deployed them when. **Redeploy** applies a change
-  of plugins, context path or protocols to the selected environment only.
-- The Event API is **active**, and served by the Event Gateway, while it is deployed in
-  at least one environment. Turning a protocol off in its settings applies everywhere at
-  once (the Event Gateway answers 403); turning one on takes a deploy in each environment.
+- **Deploy** and **Undeploy** act on the selected environment. With the admin API,
+  send one `X-Environment-ID` header with its UUID. Omit it to use the default.
+  An empty, malformed, repeated or all-zero value returns 400. An unknown UUID returns 404.
+- **Redeploy** updates the selected environment's routes, plugins and context path.
+  Turning off REST produce, REST consume, SSE or WebSocket blocks new requests on
+  existing routes everywhere (403). Turning it back on lets those routes work again.
+  Deploy wherever the route is missing.
+- An Event API stays **active** while deployed in at least one environment. **Webhooks**
+  read directly from the broker and require no public route. A deployment can therefore
+  have an empty `route_ids` list. Deploying in another environment does not create a
+  second copy of the webhook subscriptions.
 - **Promote to…**, on the Event API's page, requests a promotion to another environment,
-  reviewed and executed under **Promotions** as an API's. It deploys in the target the
-  source deployment captured when the request was created. The admin API uses the
+  reviewed and executed under **Promotions**. It applies the source deployment's saved
+  route settings as captured at request time. The admin API uses the
   current definition if the source has no deployment. Rollback requires a previous
   deployment in the target and the promotion must still be the latest deployment there.
   Promotion requires both `kafka:write` and `apis:write`.
