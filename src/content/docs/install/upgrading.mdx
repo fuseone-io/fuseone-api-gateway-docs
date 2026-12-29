@@ -74,6 +74,21 @@ backend's key. Older Event Gateway replicas can read only values stored in clear
   `*_set` flags or `has_tls_client_key` for the client key.
 - Rolling back to a release that reads only clear values requires setting them again.
 
+## NATS credentials files
+
+The Event Gateway reads a NATS connection's **Credentials File** as the `.creds` file's
+content, in memory, no longer as a path in its container.
+
+- Finish upgrading every Event Gateway replica before you paste the contents: older
+  replicas read the field as a path. While both run, a connection that stores a path
+  works only on the older replicas, and one with the content only on the new ones. Plan a
+  maintenance window for the connections that still use a path.
+- A connection that stored a path needs the file's content pasted under **Event Gateway** →
+  **Manage Connections**. Until then the Event Gateway does not connect through it, and the error
+  says what is expected. The mounted file can go once every connection has its content.
+- A NATS connection takes one way to authenticate. A connection with two stored (a token
+  and an NKey seed, say) is refused on its next edit until one method is chosen.
+
 ## Event Gateway internal token
 
 The Event Gateway no longer starts without `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, the

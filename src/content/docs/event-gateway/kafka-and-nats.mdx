@@ -88,9 +88,10 @@ the end (`latest`) of the topic. Reset a group while none of its readers is conn
 | Field | Description |
 | --- | --- |
 | **NATS URLs** | `nats://host:4222`, comma separated. A `tls://host:4222` URL turns TLS on |
-| **Authentication Token** | A token, if the server uses token authentication |
-| **NKey Seed** | An NKey seed (`SU…`), for NKey authentication |
-| **Credentials File** | The path, inside the Event Gateway's container, of a `.creds` file (JWT and NKey) |
+| **Authentication** | None, Token, NKey seed or Credentials (.creds): one per connection |
+| **Authentication Token** | With Token: the token, if the server uses token authentication |
+| **NKey Seed** | With NKey seed: a user NKey seed (`SU…`), for NKey authentication |
+| **Credentials File** | With Credentials: the content of a `.creds` file, as `nsc` writes it (the user JWT and its NKey seed) |
 | **JetStream** | On: persistent streams. Off: NATS Core |
 | **Stream settings** | With JetStream: retention, storage, replicas and maximum age of the streams the Event Gateway creates (below) |
 | **TLS** | Connects with TLS 1.2 or later, also on when a URL uses `tls://` |
@@ -105,6 +106,15 @@ an error. The message key travels as the `Nats-Msg-Key` header. NATS has no part
 
 The Event Gateway reconnects to NATS by itself, every 2 seconds, for as long as the server
 is away.
+
+A connection authenticates one way. Choosing another method and saving clears the value
+stored for the previous one. With the admin API, send `""` for the method you leave, in the
+same request: `{"nats_token": "", "nats_credentials": "…"}`. A request with two methods
+answers 400.
+
+Paste the whole `.creds` file. The backend checks that it holds both blocks and that the
+JWT's subject is the seed's user; the NATS server checks the JWT's signature. The Event
+Gateway keeps the content in memory: there is no file to mount in its container.
 
 ### NATS Core
 
