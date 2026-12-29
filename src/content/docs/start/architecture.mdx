@@ -51,9 +51,10 @@ configuration and streams it to the data planes over gRPC with mutual TLS.
   during an outage can serve the cached revision if the cache file is still available.
   The Helm chart uses a memory-backed `emptyDir` at `/cache` for this file. It survives
   a container restart within the same Pod. A replacement Pod needs to reconnect.
-- **Secrets.** Certificate private keys and secret manager credentials are sealed in
-  PostgreSQL with `GATEWAY_CONFIG_KEY` (AES-256-GCM). The control plane, given the same
-  key, opens them just before streaming them over mTLS.
+- **Secrets.** Certificate private keys, secret manager credentials, broker credentials
+  and webhook secrets are sealed in PostgreSQL with `GATEWAY_CONFIG_KEY` (AES-256-GCM).
+  The control plane, given the same key, opens the first two just before streaming them
+  over mTLS; the Event Gateway opens the others when it connects or signs.
 - **TLS.** The control plane connection is TLS 1.3 only, with the post-quantum
   X25519MLKEM768 key exchange preferred.
 

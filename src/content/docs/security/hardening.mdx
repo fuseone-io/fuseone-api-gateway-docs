@@ -22,10 +22,10 @@ refer to.
   that page; data plane certificates last 365 days unless you set `--days`.
 - `control-plane dp issue` needs database access to register a certificate. Keep the
   issuing credentials and the CA key away from the data planes.
-- Set `GATEWAY_CONFIG_KEY` (32 bytes) to a random value, give the backend and the control
-  plane the same one, and keep it in a secret manager. It seals certificate keys and
-  secret credentials in PostgreSQL. Back it up with the database: without it they cannot
-  be opened.
+- Set `GATEWAY_CONFIG_KEY` (32 bytes) to a random value, give the backend, the control
+  plane and the Event Gateway the same one, and keep it in a secret manager. It seals
+  certificate keys, secret credentials, broker credentials and webhook secrets in
+  PostgreSQL. Back it up with the database: without it they cannot be opened.
 - Protect the data planes' `--control-plane-cache` volume and its backups: the cache file
   (mode 0600) holds TLS private keys, so that a data plane restarted during a control
   plane outage can still serve HTTPS.

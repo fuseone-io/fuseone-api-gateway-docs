@@ -53,6 +53,27 @@ A fresh install starts on `fuseone-gw`, with nothing to move.
 [Migrating from APISIX](/fuseone-gw/differences/) lists what changes for your routes and
 plugins.
 
+## Sealed broker credentials and webhook secrets
+
+With `GATEWAY_CONFIG_KEY` set, the backend seals connection credentials, TLS client keys
+and webhook signing secrets at startup, including values already stored in clear.
+Give every Event Gateway replica the same key. Compose and the Helm chart pass the
+backend's key. Older Event Gateway replicas can read only values stored in clear.
+
+- **If the database already has all required columns**, upgrade every Event Gateway
+  replica first. The new replicas read both clear and sealed values. Then start the
+  new backend.
+- **If the same upgrade adds columns the new Event Gateway reads**, stop the old
+  Event Gateway replicas, upgrade the backend to run its migrations, then start the
+  new replicas with the key.
+- Check a broker connection and a signed webhook before you resume traffic. Without
+  the right key, connections with sealed credentials are unavailable and deliveries
+  that need a sealed signing secret stay pending. The Event Gateway logs the field
+  it could not open.
+- Update scripts that read these values through the admin API. Responses now carry
+  `*_set` flags or `has_tls_client_key` for the client key.
+- Rolling back to a release that reads only clear values requires setting them again.
+
 ## Event Gateway internal token
 
 The Event Gateway no longer starts without `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, the

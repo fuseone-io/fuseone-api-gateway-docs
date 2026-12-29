@@ -277,7 +277,7 @@ Add them on the Event API's page, under **Webhook Subscriptions**, or with the a
 | Field | Default | Description |
 | --- | --- | --- |
 | `url` | required | Where to post, preferably HTTPS |
-| `secret` | none | Signs each delivery (below) |
+| `secret` | none | Signs each delivery (below). Write-only: responses carry `secret_set`, and an update without it keeps the stored one |
 | `filter_expression` | none | Sends only the messages that match (below) |
 | `circuit_breaker_threshold` | `5` | Consecutive failed messages that pause the subscription |
 | `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects (below) |
@@ -314,6 +314,10 @@ The body holds the [message fields](#messages), with the topic and the Event API
   ignore a delivery you already processed.
 - `X-Webhook-Signature-256`, when the subscription has a secret, is `sha256=` and the hex
   HMAC-SHA256 of the raw body with that secret.
+
+If the Event Gateway can read the broker message but cannot open the signing secret,
+it still records the delivery when the subscription's filter matches. The delivery stays
+pending. A sender must open the secret before it can send the signed request.
 
 Verify the signature on the raw body, before parsing it, with a constant-time comparison:
 
