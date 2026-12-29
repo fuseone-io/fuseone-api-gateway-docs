@@ -141,7 +141,22 @@ once, with its own commits, should consume with a native Kafka or NATS client.
 
 ## Changing a connection
 
-The Event Gateway reads Event APIs, webhooks and schemas again as soon as they are saved.
-After changing a **connection**, including its brokers, URLs, TLS settings, credentials
-or **Connection active**, restart all replicas of the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
-or `docker compose restart event-gateway`).
+The Event Gateway reads Event APIs, connections, webhooks and schemas again as soon as
+they are saved, on every replica, with no restart. When a **connection** changes,
+including its brokers, URLs, TLS settings, credentials or **Connection active**:
+
+- Its Event APIs move to a new broker client with the new settings, and the old client
+  closes.
+- SSE and WebSocket sessions open on the old client end, and REST consume calls in
+  progress return the messages fetched so far. SSE clients (`EventSource`) reconnect by
+  themselves; WebSocket clients reconnect, and get the new settings.
+- Webhook workers of those Event APIs start again on the new client, in the same consumer
+  group.
+- A produce request that was in flight on the old client fails with `502`: retry it.
+
+An Event API whose connection fails to open, at startup or after a change, stays out of
+routing and counts in [readiness](/event-gateway/good-practices/#running-it). The Event
+Gateway tries again after 1 second, doubling the wait up to 30 seconds, and routes the
+Event API as soon as the connection opens. A broker that is down at startup therefore
+needs no restart either. Kafka clients connect on first use, so an unreachable Kafka
+broker shows in readiness and request errors, not as a connection that failed to open.
