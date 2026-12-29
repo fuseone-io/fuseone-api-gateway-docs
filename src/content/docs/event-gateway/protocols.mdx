@@ -182,7 +182,7 @@ string (`?apikey=…`, accepted by [`key-auth`](/plugins/key-auth/)), only over 
 **WebSocket publishing** on, publishes to it. It takes the same `group` and `offset`
 arguments as SSE. With `?mode=publish`, the session only publishes: it opens no consumer,
 and with [access rules](#access-rules) it needs **Can Produce** instead of **Can Stream**.
-Any other `mode` answers 400.
+Omit `mode` or supply it once with the value `publish`. An empty, repeated or unknown mode answers 400.
 
 The server sends JSON text frames:
 
@@ -208,14 +208,19 @@ The client sends:
   **WebSocket publishing** on, **Can Produce** with access rules, a `value`, and the active
   schema when validation is on. A refused publish answers an `error` frame; the session
   goes on.
-- **Browsers connect from allowed origins only**: the gateway's own host and the Event
+- **Browsers connect from allowed origins only**: the gateway's own origin and the Event
   API's **Allowed browser origins** (`websocket_allowed_origins` in the admin API), such as
-  `https://app.example.com`, one per line, without wildcards. A browser on another origin
-  gets 403 before the upgrade. Clients that send no `Origin` header (servers, CLIs) are not
-  browsers and are accepted; the Event API's authentication still applies to them.
-- A frame from the client can be at most `WEBSOCKET_MAX_MESSAGE_BYTES` (1 MiB by default,
-  from 1 KiB to 64 MiB, set on the Event Gateway); a larger one closes the connection with
-  code 1009.
+  `https://app.example.com`, one per line, without wildcards. The gateway's origin includes the public scheme
+  (HTTP for WS, HTTPS for WSS), host and effective port. An unlisted cross-origin
+  request gets 403 before the upgrade. Clients that send no `Origin` header skip this
+  check. Authentication still applies.
+- The gateway's origin comes from the `X-Forwarded-Proto` and `X-Forwarded-Host` that
+  fuseone-gw sets. When TLS ends at a load balancer in front of it, list that balancer in
+  `FUSEONE_GW_TRUSTED_ADDRESSES`, so the public scheme and host reach the Event Gateway.
+  Otherwise a page served over `https://` is refused, unless its origin is listed.
+- The Event Gateway applies `WEBSOCKET_MAX_MESSAGE_BYTES` to the entire incoming JSON
+  message, including its envelope, even across multiple frames. The default is 1 MiB.
+  Set a value from 1 KiB to 64 MiB. Larger messages close the connection with code 1009.
 - The server pings every 30 seconds at the WebSocket level and closes a connection that
   does not answer.
 
@@ -340,7 +345,7 @@ everything and filter in your endpoint.
 
 ## Schema validation
 
-An Event API can check what REST produce publishes against a **JSON Schema**. Turn on
+An Event API can check REST and WebSocket publishes against a **JSON Schema**. Turn on
 **Schema Validation**, then **Add Schema Version** with the schema. Each version is kept;
 the newest active one applies. A value that fails it answers **422** with the reason, and
 nothing is published.
@@ -356,7 +361,7 @@ nothing is published.
 }
 ```
 
-Validation applies to REST produce only, not to WebSocket publishing nor to messages
+REST produce and WebSocket publishing validate messages. This check does not cover messages
 written by native clients. Without an active schema, every value passes.
 
 ## Errors
