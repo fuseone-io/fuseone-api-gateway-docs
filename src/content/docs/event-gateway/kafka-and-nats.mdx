@@ -118,20 +118,23 @@ JetStream keeps messages in a **stream**, and each group is a durable consumer.
 - **The stream.** The Event Gateway uses the stream that holds the subject, whatever its
   name, as it is. Without one, it creates a stream on the first produce or read, named
   after the subject in upper case with `.` turned into `_` (`orders.created` →
-  `ORDERS_CREATED`), with the connection's **Stream settings**. It creates none for a
+  `ORDERS_CREATED`), with the connection's **Stream settings**. If the name is taken,
+  too long or contains a path separator, the gateway uses `FUSEONE_` followed by the
+  SHA-256 digest of the subject in uppercase hex. It creates no stream for a
   subject with wildcards: reading one without a stream answers an error until you create
   a stream that holds it.
 - **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
   `-` and `_`; other characters become `_`). It keeps its position between connections.
   Durable names are unique within a stream. Give Event APIs on different subjects of
-  the same stream distinct consumer group prefixes. An Event API lists, describes and
+  the same stream distinct consumer group prefixes. To reuse a consumer, its only filter
+  must exactly match the Event API's subject. An Event API lists, describes and
   resets only the groups of its own subject: another subject's group answers 404, and a
   reset of a name another subject uses answers 409.
   A connection without a `group` gets a consumer of its own, which the gateway removes
   when the connection ends. If the gateway stops first, the server removes it after an
   hour unused.
-- **Where a new group starts.** `earliest` reads the whole stream. `latest` starts with
-  the messages produced after the group was created.
+- **Where a new group starts.** `earliest` reads the retained messages that match the
+  subject. `latest` starts with the messages produced after the group was created.
 - **Producing** waits for the server's acknowledgement and returns the stream sequence as
   `offset`.
 - **Reset Offsets** recreates the group's consumer at the start or the end of the stream.
@@ -144,10 +147,14 @@ your NATS tooling.
 
 | Setting | Values | Without settings |
 | --- | --- | --- |
-| Retention | **Limits**: messages stay until they age out. **Interest**: a message stays until every group that existed when it arrived acknowledged it | Limits |
+| Retention | **Limits** keeps messages subject to the stream limits. **Interest** keeps messages only while matching consumers need them, subject to the same limits | Limits |
 | Storage | File or memory. Memory streams are lost when the server restarts | File |
 | Replicas | 1 to 5, up to the servers of your JetStream cluster | 1 |
-| Max age | In days; 0 keeps messages without an age limit | 7 days |
+| Max age | Enter days in the console, rounded to whole seconds. The API accepts `max_age_seconds` from 0 to 9,223,372,036. Zero disables the age limit | 7 days |
+
+With **Interest**, JetStream acknowledges a publish even when no consumer matches the
+subject. In that case it discards the message immediately. Create a matching consumer
+before publishing, or choose **Limits** if a later group needs to read the history.
 
 In production, decide the retention and replicas before the first message: set them on the
 connection, or create the stream yourself before you deploy the Event API.
@@ -158,7 +165,7 @@ What the HTTP protocols promise, and what they do not:
 
 | | Guarantee |
 | --- | --- |
-| **Produce** (Kafka, JetStream) | A `201` means the broker stored the message. On a timeout or `502`, it may or may not be stored: retry, and let readers ignore duplicates |
+| **Produce** (Kafka, JetStream) | A `201` means the broker acknowledged the publish. JetStream [retention](#stream-settings) determines whether the message remains available. On a timeout or `502`, retry and let readers ignore duplicates |
 | **Produce** (NATS Core) | None: a message no one listens to is gone |
 | **SSE, WebSocket, REST consume** (Kafka, JetStream) | **At least once up to the gateway write, with a named group.** The gateway acknowledges an SSE event or REST batch after flushing it, and a WebSocket message after writing it. A group may receive repeats. A successful write cannot confirm that the application received or processed a message. Without a group, each connection has a group of its own, and nothing resumes |
 | **NATS Core** | At most once: only connected readers get a message |
