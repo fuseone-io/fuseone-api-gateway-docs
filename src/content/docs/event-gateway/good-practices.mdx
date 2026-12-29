@@ -216,6 +216,10 @@ sum by (event_api) (
 )
 ```
 
+Each replica exposes its own `event_api_info`, so the join matches on `job` and
+`instance` too, the labels Prometheus gives each scraped target. On `event_api_id`
+alone, two replicas make the query fail with duplicate series.
+
 **The console's charts.** Every minute, each replica writes what it counted to
 PostgreSQL under its own name (`METRICS_INSTANCE`, by default the host name, the pod's
 name in Kubernetes), and the console adds up every replica. A write that fails is carried
