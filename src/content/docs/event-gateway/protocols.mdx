@@ -135,10 +135,9 @@ and answers:
 - Here `value` is the message as a **string**: parse it as JSON.
 - A call usually lasts the whole `timeout_ms`, joining the group included. Keep it well
   under the gateway's upstream timeout, 60 seconds by default.
-- The group moves past the messages once the response is written. A call whose response
-  does not reach you, because it timed out or the connection dropped, leaves them to the
-  group's next call. There is no commit call: once you have the response, the messages are
-  yours, so process them before you call again, or record them. See
+- The Event Gateway commits a batch after it writes and flushes the response. A reported
+  write or flush failure leaves the batch uncommitted. A successful flush cannot confirm
+  receipt by the application. Record or process the response before the next call. See
   [delivery guarantees](/event-gateway/kafka-and-nats/#delivery-guarantees).
 - On NATS Core, a call only sees messages published while it waits.
 
@@ -163,10 +162,9 @@ data: {"key":"order-42","offset":1234,"partition":0,"timestamp":"2026-12-28T15:0
 - A comment line, `: keepalive`, goes every 15 seconds, so proxies keep the stream open.
 - Connections that share a `group` **share** the messages: each message goes to one of
   them. Give each reader that needs every message its own group.
-- To resume where a reader stopped, reconnect with the same `group`: the group moves past
-  each event once it was written, so you get what you did not receive. `EventSource`
-  sends `Last-Event-ID` when it reconnects; the stream then skips the events of that
-  partition you already have, at or before that offset.
+- Reconnect with the same `group` to resume. On Kafka, `Last-Event-ID` lets the gateway
+  skip events through that offset in that partition. JetStream can redeliver out of
+  order, so the gateway forwards earlier sequences too. Deduplicate them in the reader.
 
 ```js
 const stream = new EventSource("/events/orders/stream?group=ops-dashboard");
