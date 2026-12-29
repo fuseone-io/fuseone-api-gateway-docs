@@ -149,9 +149,10 @@ The routes already contain the reference, so you can leave them in place.
   Container
   images run `event-gateway healthcheck`, which checks `/health`. Watch the brokers with
   their own monitoring too.
-- **Metrics.** Each Event API's page charts produced and consumed messages, open SSE and
-  WebSocket connections, produce latency and webhook results per minute, all replicas
-  added up. Scrape each replica with Prometheus for alerts and dashboards (see
+- **Metrics.** Each Event API's page summarizes the last 24 hours across replicas.
+  It shows REST produce and consume activity, average produce latency, peak SSE and
+  WebSocket connections sampled by the minute, and webhook results.
+  Scrape each replica with Prometheus for alerts and dashboards (see
   [metrics, logs and traces](#metrics-logs-and-traces)), and watch your brokers' own
   metrics for lag.
 - **Connections.** Changes apply on every replica without a restart, and end the sessions
@@ -192,16 +193,16 @@ permissions and the active schema on each publish.
 
 **Prometheus.** Each replica serves `/metrics` on a listener of its own, `METRICS_PORT`
 (9464). It has no authentication and the gateway does not publish it. The Helm chart adds
-the `prometheus.io/*` annotations to the pods and a `metrics` port to the Service. The
-counters only grow: reading them resets nothing. Every series carries `event_api_id`.
+the `prometheus.io/*` annotations to the pods and a `metrics` port to a `ClusterIP` Service.
+Reading the counters never resets them. Every series carries `event_api_id`.
 
 | Family | Type | Counts |
 | --- | --- | --- |
 | `fuseone_event_gateway_produce_requests_total` | counter | REST produce requests sent to the broker |
 | `fuseone_event_gateway_produce_errors_total` | counter | REST produce requests the broker refused or did not answer |
 | `fuseone_event_gateway_produce_duration_seconds` | histogram | Time the broker took to answer a REST produce request |
-| `fuseone_event_gateway_consume_requests_total` | counter | REST consume requests answered |
-| `fuseone_event_gateway_consume_messages_total` | counter | Messages REST consume returned |
+| `fuseone_event_gateway_consume_requests_total` | counter | REST consume responses flushed successfully |
+| `fuseone_event_gateway_consume_messages_total` | counter | Messages in those responses, even if the subsequent broker commit fails |
 | `fuseone_event_gateway_sse_sessions` | gauge | SSE streams open now |
 | `fuseone_event_gateway_sse_sessions_total` | counter | SSE streams opened |
 | `fuseone_event_gateway_sse_messages_total` | counter | Messages sent on SSE streams |
@@ -211,7 +212,7 @@ counters only grow: reading them resets nothing. Every series carries `event_api
 | `fuseone_event_gateway_webhook_deliveries_total` | counter | Webhook deliveries finished, by `result`: `delivered`, or `failed` after the last attempt |
 | `fuseone_event_gateway_webhook_attempt_duration_seconds` | histogram | Time a webhook endpoint took to answer an attempt |
 | `fuseone_event_gateway_broker_errors_total` | counter | Broker failures by `operation`: `publish` (REST produce, WebSocket publish), `fetch` (REST consume), `subscribe` (SSE, WebSocket) |
-| `fuseone_event_gateway_event_api_info` | gauge | 1 for each Event API the replica serves, with its slug in `event_api` and `connection_type` |
+| `fuseone_event_gateway_event_api_info` | gauge | 1 for each active Event API loaded on the replica, including those still waiting for a provider, with its slug in `event_api` and the broker type in `connection_type` |
 
 Requests refused before the broker (validation, access rules) are not in these families:
 the gateway's [metrics](/observability/) of the Event API's routes count them. The
@@ -228,24 +229,31 @@ Each replica exposes its own `event_api_info`, so the join matches on `job` and
 `instance` too, the labels Prometheus gives each scraped target. On `event_api_id`
 alone, two replicas make the query fail with duplicate series.
 
-**The console's charts.** Every minute, each replica writes what it counted to
-PostgreSQL under its own name (`METRICS_INSTANCE`, by default the host name, the pod's
-name in Kubernetes), and the console adds up every replica. A write that fails is carried
-by the next minute, and a replica that stops writes the minute under way. The samples stay
-`METRICS_RETENTION_DAYS` days.
+**The console's summary.** Each minute, every replica writes its counters and open
+session counts to PostgreSQL. Give each running replica a distinct `METRICS_INSTANCE`.
+It defaults to the host name, usually the pod name in Kubernetes. Reusing a name in
+the same minute adds the counters but replaces the session counts. The console sums
+the replicas' session counts for each minute and shows the highest sum for each protocol.
+The samples stay `METRICS_RETENTION_DAYS` days.
+
+After a failed write, the replica keeps the counter changes in memory until the next
+successful write. It samples open sessions again at that point. A graceful shutdown
+attempts a final write. A crash or a failed final write can lose pending counts.
 
 **Access logs.** A `request` line per request carries `request_id`, `method`, `route`,
-`path` (without the query string), `status`, `bytes`, `duration`, `remote_ip`, the
-`trace_id` of the request's `traceparent` and, with tracing on, its `span_id`. 5xx
-answers log at warn level, and `/health` is not logged. An SSE stream or a WebSocket
+`path` (without the query string), `status`, `bytes`, `duration` and `remote_ip`.
+The line includes `trace_id` when a valid trace context is available, and `span_id`
+when the server span is recorded. 5xx answers log at warn level. The probes
+`GET /health` and `GET /health/live` skip logging and tracing. An SSE stream or a WebSocket
 session logs when it ends, with its duration. The Event Gateway keeps the gateway's
 `X-Request-ID` when it is at most 128 printable ASCII characters without spaces. Otherwise
 it makes a new one. `LOG_ACCESS=false` turns the lines off.
 
-**Traces.** Each request's server span continues the gateway's `traceparent`. A call to
-the broker is a child span: `send <topic>` for REST produce, `receive <topic>` for REST
-consume. Spans go out over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` (or
-`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set. The other `OTEL_*` variables apply, such as
+**Traces.** The server span continues the gateway's `traceparent`. REST produce and
+consume add a child span around the broker call, `send <topic>` and `receive <topic>`
+respectively. To export spans over OTLP/HTTP, set `OTEL_EXPORTER_OTLP_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Setting `OTEL_SDK_DISABLED=true` disables recording
+and export even with an endpoint. The SDK also reads
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER` and `OTEL_SERVICE_NAME`
 (`fuseone-event-gateway` by default). By default the Event Gateway follows the gateway's
 sampling decision. In Helm, set them in `eventGateway.extraEnv`. Without an endpoint

@@ -296,13 +296,14 @@ replicas the charts showed part of the traffic. See
 [metrics, logs and traces](/event-gateway/good-practices/#metrics-logs-and-traces).
 
 - Migration 000062 gives each replica its own row per minute, and keeps the samples
-  already written. Upgrade the backend first. Until it migrates, the new replicas' writes
-  fail and the next minute carries them, so no count is lost. The charts can miss the
-  minutes of the rollout.
+  already written. Upgrade the backend first. It stops scraping older replicas, so the
+  rollout can leave gaps in the console. If a new replica starts before the migration,
+  its writes fail. Pending counters survive in memory only while that process runs.
 - The backend no longer reads `/internal/metrics`, which the Event Gateway no longer
   serves. Prometheus metrics are on port 9464, without authentication: keep it private,
   and let your NetworkPolicies admit Prometheus to it. `METRICS_PORT=0` turns the listener
   off.
-- Samples older than 30 days are deleted (`METRICS_RETENTION_DAYS`), each hour.
-- Each request writes a log line (`LOG_ACCESS=false` turns it off). Traces are sent when
-  `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+- Every replica deletes expired samples at startup and hourly. To keep more than
+  30 days of history, set `METRICS_RETENTION_DAYS` on **all replicas before startup**.
+- Access logs are on by default except for health probes. `LOG_ACCESS=false` turns them
+  off. To export traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.
