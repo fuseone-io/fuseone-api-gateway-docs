@@ -177,7 +177,8 @@ range, and names the variable.
 | `KAFKA_HEARTBEAT_MS` | `3000` | 100 to one millisecond below the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
 | `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
 | `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
-| `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body and WebSocket frame from a client |
+| `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body |
+| `WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest [WebSocket](/event-gateway/protocols/#websocket) message from a client, its JSON envelope included; a larger one closes the connection with code 1009. In `config.yaml`, `server.websocket_max_message_bytes` |
 | `HTTP_MAX_CONSUME_MESSAGES` | `1000` | 1 to 10000 | Largest `max_messages` a [REST consume](/event-gateway/protocols/#rest-consume) call may ask for |
 
 `KAFKA_SSE_KEEPALIVE_MS` applies to SSE on both Kafka and NATS. The other `KAFKA_*`

@@ -69,6 +69,21 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
 - The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
   when the Event Gateway cannot serve.
 
+## WebSocket publishing and origins
+
+Upgrade the backend first: migration 000057 adds the settings the new Event Gateway reads.
+
+- **Publishing** has its own switch, **WebSocket publishing**. The migration turns it on
+  for Event APIs with both **WebSocket** and **REST Produce** on. On the others, a publish
+  now answers an `error` frame; turn the switch on where clients publish.
+- **Browsers** may open a WebSocket only from the gateway's own origin and the Event API's
+  **Allowed browser origins**. List the origins of pages served from another origin before
+  upgrading the Event Gateway. Clients that send no `Origin` header are not affected.
+- Publishes are checked against the active schema, as REST produce is.
+- A client message may now be 1 MiB (`WEBSOCKET_MAX_MESSAGE_BYTES`) instead of 32 KiB.
+- Rolling back drops both settings. Older Event Gateways let every session publish from
+  any origin.
+
 ## Upgrading across migration 000054
 
 Migration 000054 drops the last APISIX columns and renames API fields. It needs a one-time
@@ -225,8 +240,7 @@ has no migration. Update HTTP clients that rely on the old formats:
 - **Values that are not JSON**, written by native clients, now reach SSE, WebSocket,
   REST consume and webhooks as base64, with `"encoding": "base64"`. Before, webhooks
   dropped them, and the streaming protocols sent invalid JSON or skipped them.
-- **WebSocket** frames always carry `partition` and `offset`, `0` included. A client
-  frame may now reach 1 MiB instead of 32 KiB, and a `publish` needs a `value`.
+- **WebSocket** frames always carry `partition` and `offset`, `0` included.
 - **Limits:** a produce body over 1 MiB answers `413`, and a body with anything after its
   JSON object answers `400`. REST consume takes `max_messages`, 100 by default, up to
   1000. A `timeout_ms` over 30000 answers `400`. The body field `max_bytes`, which had no
