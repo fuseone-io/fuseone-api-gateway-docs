@@ -55,6 +55,6 @@
 <path d="M1090.0 234.0 L1090.0 300.0 L725.0 300.0 L725.0 234.0" fill="none" stroke="#ff6b81" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a-red)"/>
 <rect x="768.2" y="283.0" width="278.5" height="22" rx="6" fill="#0a1628" fill-opacity="0.92" stroke="#ff6b81" stroke-opacity="0.35"/>
 <text x="907.5" y="299.0" font-family="'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="500" fill="#ff6b81" text-anchor="middle">error: retry after 10 s, 30 s, 90 s</text>
-<text x="590.0" y="360.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">The message is acknowledged once its deliveries are recorded; each is sent at least once, with one X-Delivery-ID.</text>
+<text x="590.0" y="360.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">Kafka and JetStream messages are acknowledged after the log write. Retries of a delivery keep its X-Delivery-ID.</text>
 <text x="590.0" y="384.0" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#93a7c8" text-anchor="middle">After the last attempt a delivery is failed, and can be retried. Several failures in a row open the circuit for 5 minutes.</text>
 </svg>

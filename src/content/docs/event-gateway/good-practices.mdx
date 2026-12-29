@@ -50,8 +50,8 @@ description: Securing Event APIs, designing topics and keys, writing readers and
 - **JSON values, with a version.** Every HTTP protocol carries JSON. Put a field such as
   `"schema": "order.v2"` in the value, and evolve it by adding fields.
 - **Validate what outsiders publish.** Turn on [schema validation](/event-gateway/protocols/#schema-validation)
-  on Event APIs that partners or devices produce to, so a bad payload answers 422 instead
-  of reaching every reader.
+  on Event APIs that partners or devices publish to. If a value fails validation,
+  REST produce returns 422 and WebSocket sends an `error` frame.
 - **Create topics and JetStream streams yourself**, with their retention, partitions and
   replicas, before you deploy. See [Kafka and NATS](/event-gateway/kafka-and-nats/).
 
@@ -62,11 +62,12 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   Reset** says, and Kafka keeps each group's offsets until its retention expires.
 - **One group per reader that needs everything.** Readers in one group share the messages.
   Ten dashboards that each show every order need ten groups, or one group each per user.
-- **Expect repeats; make processing idempotent.** With a named group, SSE, WebSocket and
-  REST consume deliver [at least once](/event-gateway/kafka-and-nats/#delivery-guarantees):
-  after a reconnection a few messages can come again. Recognize a message you saw by
-  `partition` and `offset`. Without a group, and on NATS Core, a reader only gets what
-  arrives while it is connected.
+- **Expect repeats and make processing idempotent.** On Kafka and JetStream, a named
+  group gives SSE, WebSocket and REST consume [at-least-once delivery up to the gateway
+  write](/event-gateway/kafka-and-nats/#delivery-guarantees). Use `partition` and `offset`
+  to recognize repeats within a topic. Without `group`, each SSE or WebSocket connection
+  starts fresh and can replay stored messages according to the reset policy. NATS Core
+  delivers only messages published while the reader is connected.
 - **Reconnect with backoff.** `EventSource` reconnects by itself. For WebSockets, wait a
   little longer after each failure, up to about 30 seconds, with some randomness.
 - **Keep REST consume calls short**: a `timeout_ms` of a few seconds, well under the
@@ -159,19 +160,26 @@ The routes already contain the reference, so you can leave them in place.
 
 ### Environments and promotion
 
-An Event API is defined once, and deployed per environment: the connection, the topic and
-the protocol switches are the same everywhere; the routes are not.
+An Event API shares its connection, topic and protocol switches across environments.
+Each environment has its own routes. Changes to **WebSocket publishing**, **Allowed
+browser origins** and schema validation apply everywhere once the Event Gateway
+reloads the settings. It checks origins at the handshake and checks publishing
+permissions and the active schema on each publish.
 
-- **Deploy** and **Undeploy** act on the environment selected in the console
-  (`X-Environment-ID` with the admin API). Each environment keeps its own routes, the
-  settings they were built from, and who deployed them when. **Redeploy** applies a change
-  of plugins, context path or protocols to the selected environment only.
-- The Event API is **active**, and served by the Event Gateway, while it is deployed in
-  at least one environment. Turning a protocol off in its settings applies everywhere at
-  once (the Event Gateway answers 403); turning one on takes a deploy in each environment.
+- **Deploy** and **Undeploy** act on the selected environment. With the admin API,
+  send one `X-Environment-ID` header with its UUID. Omit it to use the default.
+  An empty, malformed, repeated or all-zero value returns 400. An unknown UUID returns 404.
+- **Redeploy** updates the selected environment's routes, plugins and context path.
+  Turning off REST produce, REST consume, SSE or WebSocket blocks new requests on
+  existing routes everywhere (403). Turning it back on lets those routes work again.
+  Deploy wherever the route is missing.
+- An Event API stays **active** while deployed in at least one environment. **Webhooks**
+  read directly from the broker and require no public route. A deployment can therefore
+  have an empty `route_ids` list. Deploying in another environment does not create a
+  second copy of the webhook subscriptions.
 - **Promote to…**, on the Event API's page, requests a promotion to another environment,
-  reviewed and executed under **Promotions** as an API's. It deploys in the target the
-  source deployment captured when the request was created. The admin API uses the
+  reviewed and executed under **Promotions**. It applies the source deployment's saved
+  route settings as captured at request time. The admin API uses the
   current definition if the source has no deployment. Rollback requires a previous
   deployment in the target and the promotion must still be the latest deployment there.
   Promotion requires both `kafka:write` and `apis:write`.
@@ -260,7 +268,8 @@ range, and names the variable.
 | `KAFKA_HEARTBEAT_MS` | `3000` | 100 to one millisecond below the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
 | `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
 | `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
-| `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body and WebSocket frame from a client |
+| `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body |
+| `WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest [WebSocket](/event-gateway/protocols/#websocket) message from a client, its JSON envelope included; a larger one closes the connection with code 1009. In `config.yaml`, `server.websocket_max_message_bytes` |
 | `HTTP_MAX_CONSUME_MESSAGES` | `1000` | 1 to 10000 | Largest `max_messages` a [REST consume](/event-gateway/protocols/#rest-consume) call may ask for |
 | `METRICS_PORT` | `9464` | 0 to 65535, not `SERVER_PORT` | Port of the [Prometheus metrics](#metrics-logs-and-traces); `0` turns the listener off |
 | `METRICS_RETENTION_DAYS` | `30` | 1 to 365 | Days the console's per-minute samples stay |
