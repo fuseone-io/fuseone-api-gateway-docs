@@ -62,7 +62,9 @@ Every reader belongs to a Kafka consumer group. The group's name is the Event AP
 - A group keeps its **position** (its committed offsets). A reader that comes back with the
   same name continues where the group stopped.
 - **Auto Offset Reset** (`latest` by default, or `earliest`), or `?offset=earliest`,
-  only decides where a **new** group starts. A group that has a position keeps it.
+  only decides where a **new** group starts. A group that has a position keeps it. A new
+  group records where it starts when it first connects: a reader that leaves before
+  acknowledging anything gets the same messages when it comes back.
 - Readers in the same group **share** the partitions: each message goes to one of them.
   For every reader to get every message, give each one its own group.
 - Groups do not span protocols: an SSE reader and a REST consumer with the same name are
@@ -117,6 +119,9 @@ JetStream keeps messages in a **stream**, and each group is a durable consumer.
   yourself, with the retention and replicas you need, before you deploy the Event API.
 - **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
   `-` and `_`; other characters become `_`). It keeps its position between connections.
+  A connection without a `group` gets a consumer of its own, which the gateway removes
+  when the connection ends. If the gateway stops first, the server removes it after an
+  hour unused.
 - **Where a new group starts.** `earliest` reads the whole stream. `latest` starts at the
   last stored message, so a new reader first gets the newest message, then new ones.
 - **Producing** waits for the server's acknowledgement and returns the stream sequence as
@@ -134,7 +139,7 @@ What the HTTP protocols promise, and what they do not:
 | **SSE, WebSocket, REST consume** (Kafka, JetStream) | **At least once up to the gateway write, with a named group.** The gateway acknowledges an SSE event or REST batch after flushing it, and a WebSocket message after writing it. A group may receive repeats. A successful write cannot confirm that the application received or processed a message. Without a group, each connection has a group of its own, and nothing resumes |
 | **NATS Core** | At most once: only connected readers get a message |
 | **Webhooks** (Kafka, JetStream) | **At least once per subscription.** A message is acknowledged once its deliveries are recorded in the delivery log, and each delivery is retried there until it succeeds or its attempts run out. A failed delivery, or one skipped while the circuit was open, stays in the delivery log and can be retried |
-| **Order** | Kept per partition for SSE, WebSocket and REST consume on Kafka. JetStream sends messages that come back to a group after the new ones, so after a reconnection they can arrive out of order. Webhook deliveries are kept in order per message key on [ordered subscriptions](/event-gateway/protocols/#order), and run in parallel otherwise |
+| **Order** | Kafka preserves order within a partition for SSE, WebSocket and REST consume. JetStream can redeliver a message before or after newer messages. Webhook deliveries are kept in order per message key on [ordered subscriptions](/event-gateway/protocols/#order), and run in parallel otherwise |
 
 The HTTP protocols suit live views, notifications and integrations that tolerate a gap or
 can catch up from a source of truth. A service that must process every message exactly
