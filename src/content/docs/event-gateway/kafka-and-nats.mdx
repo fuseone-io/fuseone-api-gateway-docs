@@ -62,7 +62,9 @@ Every reader belongs to a Kafka consumer group. The group's name is the Event AP
 - A group keeps its **position** (its committed offsets). A reader that comes back with the
   same name continues where the group stopped.
 - **Auto Offset Reset** (`latest` by default, or `earliest`), or `?offset=earliest`,
-  only decides where a **new** group starts. A group that has a position keeps it.
+  only decides where a **new** group starts. A group that has a position keeps it. A new
+  group records where it starts when it first connects: a reader that leaves before
+  acknowledging anything gets the same messages when it comes back.
 - Readers in the same group **share** the partitions: each message goes to one of them.
   For every reader to get every message, give each one its own group.
 - Groups do not span protocols: an SSE reader and a REST consumer with the same name are
@@ -117,6 +119,9 @@ JetStream keeps messages in a **stream**, and each group is a durable consumer.
   yourself, with the retention and replicas you need, before you deploy the Event API.
 - **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
   `-` and `_`; other characters become `_`). It keeps its position between connections.
+  A connection without a `group` gets a consumer of its own, which the gateway removes
+  when the connection ends. If the gateway stops first, the server removes it after an
+  hour unused.
 - **Where a new group starts.** `earliest` reads the whole stream. `latest` starts at the
   last stored message, so a new reader first gets the newest message, then new ones.
 - **Producing** waits for the server's acknowledgement and returns the stream sequence as
