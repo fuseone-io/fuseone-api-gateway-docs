@@ -95,6 +95,13 @@ the end (`latest`) of the topic. Reset a group while none of its readers is conn
 | **CA certificate** | PEM. Verifies the server's certificate. Empty: the system's certificate authorities. With TLS only |
 | **Client certificate and key** | PEM, for mutual TLS. The console never shows the key once saved. With TLS only |
 
+The Event API names a **subject**, such as `orders.created`. Use a concrete subject, without
+wildcards. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
+`partition` is always `0`.
+
+The Event Gateway reconnects to NATS by itself, every 2 seconds, for as long as the server
+is away.
+
 A connection authenticates one way. Choosing another method and saving clears the value
 stored for the previous one. With the admin API, send `""` for the method you leave, in the
 same request: `{"nats_token": "", "nats_credentials": "…"}`. A request with two methods
@@ -103,13 +110,6 @@ answers 400.
 Paste the whole `.creds` file. The backend checks that it holds both blocks and that the
 JWT's subject is the seed's user; the NATS server checks the JWT's signature. The Event
 Gateway keeps the content in memory: there is no file to mount in its container.
-
-The Event API names a **subject**, such as `orders.created`. Use a concrete subject, without
-wildcards. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
-`partition` is always `0`.
-
-The Event Gateway reconnects to NATS by itself, every 2 seconds, for as long as the server
-is away.
 
 ### NATS Core
 
