@@ -81,8 +81,9 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   with a constant-time comparison on the raw body.
 - **Answer fast.** Put the message on your own queue, answer `204`, and work afterwards. A
   delivery that takes over 30 seconds counts as failed and is retried.
-- **Deduplicate by `X-Delivery-ID`.** A retry after a timeout can deliver a message you
-  already handled.
+- **Deduplicate retries by `X-Delivery-ID`.** The ID belongs to one delivery row. A broker
+  redelivery after the row was saved but before acknowledgement can create a new row
+  with another ID. Use a stable business event ID to deduplicate across rows.
 - **Ask for order only where it matters.** Deliveries run in parallel unless the
   subscription is [ordered](/event-gateway/protocols/#order). Otherwise, compare a version
   or timestamp in the value before applying an older event over a newer one.
@@ -170,8 +171,10 @@ the protocol switches are the same everywhere; the routes are not.
   once (the Event Gateway answers 403); turning one on takes a deploy in each environment.
 - **Promote to…**, on the Event API's page, requests a promotion to another environment,
   reviewed and executed under **Promotions** as an API's. It deploys in the target the
-  routes as the source has them, and can be rolled back. It takes `kafka:write` as well
-  as `apis:write`.
+  source deployment captured when the request was created. The admin API uses the
+  current definition if the source has no deployment. Rollback requires a previous
+  deployment in the target and the promotion must still be the latest deployment there.
+  Promotion requires both `kafka:write` and `apis:write`.
 - **The slug stays** while the Event API is deployed anywhere, since the routes map it to
   the topic: undeploy it everywhere before changing it.
 - **Deleting** an Event API removes its routes in every environment, then the Event API.
@@ -250,7 +253,7 @@ range, and names the variable.
 | `KAFKA_SSE_KEEPALIVE_MS` | `15000` | 1000 to 300000 | Interval of the SSE keepalive comments |
 | `KAFKA_MAX_POLL_RECORDS` | `100` | 1 to 10000 | Records a Kafka consumer takes per poll |
 | `KAFKA_SESSION_TIMEOUT_MS` | `30000` | 1000 to 3600000 | Session timeout of the Kafka consumer groups. The brokers bound it with `group.min.session.timeout.ms` and `group.max.session.timeout.ms` |
-| `KAFKA_HEARTBEAT_MS` | `3000` | 100 up to the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
+| `KAFKA_HEARTBEAT_MS` | `3000` | 100 to one millisecond below the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
 | `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
 | `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body and WebSocket frame from a client |
@@ -260,4 +263,5 @@ range, and names the variable.
 | `METRICS_INSTANCE` | the host name | up to 253 bytes | Name of this replica's samples |
 | `LOG_ACCESS` | `true` | | A log line per request |
 
-The `KAFKA_*` settings apply to Kafka connections only. They take effect at startup.
+`KAFKA_SSE_KEEPALIVE_MS` applies to SSE on both Kafka and NATS. The other `KAFKA_*`
+settings apply to Kafka connections only. These settings take effect at startup.
