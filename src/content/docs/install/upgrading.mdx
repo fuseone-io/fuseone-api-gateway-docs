@@ -250,3 +250,40 @@ has no migration. Update HTTP clients that rely on the old formats.
   REST consume takes `max_messages` (default 100, capped at the configured maximum,
   normally 1000). A `timeout_ms` over 30000 returns `400`. The body field `max_bytes`,
   which had no effect, is gone. See the [settings](/event-gateway/good-practices/#settings).
+
+## Event APIs per environment
+
+Migration 000061 tracks each Event API's deployments by environment. See
+[environments and promotion](/event-gateway/good-practices/#environments-and-promotion).
+
+**Before upgrading**, check the backend database for draft Event APIs with routes
+left behind by earlier deployments. Migration 000061 reactivates these APIs,
+including any enabled webhooks. This read-only query lists the affected routes.
+
+```sql
+SELECT a.slug AS event_api, a.webhook_enabled, e.slug AS environment, r.resource_id
+FROM event_apis a
+JOIN gateway_resources r ON r.kind = 'routes'
+    AND r.value -> 'labels' ->> '_fuseone_event_api' = a.id::text
+JOIN environments e ON e.id = r.environment_id
+WHERE a.status = 'draft'
+ORDER BY a.slug, e.slug, r.resource_id;
+```
+
+- Each environment with a matching route gets a deployment. Check whether these
+  APIs should resume serving traffic and delivering webhooks before upgrading.
+  After the upgrade, you can undeploy unwanted routes in their respective environments.
+- Earlier releases stored only one set of deployment details. The migration uses the
+  current settings and the last recorded deployer and time for all recovered deployments.
+  These settings can differ from the routes in place. Check the paths, protocols and
+  plugins before promoting or rolling back. Redeploy to record a verified configuration.
+- An active Event API with no matching routes and **Webhook** enabled gets one
+  deployment with no public routes in the default environment. This keeps its broker
+  consumer running. If you want a different environment, deploy there before removing
+  the default deployment. Other active Event APIs without routes become drafts.
+- The slug can no longer change while an Event API is deployed, and deleting one removes
+  its routes everywhere. Deleting a connection that Event APIs use answers 409.
+- Promotions can be of an Event API. The 000061 down script deletes those promotions,
+  and keeps one deployment per Event API: the default environment's, or the latest.
+- The admin API's Event API answer has `deployments` in place of `route_ids`,
+  `deployed_at` and `deployed_by`. The next release drops those columns.

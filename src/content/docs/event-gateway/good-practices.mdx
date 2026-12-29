@@ -104,8 +104,8 @@ Event Gateway returns 401 for requests on old routes until you replace them.
    [internal token](/install/upgrading/#event-gateway-internal-token).
 2. Upgrade the backend and roll out the Event Gateway and the data planes with that key.
    A change to the environment alone leaves existing processes running with their old values.
-3. **Redeploy every published Event API in its original environment.** This writes the key
-   reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
+3. **Redeploy every published Event API in each environment it is deployed in.** This
+   writes the key reference into its routes. Use a [console token](/start/quick-start/) with `kafka:write`,
    the environment ID and the Event API ID. Run the following from the admin network.
 
    ```bash
@@ -155,10 +155,36 @@ The routes already contain the reference, so you can leave them in place.
 - **Connections.** Changes apply on every replica without a restart, and end the sessions
   open on the connection. See
   [Kafka and NATS](/event-gateway/kafka-and-nats/#changing-a-connection).
-- **Environments.** An Event API is deployed in one environment at a time, the one selected
-  in the console when you deploy. To move it, **Undeploy** it with the old environment
-  selected, then select the new one and **Deploy**. Undeploy an Event API before deleting
-  it, so its routes go too.
+
+### Environments and promotion
+
+An Event API shares its connection, topic and protocol switches across environments.
+Each environment has its own routes. Changes to **WebSocket publishing**, **Allowed
+browser origins** and schema validation apply everywhere once the Event Gateway
+reloads the settings. It checks origins at the handshake and checks publishing
+permissions and the active schema on each publish.
+
+- **Deploy** and **Undeploy** act on the selected environment. With the admin API,
+  send one `X-Environment-ID` header with its UUID. Omit it to use the default.
+  An empty, malformed, repeated or all-zero value returns 400. An unknown UUID returns 404.
+- **Redeploy** updates the selected environment's routes, plugins and context path.
+  Turning off REST produce, REST consume, SSE or WebSocket blocks new requests on
+  existing routes everywhere (403). Turning it back on lets those routes work again.
+  Deploy wherever the route is missing.
+- An Event API stays **active** while deployed in at least one environment. **Webhooks**
+  read directly from the broker and require no public route. A deployment can therefore
+  have an empty `route_ids` list. Deploying in another environment does not create a
+  second copy of the webhook subscriptions.
+- **Promote to…**, on the Event API's page, requests a promotion to another environment,
+  reviewed and executed under **Promotions**. It applies the source deployment's saved
+  route settings as captured at request time. The admin API uses the
+  current definition if the source has no deployment. Rollback requires a previous
+  deployment in the target and the promotion must still be the latest deployment there.
+  Promotion requires both `kafka:write` and `apis:write`.
+- **The slug stays** while the Event API is deployed anywhere, since the routes map it to
+  the topic: undeploy it everywhere before changing it.
+- **Deleting** an Event API removes its routes in every environment, then the Event API.
+  A connection that Event APIs use is not deleted: the answer, 409, names them.
 
 ### Settings
 
