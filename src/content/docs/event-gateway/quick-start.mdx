@@ -159,8 +159,12 @@ them. Two ways:
 - **For every Event API at once**, in the console: a [platform flow](/fuseone-gw/#platform-flows)
   with `uris` `["/events/*"]` and the [`key-auth`](/plugins/key-auth/) plugin set to
   `{"hide_credentials": true}`. No Event API can turn it off.
-- **For one Event API**, with the admin API: set its `plugins` and deploy again. They are
-  copied onto each of its routes. `$TOKEN` is a console login, as in the
+- **For one Event API**, in the console: on the Event API's page, **Policies** → **Add
+  policy**, pick `key-auth`, turn on **Hide Credentials** and **Apply**. Then **Save** and
+  **Redeploy** in each environment where the Event API is deployed. Keep the key
+  itself on the consumer under **Applications**. With the admin API, the example below
+  replaces the Event API's policies with `key-auth` and a per-consumer rate limit,
+  then deploys to the default environment. `$TOKEN` is a console login, as in the
   [quick start](/start/quick-start/).
 
   ```bash
