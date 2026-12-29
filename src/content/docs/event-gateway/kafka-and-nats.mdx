@@ -138,8 +138,8 @@ What the HTTP protocols promise, and what they do not:
 | **Produce** (NATS Core) | None: a message no one listens to is gone |
 | **SSE, WebSocket, REST consume** (Kafka, JetStream) | **At least once up to the gateway write, with a named group.** The gateway acknowledges an SSE event or REST batch after flushing it, and a WebSocket message after writing it. A group may receive repeats. A successful write cannot confirm that the application received or processed a message. Without a group, each connection has a group of its own, and nothing resumes |
 | **NATS Core** | At most once: only connected readers get a message |
-| **Webhooks** (Kafka, JetStream) | **At least once per subscription.** A message is acknowledged once its deliveries are recorded in the delivery log, and each delivery is retried there until it succeeds or its attempts run out. A failed delivery, or one skipped while the circuit was open, stays in the delivery log and can be retried |
-| **Order** | Kafka preserves order within a partition for SSE, WebSocket and REST consume. JetStream can redeliver a message before or after newer messages. Webhook deliveries are kept in order per message key on [ordered subscriptions](/event-gateway/protocols/#order), and run in parallel otherwise |
+| **Webhooks** (Kafka, JetStream) | **At least once up to the delivery log** for supported messages that match an active subscription. The gateway records deliveries before acknowledging the message. An open circuit or a paused subscription can skip a delivery without a single POST. Failed and skipped deliveries with a body can be retried during retention |
+| **Order** | Kafka preserves order within a partition for SSE, WebSocket and REST consume. JetStream can redeliver a message before or after newer messages. [Ordered webhook subscriptions](/event-gateway/protocols/#order) send one delivery at a time per message key in delivery log order. Other subscriptions send in parallel |
 
 The HTTP protocols suit live views, notifications and integrations that tolerate a gap or
 can catch up from a source of truth. A service that must process every message exactly
