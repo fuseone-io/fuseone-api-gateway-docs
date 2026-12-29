@@ -147,8 +147,7 @@ protected store.
    that migration 000056 creates.
 2. Under **Event Gateway** → **Manage Connections**, review the protocols and supply
    any missing credentials, CA bundles or client certificates.
-3. Roll out the Event Gateway. After any later changes to a connection,
-   [restart all replicas](/event-gateway/kafka-and-nats/#changing-a-connection).
+3. Roll out the Event Gateway.
 4. Check a request through an Event API. The console's Kafka topic browser uses a
    separate client, so a successful topic listing only verifies the backend connection.
 
@@ -161,3 +160,66 @@ the server URL for TLS and did not use the new certificate fields.
 The 000056 down script drops the CA, client certificate and private key columns. It
 leaves the normalized protocols and SASL changes in place. Reapplying the up script
 creates empty columns. Recover the previous data from a protected backup if needed.
+
+## Connection changes without a restart
+
+Migration 000058 makes PostgreSQL notify the Event Gateway when a broker connection is
+edited or deleted. From this release, every replica applies a connection change on its
+own, and [ends the sessions](/event-gateway/kafka-and-nats/#changing-a-connection) open
+on it. You no longer restart the Event Gateway after a change.
+
+- Upgrade the backend first, as always, then roll out the Event Gateway. Until both run
+  this release, restart the Event Gateway after a connection change.
+- The `kafka.*` settings now take effect, and the Event Gateway checks them at startup.
+  A `config.yaml` with `kafka.heartbeat_ms` at or above `kafka.session_timeout_ms`, or
+  a value out of [range](/event-gateway/good-practices/#settings), stops it from
+  starting: fix the value before the rollout.
+- Every setting can also come from the environment, such as `KAFKA_SSE_KEEPALIVE_MS`.
+- The 000058 down script removes the notification. Run it before rolling the backend back
+  past this release, and restart the Event Gateway after connection changes again.
+
+## Durable webhook deliveries
+
+Migration 000059 turns the webhook delivery log into the Event Gateway's queue: each
+message is recorded for each subscription, with the message, before it is acknowledged,
+and [retries](/event-gateway/protocols/#retries-and-failures) wait in the database
+instead of in memory.
+
+- Upgrade the backend first, then roll out the Event Gateway. A replica of the previous
+  release still running finishes the deliveries it started; the deliveries it records
+  have no message, and the new replicas mark them `skipped` with `no_payload`
+  instead of sending them.
+- The migration rewrites `webhook_deliveries` to add its new columns, and locks it while
+  it runs: on a large delivery log, run it in a quiet moment.
+- Deliveries left pending by the previous release, and the failed ones, cannot be retried:
+  they kept no message. The migration marks them `failed` with the reason `no_payload`.
+- New subscriptions default to 4 attempts, 10, 30 and 90 seconds apart. Existing ones
+  keep their policy: `max_attempts` counts every attempt, as before.
+- Finished deliveries are now deleted after 7 days
+  (`WEBHOOK_DELIVERY_RETENTION_DAYS`). Copy out any history you want to keep before the
+  rollout.
+- The admin API now refuses headers the Event Gateway sets itself, and invalid header
+  names or values, on create and update. Subscriptions already stored keep theirs.
+- The 000059 down script removes the new columns and the messages kept in them. Pending
+  deliveries are then lost: let them finish first.
+
+## JetStream streams
+
+Migration 000060 adds the **Stream settings** of JetStream connections. From this release:
+
+- Producing to a subject without a stream creates the stream, instead of failing with
+  `502` until a reader connected.
+- The Event Gateway looks a subject's stream up by subject, so it also uses streams you
+  created under another name. Streams it created before keep their name and their groups.
+- On shared streams, give each subject a separate group prefix. The gateway only binds
+  to consumers with a single filter that exactly matches the Event API's subject.
+  Reconnect readers after moving a subject. Consumer positions belong to the old stream.
+- Check the [stream settings](/event-gateway/kafka-and-nats/#stream-settings) before
+  publishing. With **Interest**, a message published before any matching consumer exists
+  is acknowledged and immediately discarded.
+- A new group with `latest` starts with the messages produced after it, without the newest
+  stored one. Existing groups keep their position.
+- The admin API checks NATS subjects, and refuses REST produce on a subject with
+  wildcards. Event APIs already stored keep working; the check runs when you change their
+  subject, connection or REST produce.
+- The 000060 down script removes the settings; streams already created stay as they are.

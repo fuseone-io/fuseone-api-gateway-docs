@@ -62,7 +62,9 @@ Every reader belongs to a Kafka consumer group. The group's name is the Event AP
 - A group keeps its **position** (its committed offsets). A reader that comes back with the
   same name continues where the group stopped.
 - **Auto Offset Reset** (`latest` by default, or `earliest`), or `?offset=earliest`,
-  only decides where a **new** group starts. A group that has a position keeps it.
+  only decides where a **new** group starts. A group that has a position keeps it. A new
+  group records where it starts when it first connects: a reader that leaves before
+  acknowledging anything gets the same messages when it comes back.
 - Readers in the same group **share** the partitions: each message goes to one of them.
   For every reader to get every message, give each one its own group.
 - Groups do not span protocols: an SSE reader and a REST consumer with the same name are
@@ -83,12 +85,15 @@ the end (`latest`) of the topic. Reset a group while none of its readers is conn
 | **NKey Seed** | An NKey seed (`SU…`), for NKey authentication |
 | **Credentials File** | The path, inside the Event Gateway's container, of a `.creds` file (JWT and NKey) |
 | **JetStream** | On: persistent streams. Off: NATS Core |
+| **Stream settings** | With JetStream: retention, storage, replicas and maximum age of the streams the Event Gateway creates (below) |
 | **TLS** | Connects with TLS 1.2 or later, also on when a URL uses `tls://` |
 | **CA certificate** | PEM. Verifies the server's certificate. Empty: the system's certificate authorities. With TLS only |
 | **Client certificate and key** | PEM, for mutual TLS. The console never shows the key once saved. With TLS only |
 
-The Event API names a **subject**, such as `orders.created`. Use a concrete subject, without
-wildcards. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
+The Event API names a **subject**, such as `orders.created`: tokens separated by dots,
+without spaces. A subject with wildcards (`orders.*`, `orders.>`) can be read, but not
+produced to: the console refuses **REST Produce** for it, and a WebSocket publish answers
+an error. The message key travels as the `Nats-Msg-Key` header. NATS has no partitions:
 `partition` is always `0`.
 
 The Event Gateway reconnects to NATS by itself, every 2 seconds, for as long as the server
@@ -110,18 +115,49 @@ positions.
 
 JetStream keeps messages in a **stream**, and each group is a durable consumer.
 
-- **The stream.** The Event Gateway creates a stream for the subject the first time a
-  reader connects, if none exists: named after the subject in upper case with `.` turned
-  into `_` (`orders.created` → `ORDERS_CREATED`), kept on file for 7 days, one replica.
-  Until a stream exists, producing fails with `502`. In production, create the stream
-  yourself, with the retention and replicas you need, before you deploy the Event API.
+- **The stream.** The Event Gateway uses the stream that holds the subject, whatever its
+  name, as it is. Without one, it creates a stream on the first produce or read, named
+  after the subject in upper case with `.` turned into `_` (`orders.created` →
+  `ORDERS_CREATED`), with the connection's **Stream settings**. If the name is taken,
+  too long or contains a path separator, the gateway uses `FUSEONE_` followed by the
+  SHA-256 digest of the subject in uppercase hex. It creates no stream for a
+  subject with wildcards: reading one without a stream answers an error until you create
+  a stream that holds it.
 - **Groups.** Each group is a durable pull consumer, with the group name (letters, digits,
   `-` and `_`; other characters become `_`). It keeps its position between connections.
-- **Where a new group starts.** `earliest` reads the whole stream. `latest` starts at the
-  last stored message, so a new reader first gets the newest message, then new ones.
+  Durable names are unique within a stream. Give Event APIs on different subjects of
+  the same stream distinct consumer group prefixes. To reuse a consumer, its only filter
+  must exactly match the Event API's subject. An Event API lists, describes and
+  resets only the groups of its own subject: another subject's group answers 404, and a
+  reset of a name another subject uses answers 409.
+  A connection without a `group` gets a consumer of its own, which the gateway removes
+  when the connection ends. If the gateway stops first, the server removes it after an
+  hour unused.
+- **Where a new group starts.** `earliest` reads the retained messages that match the
+  subject. `latest` starts with the messages produced after the group was created.
 - **Producing** waits for the server's acknowledgement and returns the stream sequence as
   `offset`.
 - **Reset Offsets** recreates the group's consumer at the start or the end of the stream.
+
+#### Stream settings
+
+The connection's **Stream settings** apply to the streams the Event Gateway creates. A
+stream that already exists is never changed: to change one, edit it with the `nats` CLI or
+your NATS tooling.
+
+| Setting | Values | Without settings |
+| --- | --- | --- |
+| Retention | **Limits** keeps messages subject to the stream limits. **Interest** keeps messages only while matching consumers need them, subject to the same limits | Limits |
+| Storage | File or memory. Memory streams are lost when the server restarts | File |
+| Replicas | 1 to 5, up to the servers of your JetStream cluster | 1 |
+| Max age | Enter days in the console, rounded to whole seconds. The API accepts `max_age_seconds` from 0 to 9,223,372,036. Zero disables the age limit | 7 days |
+
+With **Interest**, JetStream acknowledges a publish even when no consumer matches the
+subject. In that case it discards the message immediately. Create a matching consumer
+before publishing, or choose **Limits** if a later group needs to read the history.
+
+In production, decide the retention and replicas before the first message: set them on the
+connection, or create the stream yourself before you deploy the Event API.
 
 ## Delivery guarantees
 
@@ -129,11 +165,12 @@ What the HTTP protocols promise, and what they do not:
 
 | | Guarantee |
 | --- | --- |
-| **Produce** (Kafka, JetStream) | A `201` means the broker stored the message. On a timeout or `502`, it may or may not be stored: retry, and let readers ignore duplicates |
+| **Produce** (Kafka, JetStream) | A `201` means the broker acknowledged the publish. JetStream [retention](#stream-settings) determines whether the message remains available. On a timeout or `502`, retry and let readers ignore duplicates |
 | **Produce** (NATS Core) | None: a message no one listens to is gone |
-| **SSE, WebSocket, REST consume** | **At most once.** Positions are committed as the Event Gateway fetches. Messages fetched but not delivered, because the client disconnected or a consume call ended, are not sent again to that group |
-| **Webhooks** | At most once per subscription: after the last failed attempt, or while the circuit is open, the message is not sent again |
-| **Order** | Kept per partition for SSE, WebSocket and REST consume. Webhook deliveries run concurrently and can arrive out of order |
+| **SSE, WebSocket, REST consume** (Kafka, JetStream) | **At least once up to the gateway write, with a named group.** The gateway acknowledges an SSE event or REST batch after flushing it, and a WebSocket message after writing it. A group may receive repeats. A successful write cannot confirm that the application received or processed a message. Without a group, each connection has a group of its own, and nothing resumes |
+| **NATS Core** | At most once: only connected readers get a message |
+| **Webhooks** (Kafka, JetStream) | **At least once up to the delivery log** for supported messages that match an active subscription. The gateway records deliveries before acknowledging the message. An open circuit or a paused subscription can skip a delivery without a single POST. Failed and skipped deliveries with a body can be retried during retention |
+| **Order** | Kafka preserves order within a partition for SSE, WebSocket and REST consume. JetStream can redeliver a message before or after newer messages. [Ordered webhook subscriptions](/event-gateway/protocols/#order) send one delivery at a time per message key in delivery log order. Other subscriptions send in parallel |
 
 The HTTP protocols suit live views, notifications and integrations that tolerate a gap or
 can catch up from a source of truth. A service that must process every message exactly
@@ -141,7 +178,22 @@ once, with its own commits, should consume with a native Kafka or NATS client.
 
 ## Changing a connection
 
-The Event Gateway reads Event APIs, webhooks and schemas again as soon as they are saved.
-After changing a **connection**, including its brokers, URLs, TLS settings, credentials
-or **Connection active**, restart all replicas of the Event Gateway (`kubectl rollout restart deployment/<release>-event-gateway`,
-or `docker compose restart event-gateway`).
+The Event Gateway reads Event APIs, connections, webhooks and schemas again as soon as
+they are saved, on every replica, with no restart. When a **connection** changes,
+including its brokers, URLs, TLS settings, credentials or **Connection active**:
+
+- Its Event APIs move to a new broker client with the new settings, and the old client
+  closes.
+- SSE and WebSocket sessions open on the old client end, and REST consume calls in
+  progress return the messages fetched so far. SSE clients (`EventSource`) reconnect by
+  themselves; WebSocket clients reconnect, and get the new settings.
+- Webhook workers of those Event APIs start again on the new client, in the same consumer
+  group.
+- A produce request that was in flight on the old client fails with `502`: retry it.
+
+An Event API whose connection fails to open, at startup or after a change, stays out of
+routing and counts in [readiness](/event-gateway/good-practices/#running-it). The Event
+Gateway tries again after 1 second, doubling the wait up to 30 seconds, and routes the
+Event API as soon as the connection opens. A broker that is down at startup therefore
+needs no restart either. Kafka clients connect on first use, so an unreachable Kafka
+broker shows in readiness and request errors, not as a connection that failed to open.
