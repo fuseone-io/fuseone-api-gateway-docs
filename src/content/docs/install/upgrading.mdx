@@ -69,6 +69,21 @@ token the backend sends to its operational endpoints (metrics, consumer groups).
 - The liveness probe of the Event Gateway is now `/health/live`. `/health` answers `503`
   when the Event Gateway cannot serve.
 
+## WebSocket publishing and origins
+
+Upgrade the backend first: migration 000057 adds the settings the new Event Gateway reads.
+
+- **Publishing** has its own switch, **WebSocket publishing**. The migration turns it on
+  for Event APIs with both **WebSocket** and **REST Produce** on. On the others, a publish
+  now answers an `error` frame; turn the switch on where clients publish.
+- **Browsers** may open a WebSocket only from the gateway's own origin and the Event API's
+  **Allowed browser origins**. List the origins of pages served from another origin before
+  upgrading the Event Gateway. Clients that send no `Origin` header are not affected.
+- Publishes are checked against the active schema, as REST produce is.
+- A client message may now be 1 MiB (`WEBSOCKET_MAX_MESSAGE_BYTES`) instead of 32 KiB.
+- Rolling back drops both settings. Older Event Gateways let every session publish from
+  any origin.
+
 ## Upgrading across migration 000054
 
 Migration 000054 drops the last APISIX columns and renames API fields. It needs a one-time

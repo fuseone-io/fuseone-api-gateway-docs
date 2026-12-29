@@ -171,6 +171,7 @@ range, and names the variable.
 | --- | --- | --- | --- |
 | `SERVER_IDLE_TIMEOUT` | `120` | | Seconds an idle HTTP connection stays open |
 | `SERVER_SHUTDOWN_SEC` | `30` | | Seconds requests get to finish at shutdown |
+| `WEBSOCKET_MAX_MESSAGE_BYTES` | `1048576` (1 MiB) | 1024 to 67108864 | Largest incoming [WebSocket](/event-gateway/protocols/#websocket) message, JSON envelope included, even across several frames. A larger one closes the session with code 1009. In `config.yaml`, `server.websocket_max_message_bytes` |
 | `KAFKA_SSE_KEEPALIVE_MS` | `15000` | 1000 to 300000 | Interval of the SSE keepalive comments |
 | `KAFKA_MAX_POLL_RECORDS` | `100` | 1 to 10000 | Records a Kafka consumer takes per poll |
 | `KAFKA_SESSION_TIMEOUT_MS` | `30000` | 1000 to 3600000 | Session timeout of the Kafka consumer groups. The brokers bound it with `group.min.session.timeout.ms` and `group.max.session.timeout.ms` |

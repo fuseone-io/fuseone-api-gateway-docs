@@ -152,7 +152,8 @@ Support staff share an incident channel: everyone posts notes and sees everyone'
 | --- | --- |
 | Topic | `incident-notes` |
 | Slug | `incident-notes` |
-| Protocols | WebSocket |
+| Protocols | WebSocket, with **WebSocket publishing** |
+| Allowed browser origins | none: the page is served from `ops.example.com` |
 | Plugins | `jwt-auth` with the token in the query string; `limit-conn` |
 
 ```js
@@ -168,4 +169,4 @@ function post(text) {
 ```
 
 A group per user lets each person reopen the channel where they left it; `offset=earliest`
-gives a new person the history the topic still keeps. Keep each note under 32 KiB.
+gives a new person the history the topic still keeps. Keep the entire JSON message within the limit (1 MiB by default).

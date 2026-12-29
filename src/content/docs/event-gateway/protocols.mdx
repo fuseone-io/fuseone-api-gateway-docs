@@ -14,7 +14,7 @@ Gateway, under the Event API's **context path** (`/events` by default) and its *
 | REST produce | **REST Produce** | `POST /events/{slug}/produce` | on |
 | REST consume | **REST Consume** | `POST /events/{slug}/consume` | off |
 | Server-Sent Events | **SSE Stream** | `GET /events/{slug}/stream` | on |
-| WebSocket | **WebSocket** | `GET /events/{slug}/ws` | off |
+| WebSocket | **WebSocket**, and **WebSocket publishing** to publish | `GET /events/{slug}/ws` | off |
 | Webhooks | **Webhook** | none: the Event Gateway calls your URLs | off |
 
 A protocol that is off answers 403. Turning one on or off takes effect in the Event Gateway
@@ -27,7 +27,7 @@ it and what each may do:
 
 | Permission | Covers |
 | --- | --- |
-| **Can Produce** | REST produce, and publishing over WebSocket |
+| **Can Produce** | REST produce, publishing over WebSocket, and publish-only WebSocket sessions |
 | **Can Consume** | REST consume |
 | **Can Stream** | Server-Sent Events, and reading over WebSocket |
 
@@ -181,8 +181,11 @@ string (`?apikey=…`, accepted by [`key-auth`](/plugins/key-auth/)), only over 
 
 ## WebSocket
 
-`GET /events/{slug}/ws` opens a WebSocket that receives the topic's messages and can
-publish to it. It takes the same `group` and `offset` arguments as SSE.
+`GET /events/{slug}/ws` opens a WebSocket that receives the topic's messages and, with
+**WebSocket publishing** on, publishes to it. It takes the same `group` and `offset`
+arguments as SSE. With `?mode=publish`, the session only publishes: it opens no consumer,
+and with [access rules](#access-rules) it needs **Can Produce** instead of **Can Stream**.
+Omit `mode` or supply it once with the value `publish`. An empty, repeated or unknown mode answers 400.
 
 The server sends JSON text frames:
 
@@ -201,14 +204,28 @@ The client sends:
 
 | Frame | Effect |
 | --- | --- |
-| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error`. With [access rules](#access-rules), it needs **Can Produce** |
+| `{"action": "publish", "key": "order-42", "value": {…}, "headers": {…}}` | Publishes; the server answers `published` or `error` |
 | `{"action": "ping"}` | The server answers `pong` |
 
-- A frame from the client can be at most 32 KiB; a larger one closes the connection.
+- **Each publish follows the REST produce rules** in force when it arrives:
+  **WebSocket publishing** on, **Can Produce** with access rules, a `value`, and the active
+  schema when validation is on. A refused publish answers an `error` frame; the session
+  goes on.
+- **Browsers connect from allowed origins only**: the gateway's own origin and the Event
+  API's **Allowed browser origins** (`websocket_allowed_origins` in the admin API), such as
+  `https://app.example.com`, one per line, without wildcards. The gateway's origin includes the public scheme
+  (HTTP for WS, HTTPS for WSS), host and effective port. An unlisted cross-origin
+  request gets 403 before the upgrade. Clients that send no `Origin` header skip this
+  check. Authentication still applies.
+- The gateway's origin comes from the `X-Forwarded-Proto` and `X-Forwarded-Host` that
+  fuseone-gw sets. When TLS ends at a load balancer in front of it, list that balancer in
+  `FUSEONE_GW_TRUSTED_ADDRESSES`, so the public scheme and host reach the Event Gateway.
+  Otherwise a page served over `https://` is refused, unless its origin is listed.
+- The Event Gateway applies `WEBSOCKET_MAX_MESSAGE_BYTES` to the entire incoming JSON
+  message, including its envelope, even across multiple frames. The default is 1 MiB.
+  Set a value from 1 KiB to 64 MiB. Larger messages close the connection with code 1009.
 - The server pings every 30 seconds at the WebSocket level and closes a connection that
   does not answer.
-- Messages published from a WebSocket are not checked against the schema: use REST produce
-  where validation matters.
 
 ```js
 const ws = new WebSocket("wss://api.example.com/events/chat/ws?group=room-7");
@@ -377,7 +394,7 @@ everything and filter in your endpoint.
 
 ## Schema validation
 
-An Event API can check what REST produce publishes against a **JSON Schema**. Turn on
+An Event API can check REST and WebSocket publishes against a **JSON Schema**. Turn on
 **Schema Validation**, then **Add Schema Version** with the schema. Each version is kept;
 the newest active one applies. A value that fails it answers **422** with the reason, and
 nothing is published.
@@ -393,7 +410,7 @@ nothing is published.
 }
 ```
 
-Validation applies to REST produce only, not to WebSocket publishing nor to messages
+REST produce and WebSocket publishing validate messages. This check does not cover messages
 written by native clients. Without an active schema, every value passes.
 
 ## Errors
