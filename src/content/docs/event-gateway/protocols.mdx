@@ -250,7 +250,8 @@ A new subscription receives the messages that arrive after it is added, not olde
 `headers` holds up to 32 headers. The Event Gateway sets `Content-Type`, `User-Agent`,
 `X-Delivery-ID`, `X-Event-API-ID` and `X-Webhook-Signature-256` itself, and HTTP sets
 `Host`, `Content-Length` and the connection headers: those names are refused, and so are
-values with line breaks or other control characters, or over 4096 characters.
+values with line breaks or other control characters, or over 4096 characters. Each value
+is a string, and each name appears once, whatever its case.
 
 ### The request
 
@@ -308,6 +309,8 @@ def orders():
 
 - A delivery succeeds on any `2xx` answer within 30 seconds. Anything else, a timeout or a
   connection error, fails the attempt.
+- Redirects are not followed: a `3xx` answer fails the attempt. Give the subscription the
+  endpoint's final URL.
 - `max_attempts` counts every attempt, the first included, from 1 to 20. The wait before
   retry *n* is `backoff_seconds[n-1]`, the last value repeating when the list is shorter:
   1 to 20 waits, each from 1 to 86400 seconds. With the default policy: an attempt,
