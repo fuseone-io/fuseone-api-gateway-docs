@@ -68,10 +68,10 @@ Every protocol carries the same message:
 
 Every field but `encoding` and `headers` is always present.
 
-A value produced through the Event Gateway is JSON, and arrives as written: an object
-as an object, a string as a string. A value that native clients wrote in another format
-(Avro, Protobuf, plain text) arrives as a base64 string of its bytes, with
-`"encoding": "base64"`:
+The Event Gateway treats any valid UTF-8 JSON value as JSON, even if a native client
+wrote it. The bytes `42` arrive as a number and `"42"` as a string. A Kafka tombstone
+has no value and arrives as `null`. A present value of zero bytes arrives as `""` with
+`"encoding": "base64"`. Any other non-JSON value also arrives as a base64 string.
 
 ```json
 {"key": "sensor-7", "value": "AAECAw==", "encoding": "base64", "partition": 0, "offset": 88, "timestamp": "2026-12-28T15:04:05.120Z"}
@@ -99,8 +99,8 @@ curl -s -X POST https://api.example.com/events/orders/produce \
 | `key` | no | The message key |
 | `headers` | no | An object of string headers, stored with the message. HTTP request headers are not copied |
 
-The body is one JSON object, of at most 1 MiB (`HTTP_MAX_BODY_BYTES` on the Event
-Gateway, from 1024 bytes to 64 MiB).
+Send a single JSON object in UTF-8. The body limit defaults to 1 MiB. Set
+`HTTP_MAX_BODY_BYTES` on the Event Gateway to a value from 1024 bytes to 64 MiB.
 
 The answer, `201 Created`:
 
@@ -127,6 +127,8 @@ WebSocket.
 ## REST consume
 
 `POST /events/{slug}/consume` fetches messages for a consumer group, for jobs that poll.
+Send a single JSON object in UTF-8. The body can be at most 64 KiB, including
+whitespace. The gateway checks the whole body before fetching any messages.
 
 ```bash
 curl -s -X POST https://api.example.com/events/orders/consume \
@@ -137,11 +139,12 @@ curl -s -X POST https://api.example.com/events/orders/consume \
 | Body field | Required | Description |
 | --- | --- | --- |
 | `group_id` | yes | Your consumer group. The broker keeps its position between calls |
-| `max_messages` | no | The most messages to return, 100 by default, up to 1000 (`HTTP_MAX_CONSUME_MESSAGES` on the Event Gateway, from 1 to 10000) |
-| `timeout_ms` | no | How long to gather messages, 5000 by default, up to 30000 |
+| `max_messages` | no | Up to `HTTP_MAX_CONSUME_MESSAGES` (default 1000, configurable from 1 to 10000). Omit or set to 0 for 100 messages or the configured limit, whichever is lower |
+| `timeout_ms` | no | How long to gather messages, up to 30000 ms. Omit or set to 0 or less for 5000 ms |
 
-A value over its limit answers 400. The call joins the group, gathers messages until it
-has `max_messages` or `timeout_ms` has passed, and answers:
+A negative `max_messages` or either field above its limit returns 400. An oversized
+body returns 413. A valid call joins the group and gathers messages until it has
+`max_messages` or `timeout_ms` has passed.
 
 ```json
 {"data": [
@@ -242,6 +245,8 @@ The client sends:
 - The Event Gateway applies `WEBSOCKET_MAX_MESSAGE_BYTES` to the entire incoming JSON
   message, including its envelope, even across multiple frames. The default is 1 MiB.
   Set a value from 1 KiB to 64 MiB. Larger messages close the connection with code 1009.
+- Send one UTF-8 JSON object per message. Malformed JSON or invalid UTF-8 closes the
+  connection with code 1007.
 - The server pings every 30 seconds at the WebSocket level and closes a connection that
   does not answer.
 
@@ -415,9 +420,9 @@ everything and filter in your endpoint.
 ## Schema validation
 
 An Event API can check REST and WebSocket publishes against a **JSON Schema**. Turn on
-**Schema Validation**, then **Add Schema Version** with the schema. Each version is kept;
-the newest active one applies. A value that fails it answers **422** with the reason, and
-nothing is published.
+**Schema Validation**, then **Add Schema Version** with the schema. Each version is kept.
+The newest active one applies. If validation fails, nothing is published. REST produce
+returns **422**. WebSocket sends an `error` frame and keeps the session open.
 
 ```json
 {
@@ -435,22 +440,26 @@ written by native clients. Without an active schema, every value passes.
 
 ## Errors
 
-Every error answers JSON, with a stable code and a message for people:
+The Event Gateway returns HTTP errors for Event API requests as JSON, including errors
+during the WebSocket handshake. After the upgrade, a refused publish gets a
+[WebSocket `error` frame](#websocket).
 
 ```json
 {"error": {"code": "invalid_request", "message": "group_id is required"}}
 ```
 
-Rely on the status or the code; the message may change.
+Rely on the HTTP status or the code. The message may change.
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_request` | The body or an argument is invalid |
 | 401 | `unauthorized` | The Event API has access rules and the request has no authenticated consumer, or the request did not come through the gateway |
 | 403 | `forbidden` | The consumer has no rule on this Event API, or its rule does not allow this protocol; or the protocol is off |
-| 404 | `not_found` | No active Event API has this slug |
-| 413 | `payload_too_large` | The produce body is over the limit |
+| 404 | `not_found` | The route or Event API was not found |
+| 405 | `method_not_allowed` | The route does not accept this HTTP method |
+| 413 | `payload_too_large` | The REST produce or consume body is over its limit |
 | 422 | `schema_validation_failed` | The value fails the Event API's schema |
+| 426 | `upgrade_required` | The WebSocket endpoint needs an upgrade request |
 | 500 | `internal_error` | An error in the Event Gateway |
 | 502 | `broker_error` | The broker refused or could not be reached |
 | 503 | `unavailable` | The Event Gateway has not loaded its access rules yet (just after it starts, while PostgreSQL is unreachable) |

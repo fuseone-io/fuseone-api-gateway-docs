@@ -49,8 +49,8 @@ description: Securing Event APIs, designing topics and keys, writing readers and
 - **JSON values, with a version.** Every HTTP protocol carries JSON. Put a field such as
   `"schema": "order.v2"` in the value, and evolve it by adding fields.
 - **Validate what outsiders publish.** Turn on [schema validation](/event-gateway/protocols/#schema-validation)
-  on Event APIs that partners or devices produce to, so a bad payload answers 422 instead
-  of reaching every reader.
+  on Event APIs that partners or devices publish to. If a value fails validation,
+  REST produce returns 422 and WebSocket sends an `error` frame.
 - **Create topics and JetStream streams yourself**, with their retention, partitions and
   replicas, before you deploy. See [Kafka and NATS](/event-gateway/kafka-and-nats/).
 
