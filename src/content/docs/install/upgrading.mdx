@@ -187,3 +187,24 @@ instead of in memory.
   names or values, on create and update. Subscriptions already stored keep theirs.
 - The 000059 down script removes the new columns and the messages kept in them. Pending
   deliveries are then lost: let them finish first.
+
+## JetStream streams
+
+Migration 000060 adds the **Stream settings** of JetStream connections. From this release:
+
+- Producing to a subject without a stream creates the stream, instead of failing with
+  `502` until a reader connected.
+- The Event Gateway looks a subject's stream up by subject, so it also uses streams you
+  created under another name. Streams it created before keep their name and their groups.
+- On shared streams, give each subject a separate group prefix. The gateway only binds
+  to consumers with a single filter that exactly matches the Event API's subject.
+  Reconnect readers after moving a subject. Consumer positions belong to the old stream.
+- Check the [stream settings](/event-gateway/kafka-and-nats/#stream-settings) before
+  publishing. With **Interest**, a message published before any matching consumer exists
+  is acknowledged and immediately discarded.
+- A new group with `latest` starts with the messages produced after it, without the newest
+  stored one. Existing groups keep their position.
+- The admin API checks NATS subjects, and refuses REST produce on a subject with
+  wildcards. Event APIs already stored keep working; the check runs when you change their
+  subject, connection or REST produce.
+- The 000060 down script removes the settings; streams already created stay as they are.
