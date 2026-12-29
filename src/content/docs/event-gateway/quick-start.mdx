@@ -125,7 +125,7 @@ Publish from another terminal:
 curl -s -X POST http://localhost:9081/events/orders/produce \
   -H 'Content-Type: application/json' \
   -d '{"key": "order-42", "value": {"order_id": 42, "status": "paid"}}'
-# {"data":{"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05Z"}}
+# {"data":{"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05.120Z"}}
 ```
 
 The stream prints the message as a Server-Sent Event:
@@ -133,7 +133,7 @@ The stream prints the message as a Server-Sent Event:
 ```text
 id: 0-0
 event: message
-data: {"key":"order-42","offset":0,"partition":0,"timestamp":"2026-12-28T15:04:05Z","value":{"order_id":42,"status":"paid"}}
+data: {"key":"order-42","value":{"order_id":42,"status":"paid"},"partition":0,"offset":0,"timestamp":"2026-12-28T15:04:05.120Z"}
 ```
 
 Fetch messages with a REST consumer, as a batch job would:

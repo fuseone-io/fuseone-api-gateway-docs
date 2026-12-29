@@ -49,8 +49,8 @@ description: Securing Event APIs, designing topics and keys, writing readers and
 - **JSON values, with a version.** Every HTTP protocol carries JSON. Put a field such as
   `"schema": "order.v2"` in the value, and evolve it by adding fields.
 - **Validate what outsiders publish.** Turn on [schema validation](/event-gateway/protocols/#schema-validation)
-  on Event APIs that partners or devices produce to, so a bad payload answers 422 instead
-  of reaching every reader.
+  on Event APIs that partners or devices publish to. If a value fails validation,
+  REST produce returns 422 and WebSocket sends an `error` frame.
 - **Create topics and JetStream streams yourself**, with their retention, partitions and
   replicas, before you deploy. See [Kafka and NATS](/event-gateway/kafka-and-nats/).
 
@@ -162,10 +162,11 @@ The routes already contain the reference, so you can leave them in place.
 
 ### Settings
 
-Each setting is an environment variable, or the key in `config.yaml` written in lower case
-with a `.` after the section (`kafka.heartbeat_ms` for `KAFKA_HEARTBEAT_MS`). The
-environment wins over the file. The Event Gateway refuses to start with a value out of
-range, and names the variable.
+Set these values through environment variables or in `config.yaml`. Unless the table
+gives a different key, use lowercase and replace the first underscore with a dot.
+For example, `KAFKA_HEARTBEAT_MS` maps to `kafka.heartbeat_ms`. Environment variables
+take precedence. If a value is out of range, the Event Gateway refuses to start and
+names the variable.
 
 | Variable | Default | Range | Effect |
 | --- | --- | --- | --- |
@@ -178,6 +179,8 @@ range, and names the variable.
 | `KAFKA_HEARTBEAT_MS` | `3000` | 100 to one millisecond below the session timeout | Heartbeat interval of the Kafka consumer groups. Keep it at a third of the session timeout or less |
 | `KAFKA_MAX_MESSAGE_BYTES` | `1048576` | 1024 to 67108864 | Largest record batch a Kafka producer sends. Keep it within the topic's `max.message.bytes` |
 | `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
+| `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body |
+| `HTTP_MAX_CONSUME_MESSAGES` | `1000` | 1 to 10000 | Largest `max_messages` a [REST consume](/event-gateway/protocols/#rest-consume) call may ask for |
 
 `KAFKA_SSE_KEEPALIVE_MS` applies to SSE on both Kafka and NATS. The other `KAFKA_*`
 settings apply to Kafka connections only. These settings take effect at startup.

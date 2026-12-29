@@ -223,3 +223,30 @@ Migration 000060 adds the **Stream settings** of JetStream connections. From thi
   wildcards. Event APIs already stored keep working; the check runs when you change their
   subject, connection or REST produce.
 - The 000060 down script removes the settings; streams already created stay as they are.
+
+## One HTTP contract for Event API messages
+
+The Event Gateway now uses a common [message format](/event-gateway/protocols/#messages)
+and a new format for [HTTP errors](/event-gateway/protocols/#errors). This release
+has no migration. Update HTTP clients that rely on the old formats.
+
+- **REST consume** returns `value` as the JSON value, as SSE, WebSocket and webhooks
+  do. Before, it was a string to parse. Clients that call `JSON.parse(msg.value)` on an
+  object value must drop the call.
+- **HTTP errors** now use `{"error": {"code": "…", "message": "…"}}`. Before,
+  `error` was a string, often in a `text/plain` response. After a WebSocket upgrade,
+  a refused publish still returns a frame with `type: "error"` and a `message`.
+- **Timestamps** carry milliseconds: `2026-12-28T15:04:05.120Z`. JetStream messages carry
+  the time the stream stored them, instead of the time they were read.
+- **Values that are not JSON**, written by native clients, now reach SSE, WebSocket,
+  REST consume and webhooks as base64, with `"encoding": "base64"`. Before, webhooks
+  dropped them, and the streaming protocols sent invalid JSON or skipped them.
+  A zero-byte Kafka value arrives as an empty base64 string. A tombstone arrives as `null`.
+- **WebSocket** frames of type `message` and `published` always carry `partition` and
+  `offset`, including zero. Invalid UTF-8 closes the connection with code 1007.
+- **REST limits** apply to the entire request body. Produce defaults to 1 MiB and
+  consume has a fixed limit of 64 KiB. Both return `413` for an oversized body and
+  `400` for invalid UTF-8 or extra data after the JSON object, except whitespace.
+  REST consume takes `max_messages` (default 100, capped at the configured maximum,
+  normally 1000). A `timeout_ms` over 30000 returns `400`. The body field `max_bytes`,
+  which had no effect, is gone. See the [settings](/event-gateway/good-practices/#settings).
