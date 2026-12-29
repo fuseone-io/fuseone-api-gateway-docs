@@ -139,7 +139,7 @@ What the HTTP protocols promise, and what they do not:
 | **SSE, WebSocket, REST consume** (Kafka, JetStream) | **At least once up to the gateway write, with a named group.** The gateway acknowledges an SSE event or REST batch after flushing it, and a WebSocket message after writing it. A group may receive repeats. A successful write cannot confirm that the application received or processed a message. Without a group, each connection has a group of its own, and nothing resumes |
 | **NATS Core** | At most once: only connected readers get a message |
 | **Webhooks** | At most once per subscription: after the last failed attempt, or while the circuit is open, the message is not sent again |
-| **Order** | Kept per partition for SSE, WebSocket and REST consume on Kafka. JetStream sends messages that come back to a group after the new ones, so after a reconnection they can arrive out of order. Webhook deliveries run concurrently and can arrive out of order |
+| **Order** | Kafka preserves order within a partition for SSE, WebSocket and REST consume. JetStream can redeliver a message before or after newer messages. Webhook deliveries run concurrently and can arrive out of order |
 
 The HTTP protocols suit live views, notifications and integrations that tolerate a gap or
 can catch up from a source of truth. A service that must process every message exactly
