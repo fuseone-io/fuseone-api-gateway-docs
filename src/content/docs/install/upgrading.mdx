@@ -92,6 +92,10 @@ and webhook signing secrets when it starts, rows stored in clear included.
 The Event Gateway reads a NATS connection's **Credentials File** as the `.creds` file's
 content, in memory, no longer as a path in its container.
 
+- Finish upgrading every Event Gateway replica before you paste the contents: older
+  replicas read the field as a path. While both run, a connection that stores a path
+  works only on the older replicas, and one with the content only on the new ones. Plan a
+  maintenance window for the connections that still use a path.
 - A connection that stored a path needs the file's content pasted under **Event Gateway** →
   **Manage Connections**. Until then the Event Gateway does not connect through it, and the error
   says what is expected. The mounted file can go once every connection has its content.
