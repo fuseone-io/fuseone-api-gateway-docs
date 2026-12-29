@@ -196,6 +196,12 @@ Migration 000060 adds the **Stream settings** of JetStream connections. From thi
   `502` until a reader connected.
 - The Event Gateway looks a subject's stream up by subject, so it also uses streams you
   created under another name. Streams it created before keep their name and their groups.
+- On shared streams, give each subject a separate group prefix. The gateway only binds
+  to consumers with a single filter that exactly matches the Event API's subject.
+  Reconnect readers after moving a subject. Consumer positions belong to the old stream.
+- Check the [stream settings](/event-gateway/kafka-and-nats/#stream-settings) before
+  publishing. With **Interest**, a message published before any matching consumer exists
+  is acknowledged and immediately discarded.
 - A new group with `latest` starts with the messages produced after it, without the newest
   stored one. Existing groups keep their position.
 - The admin API checks NATS subjects, and refuses REST produce on a subject with

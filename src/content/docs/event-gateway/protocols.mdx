@@ -153,10 +153,10 @@ has `max_messages` or `timeout_ms` has passed, and answers:
 - `value` is the JSON value itself, as in the other protocols.
 - A call usually lasts the whole `timeout_ms`, joining the group included. Keep it well
   under the gateway's upstream timeout, 60 seconds by default.
-- The Event Gateway commits a batch after it writes and flushes the response. A reported
-  write or flush failure leaves the batch uncommitted. A successful flush cannot confirm
-  receipt by the application. Record or process the response before the next call. See
-  [delivery guarantees](/event-gateway/kafka-and-nats/#delivery-guarantees).
+- On Kafka and JetStream, the Event Gateway commits a batch after it writes and flushes
+  the response. A write or flush error leaves the batch uncommitted. A successful flush
+  cannot confirm receipt by the application. Record or process the response before the
+  next call. See [delivery guarantees](/event-gateway/kafka-and-nats/#delivery-guarantees).
 - On NATS Core, a call only sees messages published while it waits.
 
 ## Server-Sent Events
@@ -180,9 +180,10 @@ data: {"key":"order-42","value":{"order_id":42,"status":"paid"},"partition":0,"o
 - A comment line, `: keepalive`, goes every 15 seconds, so proxies keep the stream open.
 - Connections that share a `group` **share** the messages: each message goes to one of
   them. Give each reader that needs every message its own group.
-- Reconnect with the same `group` to resume. On Kafka, `Last-Event-ID` lets the gateway
-  skip events through that offset in that partition. JetStream can redeliver out of
-  order, so the gateway forwards earlier sequences too. Deduplicate them in the reader.
+- On Kafka and JetStream, reconnect with the same `group` to resume. On Kafka,
+  `Last-Event-ID` lets the gateway skip events through that offset in that partition.
+  JetStream can redeliver out of order, so the gateway forwards earlier sequences too.
+  Deduplicate them in the reader. NATS Core has no replay.
 
 ```js
 const stream = new EventSource("/events/orders/stream?group=ops-dashboard");
@@ -239,11 +240,11 @@ ws.onopen = () => ws.send(JSON.stringify({ action: "publish", value: { text: "he
 
 ## Webhooks
 
-With **Webhook** on, the Event Gateway consumes the topic and posts each message to every
-active webhook subscription of the Event API. Each message is first recorded in the
-delivery log, one delivery per subscription, and only then acknowledged; senders on every
-replica post the recorded deliveries. A delivery survives a restart and is sent at least
-once.
+With **Webhook** on, the Event Gateway records one delivery for each active subscription
+whose filter accepts the message. On Kafka and JetStream it acknowledges the message
+only after saving those deliveries. NATS Core cannot replay a message lost before that
+write. Once saved, a delivery survives a restart. Senders on every replica pick up due
+deliveries. An open circuit or a paused subscription can skip a delivery before any POST.
 
 <Image src={webhooks} alt="The Event API's webhook consumer reads the topic; each message that passes a subscription's filter is recorded in the delivery log in PostgreSQL; senders on every replica post the due deliveries to your URL, skipping them while the circuit is open; on an error a delivery is retried after 10, 30 and 90 seconds" />
 
@@ -261,14 +262,17 @@ Add them on the Event API's page, under **Webhook Subscriptions**, or with the a
 | `headers` | none | Extra headers on each delivery, such as an `Authorization` your endpoint expects (below) |
 | `retry_policy` | `{"max_attempts": 4, "backoff_seconds": [10, 30, 90]}` | Attempts in all, and the waits between them (below) |
 | `ordered` | `false` | Sends one message at a time per message key (below) |
-| `is_active` | `true` | Messages that arrive while it is off are recorded as skipped |
+| `is_active` | `true` | The gateway creates deliveries only for active subscriptions. If a sender finds the subscription paused, it marks the pending delivery `skipped` with reason `subscription_inactive` |
 
-A new subscription receives the messages that arrive after it is added, not older ones.
+The gateway checks subscriptions when it consumes a message. This can include older
+messages when the consumer reads a backlog. Adding a subscription never copies existing
+delivery log entries to it.
 
-`headers` holds up to 32 headers. The Event Gateway sets `Content-Type`, `User-Agent`,
-`X-Delivery-ID`, `X-Event-API-ID` and `X-Webhook-Signature-256` itself, and HTTP sets
-`Host`, `Content-Length` and the connection headers: those names are refused, and so are
-values with line breaks or other control characters, or over 4096 characters.
+`headers` holds up to 32 headers. Each name can be up to 256 bytes and appears once,
+regardless of case. The gateway reserves `Content-Type`, `User-Agent`, `X-Delivery-ID`,
+`X-Event-API-ID`, `X-Webhook-Signature-256`, `Host`, `Content-Length`, connection headers
+and names starting with `Proxy-`. Each value is a string of up to 4096 bytes, without
+leading or trailing whitespace. The only control character allowed is an inner tab.
 
 ### The request
 
@@ -328,6 +332,8 @@ def orders():
 
 - A delivery succeeds on any `2xx` answer within 30 seconds. Anything else, a timeout or a
   connection error, fails the attempt.
+- Redirects are not followed: a `3xx` answer fails the attempt. Give the subscription the
+  endpoint's final URL.
 - `max_attempts` counts every attempt, the first included, from 1 to 20. The wait before
   retry *n* is `backoff_seconds[n-1]`, the last value repeating when the list is shorter:
   1 to 20 waits, each from 1 to 86400 seconds. With the default policy: an attempt,
@@ -361,12 +367,13 @@ The **Delivery Log** of each subscription lists each message's delivery:
 | `pending` | Waiting for its first attempt or its next one |
 | `success` | Your endpoint answered `2xx` |
 | `failed` | All attempts failed; the last HTTP status and error are shown |
-| `skipped` | Not sent, with the reason: `subscription_inactive` or `circuit_open` |
+| `skipped` | The sender skipped this attempt because of `subscription_inactive`, `circuit_open` or a missing body during an upgrade (`no_payload`) |
 
-**Retry** sends a failed or skipped delivery again, with the policy's attempts anew (on an
-ordered subscription, before the later messages of its key). Deliveries recorded before
-the upgrade to this version did not keep their message and show `no_payload`: they cannot
-be retried.
+**Retry** queues a failed or skipped delivery again if its body is available. It resets
+the attempt count. On an ordered subscription, a manual retry waits for the delivery
+already in progress for its key, including that delivery's automatic retries. It then
+keeps its original position among the remaining pending deliveries. Rows marked
+`no_payload` have no body to retry.
 
 The delivery log keeps the message of each pending, failed or skipped delivery, and drops
 it once delivered. Finished deliveries are deleted after 7 days; set
