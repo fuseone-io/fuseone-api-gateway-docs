@@ -16,7 +16,7 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   to each Event API: a partner that only reads gets **Can Stream**, a device that only sends
   gets **Can Produce**.
 - **Keep the two secrets apart.** The gateway key opens the Event APIs and the internal
-  token opens the operational endpoints (metrics, consumer groups, reload). The Event
+  token opens the operational endpoints (consumer groups, reload). The Event
   Gateway refuses to start when they are the same.
 - **Let only the gateway reach the Event Gateway.** Clients go through the API Gateway,
   where authentication and limits run. Each Event API route sends the key in
@@ -24,8 +24,9 @@ description: Securing Event APIs, designing topics and keys, writing readers and
   it with `openssl rand -hex 32`, keep it in a secret store, and set the same value on the
   Event Gateway and on every data plane. Keep port 8090 off the internet and off shared
   networks as well: in Kubernetes, a NetworkPolicy that admits the gateway's and the backend's pods
-  only (the backend reads metrics and consumer groups from it); with Compose, do not publish
-  the port outside the host.
+  only (the backend reads consumer groups from it); with Compose, do not publish
+  the port outside the host. The [metrics](#metrics-logs-and-traces) port, 9464, has no
+  authentication: admit Prometheus only.
 - **Limit producers and connections.** [`limit-count`](/plugins/limit-count/) or
   [`limit-req`](/plugins/limit-req/) per consumer (`"key": "consumer_name"`) on produce routes, and
   [`limit-conn`](/plugins/limit-conn/) on stream and WebSocket routes, where each connection
@@ -148,10 +149,12 @@ The routes already contain the reference, so you can leave them in place.
   Container
   images run `event-gateway healthcheck`, which checks `/health`. Watch the brokers with
   their own monitoring too.
-- **Metrics.** Each Event API's page charts produced and consumed messages, open SSE and
-  WebSocket connections, produce latency and webhook results, sampled every minute. With
-  several replicas those charts show part of the traffic. For totals, use the gateway's
-  [metrics](/observability/) of the Event API's routes, and your brokers' metrics for lag.
+- **Metrics.** Each Event API's page summarizes the last 24 hours across replicas.
+  It shows REST produce and consume activity, average produce latency, peak SSE and
+  WebSocket connections sampled by the minute, and webhook results.
+  Scrape each replica with Prometheus for alerts and dashboards (see
+  [metrics, logs and traces](#metrics-logs-and-traces)), and watch your brokers' own
+  metrics for lag.
 - **Connections.** Changes apply on every replica without a restart, and end the sessions
   open on the connection. See
   [Kafka and NATS](/event-gateway/kafka-and-nats/#changing-a-connection).
@@ -186,6 +189,76 @@ permissions and the active schema on each publish.
 - **Deleting** an Event API removes its routes in every environment, then the Event API.
   A connection that Event APIs use is not deleted: the answer, 409, names them.
 
+### Metrics, logs and traces
+
+**Prometheus.** Each replica serves `/metrics` on a listener of its own, `METRICS_PORT`
+(9464). It has no authentication and the gateway does not publish it. The Helm chart adds
+the `prometheus.io/*` annotations to the pods and a `metrics` port to a `ClusterIP` Service.
+Reading the counters never resets them. Every series carries `event_api_id`.
+
+| Family | Type | Counts |
+| --- | --- | --- |
+| `fuseone_event_gateway_produce_requests_total` | counter | REST produce requests sent to the broker |
+| `fuseone_event_gateway_produce_errors_total` | counter | REST produce requests the broker refused or did not answer |
+| `fuseone_event_gateway_produce_duration_seconds` | histogram | Time the broker took to answer a REST produce request |
+| `fuseone_event_gateway_consume_requests_total` | counter | REST consume responses flushed successfully |
+| `fuseone_event_gateway_consume_messages_total` | counter | Messages in those responses, even if the subsequent broker commit fails |
+| `fuseone_event_gateway_sse_sessions` | gauge | SSE streams open now |
+| `fuseone_event_gateway_sse_sessions_total` | counter | SSE streams opened |
+| `fuseone_event_gateway_sse_messages_total` | counter | Messages sent on SSE streams |
+| `fuseone_event_gateway_websocket_sessions` | gauge | WebSocket sessions open now |
+| `fuseone_event_gateway_websocket_sessions_total` | counter | WebSocket sessions opened |
+| `fuseone_event_gateway_websocket_messages_total` | counter | WebSocket messages by `direction`: `in`, published by clients; `out`, delivered to them |
+| `fuseone_event_gateway_webhook_deliveries_total` | counter | Webhook deliveries finished, by `result`: `delivered`, or `failed` after the last attempt |
+| `fuseone_event_gateway_webhook_attempt_duration_seconds` | histogram | Time a webhook endpoint took to answer an attempt |
+| `fuseone_event_gateway_broker_errors_total` | counter | Broker failures by `operation`: `publish` (REST produce, WebSocket publish), `fetch` (REST consume), `subscribe` (SSE, WebSocket) |
+| `fuseone_event_gateway_event_api_info` | gauge | 1 for each active Event API loaded on the replica, including those still waiting for a provider, with its slug in `event_api` and the broker type in `connection_type` |
+
+Requests refused before the broker (validation, access rules) are not in these families:
+the gateway's [metrics](/observability/) of the Event API's routes count them. The
+histograms' buckets run from 1 ms to 10 s. Join `event_api_info` to see the slug:
+
+```promql
+sum by (event_api) (
+  rate(fuseone_event_gateway_produce_requests_total[5m])
+  * on (job, instance, event_api_id) group_left (event_api) fuseone_event_gateway_event_api_info
+)
+```
+
+Each replica exposes its own `event_api_info`, so the join matches on `job` and
+`instance` too, the labels Prometheus gives each scraped target. On `event_api_id`
+alone, two replicas make the query fail with duplicate series.
+
+**The console's summary.** Each minute, every replica writes its counters and open
+session counts to PostgreSQL. Give each running replica a distinct `METRICS_INSTANCE`.
+It defaults to the host name, usually the pod name in Kubernetes. Reusing a name in
+the same minute adds the counters but replaces the session counts. The console sums
+the replicas' session counts for each minute and shows the highest sum for each protocol.
+The samples stay `METRICS_RETENTION_DAYS` days.
+
+After a failed write, the replica keeps the counter changes in memory until the next
+successful write. It samples open sessions again at that point. A graceful shutdown
+attempts a final write. A crash or a failed final write can lose pending counts.
+
+**Access logs.** A `request` line per request carries `request_id`, `method`, `route`,
+`path` (without the query string), `status`, `bytes`, `duration` and `remote_ip`.
+The line includes `trace_id` when a valid trace context is available, and `span_id`
+when the server span is recorded. 5xx answers log at warn level. The probes
+`GET /health` and `GET /health/live` skip logging and tracing. An SSE stream or a WebSocket
+session logs when it ends, with its duration. The Event Gateway keeps the gateway's
+`X-Request-ID` when it is at most 128 printable ASCII characters without spaces. Otherwise
+it makes a new one. `LOG_ACCESS=false` turns the lines off.
+
+**Traces.** The server span continues the gateway's `traceparent`. REST produce and
+consume add a child span around the broker call, `send <topic>` and `receive <topic>`
+respectively. To export spans over OTLP/HTTP, set `OTEL_EXPORTER_OTLP_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Setting `OTEL_SDK_DISABLED=true` disables recording
+and export even with an endpoint. The SDK also reads
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER` and `OTEL_SERVICE_NAME`
+(`fuseone-event-gateway` by default). By default the Event Gateway follows the gateway's
+sampling decision. In Helm, set them in `eventGateway.extraEnv`. Without an endpoint
+nothing is recorded or sent.
+
 ### Settings
 
 Set these values through environment variables or in `config.yaml`. Unless the table
@@ -207,6 +280,10 @@ names the variable.
 | `WEBHOOK_DELIVERY_RETENTION_DAYS` | `7` | 1 to 365 | Days a finished webhook delivery stays in the [delivery log](/event-gateway/protocols/#the-delivery-log) |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | 1024 to 67108864 | Largest [REST produce](/event-gateway/protocols/#rest-produce) body |
 | `HTTP_MAX_CONSUME_MESSAGES` | `1000` | 1 to 10000 | Largest `max_messages` a [REST consume](/event-gateway/protocols/#rest-consume) call may ask for |
+| `METRICS_PORT` | `9464` | 0 to 65535, not `SERVER_PORT` | Port of the [Prometheus metrics](#metrics-logs-and-traces); `0` turns the listener off |
+| `METRICS_RETENTION_DAYS` | `30` | 1 to 365 | Days the console's per-minute samples stay |
+| `METRICS_INSTANCE` | the host name | up to 253 bytes | Name of this replica's samples |
+| `LOG_ACCESS` | `true` | | A log line per request |
 
 `KAFKA_SSE_KEEPALIVE_MS` applies to SSE on both Kafka and NATS. The other `KAFKA_*`
 settings apply to Kafka connections only. These settings take effect at startup.

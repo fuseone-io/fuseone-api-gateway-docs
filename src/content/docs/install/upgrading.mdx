@@ -56,7 +56,7 @@ plugins.
 ## Event Gateway internal token
 
 The Event Gateway no longer starts without `FUSEONE_EVENT_GATEWAY_INTERNAL_TOKEN`, the
-token the backend sends to its operational endpoints (metrics, consumer groups).
+token the backend sends to its operational endpoints (consumer groups, reload).
 
 - **Helm**: nothing to set. The chart generates the token for the backend and the Event
   Gateway, and keeps it on later upgrades. With a GitOps controller that renders without
@@ -287,3 +287,23 @@ ORDER BY a.slug, e.slug, r.resource_id;
   and keeps one deployment per Event API: the default environment's, or the latest.
 - The admin API's Event API answer has `deployments` in place of `route_ids`,
   `deployed_at` and `deployed_by`. The next release drops those columns.
+
+## Event Gateway metrics from every replica
+
+Each Event Gateway replica now writes its own counts to PostgreSQL every minute, and the
+console adds them up. Before, the backend read one replica a minute, so with several
+replicas the charts showed part of the traffic. See
+[metrics, logs and traces](/event-gateway/good-practices/#metrics-logs-and-traces).
+
+- Migration 000062 gives each replica its own row per minute, and keeps the samples
+  already written. Upgrade the backend first. It stops scraping older replicas, so the
+  rollout can leave gaps in the console. If a new replica starts before the migration,
+  its writes fail. Pending counters survive in memory only while that process runs.
+- The backend no longer reads `/internal/metrics`, which the Event Gateway no longer
+  serves. Prometheus metrics are on port 9464, without authentication: keep it private,
+  and let your NetworkPolicies admit Prometheus to it. `METRICS_PORT=0` turns the listener
+  off.
+- Every replica deletes expired samples at startup and hourly. To keep more than
+  30 days of history, set `METRICS_RETENTION_DAYS` on **all replicas before startup**.
+- Access logs are on by default except for health probes. `LOG_ACCESS=false` turns them
+  off. To export traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.
