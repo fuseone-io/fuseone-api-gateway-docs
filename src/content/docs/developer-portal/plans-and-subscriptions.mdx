@@ -1,0 +1,205 @@
+---
+title: Plans and subscriptions
+description: How plans set the limits of an API's consumers, how a subscription asks for a plan, how it is approved, and how a developer portal subscription gets its own API key, valid on one API only.
+---
+
+A **plan** is a named set of policies, usually rate limits and quotas, that applies to
+the consumers that are members of it. A **subscription** asks for a plan on one API. An
+administrator approves it in the console. Subscriptions come from two places:
+
+- **The developer portal.** A developer picks one of the plans an API offers. Once the
+  subscription is approved, the developer issues an API key. The key works on that API
+  only, with that plan's limits.
+- **The console.** An operator subscribes an existing application (a consumer). The
+  approved subscription makes the application a member of the plan.
+
+## Before you start
+
+The developer portal flow needs all of these:
+
+- **The API's routes authenticate with [key-auth](/plugins/key-auth/).** A portal key is a
+  `key-auth` credential. Nothing adds the plugin for you, so a route without `key-auth`
+  accepts no portal key.
+- **The API is published** in at least one environment, with a service. A key works only
+  in the environments where the API is deployed.
+- **Each plan exists in every environment** the API is published to.
+- **A stable `secrets.encryption_key`** (`SECRET_ENCRYPTION_KEY`). Portal keys are stored
+  sealed with it. If it is empty, the JWT secret is used instead. Changing it afterwards
+  makes the stored keys unreadable, and their consumers are removed. Developers then
+  have to issue new keys.
+- **Data planes on a current fuseone-gw.** The data plane is what restricts a portal key
+  to its own API. Upgrade every gateway before you let developers issue keys.
+
+## Plans
+
+A plan is a **consumer group**. Create it in the console under **Plans**, one per
+environment, with the same id everywhere. The id may use letters, digits, `-` and `_`.
+The plan holds a description and plugins, usually [limit-req](/plugins/limit-req/),
+[limit-count](/plugins/limit-count/) and [limit-conn](/plugins/limit-conn/).
+
+A plan's plugins apply after a route's authentication plugin identifies the consumer.
+They are merged over the route's plugins: for a plugin configured in both places, the
+plan's configuration wins. If a consumer names a plan that does not exist in an
+environment, its requests there are refused with 503.
+
+A plan cannot be deleted while a consumer is still a member. Move the members to another
+plan, or end their subscriptions, first.
+
+### What the portal shows of a plan
+
+The portal shows each plan's name, its description and up to three figures, read from
+its plugins:
+
+| Portal figure | Read from |
+|---|---|
+| Rate limit (requests per second) | `limit-req` `rate`, or `limit-count` with `time_window: 1` |
+| Daily quota | `limit-count` with `time_window: 86400` |
+| Monthly quota | `limit-count` with a `time_window` of 28 to 31 days |
+
+A plan has one `limit-count`, so it shows a daily quota or a monthly quota, not both.
+Other windows, `rules`, `burst` and `limit-conn` still apply at the gateway. The portal
+does not show them and says "not specified" instead.
+
+### Whose requests a limit counts
+
+`limit-req` and `limit-count` count by `key`, which is `remote_addr` (the client's IP
+address) unless you set it. A plan's counter is shared by every route its members reach.
+To give each consumer its own allowance, set `"key": "consumer_name"` in the plan's
+plugin:
+
+```json
+{
+  "limit-count": {
+    "count": 10000,
+    "time_window": 86400,
+    "key": "consumer_name",
+    "rejected_code": 429
+  }
+}
+```
+
+With the default `policy: local`, each gateway instance counts in its own memory. Use a
+Redis policy to share the counters between instances. See
+[limit-count](/plugins/limit-count/).
+
+## Offering plans on an API
+
+In the console, open the API and choose **Portal**, which opens **Developer Portal
+Settings**. Check the plans the API offers on the portal. The numbers next to them set the order in which the portal lists
+them. Changing the offered plans needs the `apis:write` permission.
+
+Every plan you offer must exist as a consumer group in each environment the API is
+published to. If the API is not published yet, the plan must exist in the default
+environment. Otherwise the change is refused. The dialog marks offered plans that are
+missing from the current environment.
+
+The portal reads plan descriptions and limits from one environment. That is the default
+environment if the API is published there or nowhere. Otherwise it is the first
+environment the API is published to.
+
+An API without offered plans shows "No plans are currently available for this API", and
+developers cannot subscribe to it. The portal catalog lists only APIs that are visible on
+the portal and in the `active` lifecycle status.
+
+## Subscription lifecycle
+
+| Status | Meaning |
+|---|---|
+| `pending` | Waiting for an administrator. Every new subscription starts here. |
+| `active` | Approved. The plan applies. |
+| `suspended` | Temporarily stopped. It can be reactivated. |
+| `revoked` | Ended, or rejected while pending. It cannot be reactivated. |
+
+Administrators change a subscription's status in the console, on the API's
+**Subscribers** page:
+
+| Action | From | To |
+|---|---|---|
+| Approve | `pending` | `active` |
+| Reject | `pending` | `revoked` |
+| Suspend | `active` | `suspended` |
+| Reactivate | `suspended` | `active` |
+| Revoke | `active` or `suspended` | `revoked` |
+
+Reading subscriptions needs `consumers:read`. Creating them and changing their status
+needs `consumers:write`. Approval is always manual. There is no automatic approval.
+
+A status change applies to every environment the API is published to. If an environment
+cannot be updated at once, the console says so, and the backend retries every minute.
+
+Developers cannot cancel a subscription or change its plan. To move a developer to
+another plan, revoke the subscription. The developer can then subscribe again with the
+new plan.
+
+## Developer portal subscriptions
+
+A developer signs in to the portal, opens an API and picks one of its plans. The request
+starts as `pending`. A developer has one open subscription per API: a pending, active or
+suspended one blocks a second, and a revoked one does not.
+
+When an administrator approves or reactivates a portal subscription, the plan must still
+be offered by the API and exist in each environment it is published to. The developer's
+account must also still be active.
+
+### The subscription's own consumer and key
+
+Each portal subscription has its own consumer, `dev-<subscription id>`. It is a member of
+the plan and bound to the API's service. On routes of any other API, the gateway refuses
+its key with 403 "The consumer is not allowed on this API".
+
+Once the subscription is `active`, the developer issues a key on the portal's **API Keys**
+page:
+
+- The key is shown **once**. It is not stored in readable form, and the portal shows only
+  when it was issued.
+- The developer sends it like any `key-auth` key, by default in the `apikey` header.
+- **Rotate** issues a new key. The old one stops working as each environment is updated.
+- If an environment could not be updated yet, the portal says so when it shows the key.
+  The backend retries every minute.
+
+These consumers are managed by their subscription. The console does not let you edit or
+delete them directly: suspend or revoke the subscription instead.
+
+### What changes a portal key
+
+| Event | Effect |
+|---|---|
+| Subscription suspended | The key stops working, but is kept. It works again on reactivation. |
+| Subscription revoked | The key is deleted. A new subscription needs a new key. |
+| API published to another environment, moved or redeployed | The key is written to the new environment on deploy. |
+| Developer account disabled | Active subscriptions become `suspended` and every key is deleted. Enabling the account again restores nothing: reactivate the subscriptions, and the developer issues new keys. |
+| Developer account deleted | Its portal subscriptions become `revoked`. |
+
+## Console subscriptions
+
+A console subscription names an existing application (consumer) and, usually, a plan.
+When it is approved, the application becomes a member of the plan in each environment
+the API is published to. If the API is not published anywhere, that is the default
+environment. A console subscription adds no credentials. The application keeps the ones
+it already has.
+
+- **The plan applies to the whole application**, on every route it reaches, not only on
+  that API.
+- **With several active subscriptions** in one environment, the most recently approved
+  one sets the plan.
+- **A plan set by hand is kept.** If the application already belongs to a plan you set
+  in its settings, a subscription does not replace it. The console warns you. Suspending
+  or revoking a subscription never removes a plan set by hand.
+- **A subscription does not control access.** Suspending or revoking it removes the plan,
+  but the application can still call the API with its own credentials. Use the route's
+  authentication and access plugins, such as
+  [consumer-restriction](/plugins/consumer-restriction/), to decide who may call it.
+- **Without a plan**, a console subscription records the request and changes nothing at
+  the gateway.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| A developer cannot subscribe: "choose one of the plans the API offers" | The API offers no plans on the portal. |
+| Offering a plan is refused: "the plan does not exist in an environment the API is published to" | Create the consumer group with the same id in that environment. |
+| A portal key gets 401 | The route has no `key-auth`, the subscription is not active, or the key was rotated. |
+| A portal key gets 403 "The consumer is not allowed on this API" | The key belongs to another API's subscription. |
+| Requests of a plan's members get 503 | The plan's consumer group is missing in that environment. |
+| A plan's limit is reached sooner than expected | Members share the counter by client IP or across routes. Set `key` to `consumer_name`. |
+| The issued key lists pending environments | An environment could not be updated yet. It is retried every minute. Check that the plan exists there. |
