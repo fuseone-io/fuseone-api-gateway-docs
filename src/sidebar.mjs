@@ -10,6 +10,7 @@ export const sidebar = [
   },
   {
     label: "Install",
+    collapsed: true,
     items: [
       { label: "Docker Compose", slug: "install/docker-compose" },
       { label: "Install with Helm", slug: "install/helm" },
@@ -18,6 +19,7 @@ export const sidebar = [
   },
   {
     label: "Gateway",
+    collapsed: true,
     items: [
       { label: "Overview", slug: "fuseone-gw" },
       { label: "Supported plugins", slug: "fuseone-gw/plugins" },
@@ -34,6 +36,7 @@ export const sidebar = [
   },
   {
     label: "Plugins",
+    collapsed: true,
     items: [
       { label: "Overview", slug: "plugins" },
       {
@@ -152,6 +155,7 @@ export const sidebar = [
   },
   {
     label: "AI gateway",
+    collapsed: true,
     items: [
       { label: "What is the AI gateway?", slug: "ai-gateway" },
       { label: "Quick start", slug: "ai-gateway/quick-start" },
@@ -164,6 +168,7 @@ export const sidebar = [
   },
   {
     label: "Event Gateway",
+    collapsed: true,
     items: [
       { label: "What is the Event Gateway?", slug: "event-gateway" },
       { label: "Quick start", slug: "event-gateway/quick-start" },
@@ -174,7 +179,15 @@ export const sidebar = [
     ],
   },
   {
+    label: "Developer portal",
+    collapsed: true,
+    items: [
+      { label: "Plans and subscriptions", slug: "developer-portal/plans-and-subscriptions" },
+    ],
+  },
+  {
     label: "Observability",
+    collapsed: true,
     items: [
       { label: "Traces, metrics and logs", slug: "observability" },
       { label: "Syslog logging", slug: "fuseone-gw/syslog" },
@@ -183,6 +196,7 @@ export const sidebar = [
   },
   {
     label: "Security",
+    collapsed: true,
     items: [
       { label: "Secure deployment model", slug: "security/deployment-model" },
       { label: "Hardening checklist", slug: "security/hardening" },
