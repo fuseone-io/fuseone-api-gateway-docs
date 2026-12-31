@@ -1,0 +1,100 @@
+---
+title: Admin API
+description: The versioned admin API under /api/v1 for pipelines, Terraform and scripts, held to an OpenAPI 3.1 contract.
+---
+
+The admin API manages the platform from automation: CI/CD pipelines, Terraform,
+scripts and other tools. Version 1 is served under `/api/v1`. The backend checks itself
+against the contract in its tests.
+
+- **Contract.** The backend serves its OpenAPI 3.1 document at `/api/v1/openapi.yaml`.
+  No credentials are needed to read it. Generate clients from it or load it into an API
+  tool.
+- **Console paths.** The console uses its own `/api` paths. They are not part of the
+  contract and can change between releases. Automation should use `/api/v1`.
+
+```sh
+curl -s http://localhost:8080/api/v1/openapi.yaml -o fuseone-admin-v1.yaml
+```
+
+## Authentication
+
+Every operation except the contract itself needs a bearer token:
+
+```http
+Authorization: Bearer fogw_...
+```
+
+The token is either a console session or an [API token](/admin-api/api-tokens/).
+
+- **Console session.** A console sign-in returns an `access_token`. Use it for
+  interactive work.
+- **API token.** Automation should use an API token rather than a person's password.
+  - A **personal token** acts on behalf of a person, for example for a tool on that
+    person's machine.
+  - A [service account](/admin-api/service-accounts/) token belongs to no person. Use one
+    for pipelines that must keep working after someone leaves.
+
+`GET /api/v1/auth/me` returns who the credentials act as. It answers with `kind`
+(`person` or `service`), and `permissions` lists what this request can do.
+
+## Permissions
+
+Each operation in the contract states what it needs:
+
+| Contract field | Meaning |
+|---|---|
+| `x-fuseone-permission` | The permission needed, `{resource}:read` or `{resource}:write`, for example `routes:write` or `apis:read`. |
+| `x-fuseone-access: public` | No credentials needed. |
+| `x-fuseone-access: authenticated` | Any valid credentials. |
+| `x-fuseone-access: session` | A console session. API tokens are refused. |
+| `x-fuseone-session-required: true` | A console session in addition to the permission. |
+| `x-fuseone-person-required: true` | A person's session or personal token. Service account tokens are refused with 403. |
+
+Some operations always need a person in the console:
+- creating API tokens;
+- managing service accounts and their tokens;
+- changing one's own profile, password or second factor.
+
+An API token can never issue another token.
+
+## Environments
+
+Gateway resources and deployments belong to an environment. Name it with the
+`X-Environment-ID` header:
+
+- **Without the header**, the default environment is used.
+- **A value that is not one UUID** (empty, repeated or malformed) is refused with 400.
+- **An environment that does not exist** is refused with 404. A request never falls back
+  to the default environment.
+
+API definitions are global. The header only selects the target of a deployment.
+
+```sh
+curl -s "$API/environments" -H "Authorization: Bearer $TOKEN"
+```
+
+## Errors
+
+Every error has the same shape:
+
+```json
+{ "error": { "code": "BAD_REQUEST", "message": "name must be a non-empty string" } }
+```
+
+- **A refusal (4xx)** says why in `message`.
+- **A server failure (5xx)** returns only its code. The details are in the backend's log.
+
+## Stability
+
+Within version 1, operations and fields are only added. None is removed or changes
+meaning. Clients must ignore fields they do not know. `info.version` in the contract
+tells you which additions the server has; version `1.1.0` adds
+[declarative writes](/admin-api/declarative-writes/).
+
+## Reference
+
+- [API tokens](/admin-api/api-tokens/): personal tokens for tools that act for you.
+- [Service accounts](/admin-api/service-accounts/): identities for automation.
+- [Declarative writes](/admin-api/declarative-writes/): apply the same desired state on
+  every run.

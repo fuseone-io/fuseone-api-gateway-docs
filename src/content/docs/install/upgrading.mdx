@@ -18,6 +18,22 @@ import { Steps } from "@astrojs/starlight/components";
   control plane restarts, and reconnect by themselves.
 - Pass the same `backend.secrets.gatewayConfigKey` to every `helm upgrade`.
 
+## API tokens, service accounts and the versioned admin API
+
+Migrations 000066 to 000068 add:
+- [API tokens](/admin-api/api-tokens/) and [service accounts](/admin-api/service-accounts/);
+- the record of what each data plane stream was sent and confirmed;
+- slugs for API definitions.
+
+The backend applies 000066 even on a database that already ran 000067.
+
+- **Automation.** Move scripts that sign in with a person's password to an API token,
+  and pipelines to a service account. Use the [versioned admin API](/admin-api/) under
+  `/api/v1`. The console's `/api` paths are not a stable contract.
+- **Repeated saves.** Saving a resource or an API definition without changing it no
+  longer creates an audit entry, moves the environment's revision or marks a deployed
+  API `out_of_sync`. Reports that counted those entries will see fewer of them.
+
 ## From a release with APISIX environments
 
 Earlier releases could run an environment on Apache APISIX, with its configuration in
