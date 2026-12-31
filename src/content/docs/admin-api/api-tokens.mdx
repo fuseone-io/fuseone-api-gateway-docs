@@ -3,7 +3,7 @@ title: API tokens
 description: Personal API tokens for tools that call the admin API on your behalf, with chosen permissions, an expiry and an audit trail.
 ---
 
-An **API token** lets a tool call the [admin API](/admin-api/) on behalf of a person. It
+A **personal API token** lets a tool call the [admin API](/admin-api/) on behalf of a person. It
 works without that person's password or second factor. Each token has:
 
 - a name;
@@ -24,11 +24,11 @@ instead. Its tokens keep working when people leave.
 </ol>
 
 Tokens are created in a console session. An API token cannot create tokens.
+Supply `TOKEN` from your secret store, then check the identity the tool will use.
 
 ```sh
-export API=http://localhost:8080/api/v1
-export TOKEN=fogw_...   # the token you copied
-curl -s "$API/auth/me" -H "Authorization: Bearer $TOKEN"
+API=http://localhost:8080/api/v1
+curl -fsS "$API/auth/me" -H "Authorization: Bearer ${TOKEN:?Set the token}"
 ```
 
 ## What a token can do
@@ -48,31 +48,35 @@ grants**:
   not work.
 - **A password reset does not revoke tokens.** Revoke them, or deactivate the user.
 
-Some operations always need a console session, whatever the token holds:
-- issuing tokens;
-- managing service accounts;
-- changing one's own profile, password or second factor;
-- the console's assistant.
+Some operations always need a console session, even with full access. These
+include issuing tokens, changing service accounts or revoking their tokens,
+changing your own profile, password or second factor, and using the console's
+assistant.
 
 ## Tokens of other people
 
 With `users:read` you can view another person's tokens. Choose **API tokens** on their
 row in **Settings → Users**.
 
-`users:write` lets you also:
-- issue a token for another person, with permissions you and their role both hold;
-- revoke their tokens.
+With `users:write` you can revoke another person's tokens. Issuing one also
+requires a console session. Each permission must be held by your session, your
+current role and the owner's current role.
+
+**Grant `users:write` with care.** It also authorizes managing users and roles
+and resetting passwords. Keep it out of tokens used only to publish APIs.
 
 ## Revoke a token
 
 Choose **Revoke** on the token. It stops working at once, and this cannot be undone.
-A tool can also revoke the token it is using:
+A tool can also revoke the personal token it is using. Set `TOKEN_ID` to that
+token's ID from `GET /api/v1/api-tokens`.
 
 ```sh
-curl -s -X DELETE "$API/api-tokens/$TOKEN_ID" -H "Authorization: Bearer $TOKEN"
+curl -fsS -X DELETE "$API/api-tokens/$TOKEN_ID" -H "Authorization: Bearer $TOKEN"
 ```
 
-Revoking a token that is already revoked returns it again.
+Repeating a revocation with a session or another authorized credential returns
+the revoked token's metadata. A revoked token can no longer authenticate.
 
 ## Status, last use and audit
 
@@ -84,11 +88,13 @@ The token list shows each token's:
 - last use and the address it came from. The last use is recorded at most once a minute
   per token.
 
-The secret is never shown again.
+**Active** means the token has yet to expire and has not been revoked. The owner
+must still be active and have the required permissions. The secret is never shown again.
 
-In the **Audit log**, an action taken with a token is recorded as its owner's. The
-entry is marked *Taken with the API token* followed by the token's name. Issuing and
-revoking tokens are recorded too.
+When an action is audited, the **Audit log** names the owner and marks the entry
+*Taken with the API token* followed by the token's name. Issuing and revoking
+tokens are recorded too. Audit entries are written asynchronously and may take
+a moment to appear.
 
 ## Good practice
 

@@ -14,7 +14,8 @@ against the contract in its tests.
   contract and can change between releases. Automation should use `/api/v1`.
 
 ```sh
-curl -s http://localhost:8080/api/v1/openapi.yaml -o fuseone-admin-v1.yaml
+API=http://localhost:8080/api/v1
+curl -fsS "$API/openapi.yaml" -o fuseone-admin-v1.yaml
 ```
 
 ## Authentication
@@ -29,7 +30,7 @@ The token is either a console session or an [API token](/admin-api/api-tokens/).
 
 - **Console session.** A console sign-in returns an `access_token`. Use it for
   interactive work.
-- **API token.** Automation should use an API token rather than a person's password.
+- **API token.** Give each automation tool an API token with the permissions it needs.
   - A **personal token** acts on behalf of a person, for example for a tool on that
     person's machine.
   - A [service account](/admin-api/service-accounts/) token belongs to no person. Use one
@@ -37,6 +38,8 @@ The token is either a console session or an [API token](/admin-api/api-tokens/).
 
 `GET /api/v1/auth/me` returns who the credentials act as. It answers with `kind`
 (`person` or `service`), and `permissions` lists what this request can do.
+For an active user's session, `api_token_grants` lists the permissions that the
+session and the user's current role share. With an API token this list is empty.
 
 ## Permissions
 
@@ -51,12 +54,11 @@ Each operation in the contract states what it needs:
 | `x-fuseone-session-required: true` | A console session in addition to the permission. |
 | `x-fuseone-person-required: true` | A person's session or personal token. Service account tokens are refused with 403. |
 
-Some operations always need a person in the console:
-- creating API tokens;
-- managing service accounts and their tokens;
-- changing one's own profile, password or second factor.
-
-An API token can never issue another token.
+Only a person with a console session can issue tokens, create or change service
+accounts, retire them or revoke their tokens. Reading service accounts and their
+token lists requires `service_accounts:read`. An API token with that permission can
+read those lists. The console also requires a session for changes to your own
+profile, password and second factor.
 
 ## Environments
 
@@ -68,10 +70,15 @@ Gateway resources and deployments belong to an environment. Name it with the
 - **An environment that does not exist** is refused with 404. A request never falls back
   to the default environment.
 
-API definitions are global. The header only selects the target of a deployment.
+API definitions are global. When deploying one, the header selects the target
+environment. Look up its ID before writing. Some HTTP clients, including `curl`,
+omit a header whose value is empty. Check that your variable holds the intended
+UUID before building the request.
+
+Set `API` to the base URL above and supply `TOKEN` from a secret store.
 
 ```sh
-curl -s "$API/environments" -H "Authorization: Bearer $TOKEN"
+curl -fsS "$API/environments" -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Errors
@@ -83,7 +90,8 @@ Every error has the same shape:
 ```
 
 - **A refusal (4xx)** says why in `message`.
-- **A server failure (5xx)** returns only its code. The details are in the backend's log.
+- **A server failure (5xx)** returns a code and a generic message. For example,
+  a 500 response includes `INTERNAL` and `Internal error`. The backend logs the details.
 
 ## Stability
 

@@ -4,7 +4,7 @@ description: Apply the same desired state on every pipeline run. Writes that cha
 ---
 
 A declarative client, such as a pipeline or Terraform, sends its whole desired state on
-every run. The admin API supports this without side effects:
+every run. The admin API supports repeated writes.
 
 - **IDs the client chooses.** Each resource is written under a key the client picks: an
   ID for a gateway resource, a slug for an API definition.
@@ -14,23 +14,27 @@ every run. The admin API supports this without side effects:
   audit log.
 - **Same key, one resource.** Clients that race on the same key end up with one resource.
 
-Each call is still checked against the credentials' current permissions.
+Each request must pass the permission checks. The examples use `API` for the base URL
+ending in `/api/v1`, `TOKEN` for a token supplied by your secret store and `ENV_ID` for
+the target environment UUID. The final script looks up that UUID itself.
 
 ## Gateway resources
 
 `PUT /api/v1/gateway/{kind}/{id}` creates the resource under `id`, or replaces it as a
 whole. It applies to routes, services, upstreams, consumers, consumer groups,
 certificates, plugin configs and stream routes, in the environment that
-`X-Environment-ID` names.
+`X-Environment-ID` names. For a consumer, use its username as the ID. The store
+checks references when it accepts a write. The data plane checks plugin configurations
+when it applies a revision, so a successful write alone cannot confirm activation.
 
 ```sh
-curl -s -X PUT "$API/gateway/upstreams/orders" \
-  -H "Authorization: Bearer $TOKEN" -H "X-Environment-ID: $ENV" \
+curl -fsS -X PUT "$API/gateway/upstreams/orders" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Environment-ID: ${ENV_ID:?Set the environment UUID}" \
   -H 'Content-Type: application/json' \
   -d '{"type":"roundrobin","nodes":{"orders.internal:8080":1}}'
 
-curl -s -X PUT "$API/gateway/routes/orders" \
-  -H "Authorization: Bearer $TOKEN" -H "X-Environment-ID: $ENV" \
+curl -fsS -X PUT "$API/gateway/routes/orders" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Environment-ID: ${ENV_ID:?Set the environment UUID}" \
   -H 'Content-Type: application/json' \
   -d '{"uri":"/orders/*","upstream_id":"orders"}'
 ```
@@ -41,11 +45,11 @@ Running the same commands again changes nothing:
   does the environment's revision.
 - **Key order does not matter.** The same fields in a different order are the same
   resource.
-- **Secrets count as unchanged.** A certificate's private key and secret manager
-  credentials are stored sealed. Sending the same key or credential again is no change.
-- **Number spelling is kept.** `1` and `1.0` are different values, because the gateway
-  receives the number as written. `1e-4` and `0.0001` are the same value. Large
-  integers keep every digit.
+- **Sealed keys.** Sending the same private key again for a certificate counts as
+  unchanged. Replacing it with a different key counts as a change.
+- **Numbers.** The store compares numbers using the fractional scale retained by
+  PostgreSQL. It distinguishes `1` from `1.0` and treats `1e-4` and `0.0001` as
+  equal. Large integers keep every digit.
 - **Unchanged writes leave no update entry** in the audit log. Changes and refusals are
   still recorded.
 
@@ -62,9 +66,9 @@ API definitions are global: one definition can be deployed to several environmen
 find a definition again on the next run, the client gives it a **slug**:
 
 ```sh
-curl -s -X PUT "$API/apis/by-slug/orders" \
+curl -fsS -X PUT "$API/apis/by-slug/orders" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d @orders.json
+  --data-binary @orders.json
 ```
 
 ```json title="orders.json"
@@ -107,7 +111,7 @@ edit or reorder flows: it is how the server matches a flow to its routes.
 **No change.** A body whose name, description and definition match the stored ones
 changes nothing:
 - `updated_at` stays the same;
-- a deployed definition stays `synced`;
+- `sync_status` keeps its current value, including `out_of_sync`;
 - nothing is audited.
 
 The definition is compared as JSON: key order and number spelling do not matter. The
@@ -115,48 +119,55 @@ same holds for `PUT /api/v1/apis/{id}`.
 
 ### Deploy
 
-Deploy with the definition's `id`, which every answer includes:
+Use the definition's `id` from the response to the PUT or GET by slug. To deploy
+the saved definition with a separate read, grant `apis:read` and `apis:write`.
 
 ```sh
-ID=$(curl -s "$API/apis/by-slug/orders" -H "Authorization: Bearer $TOKEN" | jq -r .data.id)
-curl -s -X POST "$API/apis/$ID/deploy" \
-  -H "Authorization: Bearer $TOKEN" -H "X-Environment-ID: $ENV"
+set -eu
+SAVED=$(curl -fsS "$API/apis/by-slug/orders" -H "Authorization: Bearer $TOKEN")
+ID=$(printf '%s\n' "$SAVED" | jq -er '.data.id | strings | select(length > 0)')
+curl -fsS -X POST "$API/apis/$ID/deploy" \
+  -H "Authorization: Bearer $TOKEN" -H "X-Environment-ID: ${ENV_ID:?Set the environment UUID}"
 ```
 
-A deployment writes the service and routes into the definition (`serviceId`, and
-`routeIds`/`routeId` per flow).
-- **You can leave them out.** The client does not need to send them back. When the body
-  leaves them out, the server keeps the ones it assigned, matching flows by `id`. A
-  definition sent again without them counts as unchanged.
-- **Routes are reused.** Deploying again reuses each environment's own routes. A
-  deployment that changes nothing leaves the environment's revision as it is.
-- **Changes go out on the same routes.** When the definition changes, it becomes
-  `out_of_sync` until it is deployed again. The redeploy updates the same routes.
+A deployment records `serviceId` and each flow's `routeIds` or `routeId` in the
+definition. **PUT by slug** preserves these IDs when omitted, matching flows by
+their stable `id`. If you replace the definition with `PUT /apis/{id}`, include the
+published IDs you want to keep. Each environment reuses its own routes on redeploy.
+
+Editing a deployed definition marks it `out_of_sync`. The definition has a single
+`sync_status` across environments. A `synced` value after deploying to one environment
+can also appear when another has never received the definition. Use
+`GET /api/v1/apis/{id}/deployments` to list deployments by environment.
 
 ## A pipeline, end to end
+
+Save the JSON above as `orders.json`. It already includes the upstream nodes.
+Supply a [service account](/admin-api/service-accounts/) token with `apis:write` as
+`FUSEONE_TOKEN` through your pipeline's secret store. Set the API host to your admin
+server. The script requires `curl` and `jq`.
 
 ```sh
 #!/bin/sh
 set -eu
 API=https://gateway-admin.example.com/api/v1
-AUTH="Authorization: Bearer $FUSEONE_TOKEN"   # a service account's token
-ENV=$(curl -sf "$API/environments" -H "$AUTH" | jq -r '.data[] | select(.slug=="production") | .id')
+AUTH="Authorization: Bearer ${FUSEONE_TOKEN:?Set the pipeline token}"
 
-curl -sf -X PUT "$API/gateway/upstreams/orders" -H "$AUTH" -H "X-Environment-ID: $ENV" \
-  -H 'Content-Type: application/json' -d @upstream-orders.json >/dev/null
-
-ID=$(curl -sf -X PUT "$API/apis/by-slug/orders" -H "$AUTH" \
-  -H 'Content-Type: application/json' -d @orders.json | jq -r .data.id)
-STATUS=$(curl -sf "$API/apis/$ID" -H "$AUTH" | jq -r .data.sync_status)
-if [ "$STATUS" != synced ]; then
-  curl -sf -X POST "$API/apis/$ID/deploy" -H "$AUTH" -H "X-Environment-ID: $ENV" >/dev/null
-fi
+ENVS=$(curl -fsS "$API/environments" -H "$AUTH")
+ENV_ID=$(printf '%s\n' "$ENVS" | jq -er '
+  [.data[] | select(.slug == "production")] |
+  if length == 1 then .[0].id else error("Expected one production environment") end |
+  strings | select(test("^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"))
+')
+SAVED=$(curl -fsS -X PUT "$API/apis/by-slug/orders" -H "$AUTH" \
+  -H 'Content-Type: application/json' --data-binary @orders.json)
+ID=$(printf '%s\n' "$SAVED" | jq -er '.data.id | strings | select(length > 0)')
+curl -fsS -X POST "$API/apis/$ID/deploy" -H "$AUTH" \
+  -H "X-Environment-ID: $ENV_ID" >/dev/null
 ```
 
-`sync_status` is one value per definition, not per environment. When a definition is
-deployed to several environments, deploy it to each of them. A deployment that changes
-nothing in an environment leaves it as it is.
-
-Run the pipeline with a [service account](/admin-api/service-accounts/) token that holds
-only what it needs. Here that is `upstreams:write`, `upstreams:read`, `apis:write` and
-`apis:read`.
+The script checks for exactly one environment with the slug `production` and a
+valid UUID before writing anything. This prevents a missing target from selecting
+the default environment. Run the deploy step for each target on every run. An
+unchanged gateway configuration keeps its revision. Deploy requests can still
+update the deployment time and generate audit entries.

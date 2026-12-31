@@ -20,19 +20,23 @@ import { Steps } from "@astrojs/starlight/components";
 
 ## API tokens, service accounts and the versioned admin API
 
-Migrations 000066 to 000068 add:
-- [API tokens](/admin-api/api-tokens/) and [service accounts](/admin-api/service-accounts/);
-- the record of what each data plane stream was sent and confirmed;
-- slugs for API definitions.
+| Migration | What it adds |
+|---|---|
+| `000066` | [API tokens](/admin-api/api-tokens/) and [service accounts](/admin-api/service-accounts/). |
+| `000067` | Control plane replicas and what each observed data plane stream was sent and confirmed. |
+| `000068` | [Slugs for API definitions](/admin-api/declarative-writes/#api-definitions-by-slug). |
 
-The backend applies 000066 even on a database that already ran 000067.
+The backend applies a missing `000066` even on a database that already ran
+`000067`. Once a service account exists, including a retired one, the downgrade
+script for `000066` refuses to run.
 
 - **Automation.** Move scripts that sign in with a person's password to an API token,
   and pipelines to a service account. Use the [versioned admin API](/admin-api/) under
   `/api/v1`. The console's `/api` paths are not a stable contract.
-- **Repeated saves.** Saving a resource or an API definition without changing it no
-  longer creates an audit entry, moves the environment's revision or marks a deployed
-  API `out_of_sync`. Reports that counted those entries will see fewer of them.
+- **Repeated saves.** An unchanged gateway PUT or PATCH leaves the environment's
+  revision alone. An unchanged API definition PUT keeps its timestamp and sync
+  status. These writes no longer create update entries in the audit log. A deploy
+  is a separate operation and still generates a deployment audit entry.
 
 ## From a release with APISIX environments
 
