@@ -18,6 +18,26 @@ import { Steps } from "@astrojs/starlight/components";
   control plane restarts, and reconnect by themselves.
 - Pass the same `backend.secrets.gatewayConfigKey` to every `helm upgrade`.
 
+## API tokens, service accounts and the versioned admin API
+
+| Migration | What it adds |
+|---|---|
+| `000066` | [API tokens](/admin-api/api-tokens/) and [service accounts](/admin-api/service-accounts/). |
+| `000067` | Control plane replicas and what each observed data plane stream was sent and confirmed. |
+| `000068` | [Slugs for API definitions](/admin-api/declarative-writes/#api-definitions-by-slug). |
+
+The backend applies a missing `000066` even on a database that already ran
+`000067`. Once a service account exists, including a retired one, the downgrade
+script for `000066` refuses to run.
+
+- **Automation.** Move scripts that sign in with a person's password to an API token,
+  and pipelines to a service account. Use the [versioned admin API](/admin-api/) under
+  `/api/v1`. The console's `/api` paths are not a stable contract.
+- **Repeated saves.** An unchanged gateway PUT or PATCH leaves the environment's
+  revision alone. An unchanged API definition PUT keeps its timestamp and sync
+  status. These writes no longer create update entries in the audit log. A deploy
+  is a separate operation and still generates a deployment audit entry.
+
 ## From a release with APISIX environments
 
 Earlier releases could run an environment on Apache APISIX, with its configuration in

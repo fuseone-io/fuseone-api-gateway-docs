@@ -186,6 +186,16 @@ export const sidebar = [
     ],
   },
   {
+    label: "Admin API",
+    collapsed: true,
+    items: [
+      { label: "Overview", slug: "admin-api" },
+      { label: "API tokens", slug: "admin-api/api-tokens" },
+      { label: "Service accounts", slug: "admin-api/service-accounts" },
+      { label: "Declarative writes", slug: "admin-api/declarative-writes" },
+    ],
+  },
+  {
     label: "Observability",
     collapsed: true,
     items: [

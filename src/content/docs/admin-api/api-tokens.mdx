@@ -1,0 +1,104 @@
+---
+title: API tokens
+description: Personal API tokens for tools that call the admin API on your behalf, with chosen permissions, an expiry and an audit trail.
+---
+
+A **personal API token** lets a tool call the [admin API](/admin-api/) on behalf of a person. It
+works without that person's password or second factor. Each token has:
+
+- a name;
+- the permissions you choose;
+- an expiry date.
+
+Use one for a tool on your own machine, such as an MCP server or a script. For pipelines
+and other shared automation, use a [service account](/admin-api/service-accounts/)
+instead. Its tokens keep working when people leave.
+
+## Create a token
+
+<ol>
+<li>In the console, open <strong>Settings → API Tokens</strong> and choose <strong>New token</strong>.</li>
+<li>Give it a name (up to 100 characters) and, if you like, a description (up to 500).</li>
+<li>Choose its permissions and how long it is valid. A token expires at most 366 days from now.</li>
+<li>Copy the token. It starts with <code>fogw_</code> and is shown only once. If you lose it, revoke it and create another.</li>
+</ol>
+
+Tokens are created in a console session. An API token cannot create tokens.
+Supply `TOKEN` from your secret store, then check the identity the tool will use.
+
+```sh
+API=http://localhost:8080/api/v1
+curl -fsS "$API/auth/me" -H "Authorization: Bearer ${TOKEN:?Set the token}"
+```
+
+## What a token can do
+
+A token acts with the permissions it was given **that its owner's current role still
+grants**:
+
+- **Role changes apply at once.** When the owner's role loses a permission, the token
+  loses it too. A token never gains a permission it was not given.
+- **Full access** (`*`) follows the role. Permissions added to the role later also reach
+  the token. You can give `*` only if your session, your role and the owner's role all
+  hold it.
+- **Issuance limits.** When you create a token, the console offers only the permissions
+  that both your session and your current role hold. `GET /api/v1/auth/me` returns them
+  as `api_token_grants`.
+- **The owner's account controls the token.** While the owner is inactive, the token does
+  not work.
+- **A password reset does not revoke tokens.** Revoke them, or deactivate the user.
+
+Some operations always need a console session, even with full access. These
+include issuing tokens, changing service accounts or revoking their tokens,
+changing your own profile, password or second factor, and using the console's
+assistant.
+
+## Tokens of other people
+
+With `users:read` you can view another person's tokens. Choose **API tokens** on their
+row in **Settings → Users**.
+
+With `users:write` you can revoke another person's tokens. Issuing one also
+requires a console session. Each permission must be held by your session, your
+current role and the owner's current role.
+
+**Grant `users:write` with care.** It also authorizes managing users and roles
+and resetting passwords. Keep it out of tokens used only to publish APIs.
+
+## Revoke a token
+
+Choose **Revoke** on the token. It stops working at once, and this cannot be undone.
+A tool can also revoke the personal token it is using. Set `TOKEN_ID` to that
+token's ID from `GET /api/v1/api-tokens`.
+
+```sh
+curl -fsS -X DELETE "$API/api-tokens/$TOKEN_ID" -H "Authorization: Bearer $TOKEN"
+```
+
+Repeating a revocation with a session or another authorized credential returns
+the revoked token's metadata. A revoked token can no longer authenticate.
+
+## Status, last use and audit
+
+The token list shows each token's:
+- prefix (enough to recognize it, never enough to use it);
+- permissions;
+- expiry;
+- status: **Active**, **Expired** or **Revoked**;
+- last use and the address it came from. The last use is recorded at most once a minute
+  per token.
+
+**Active** means the token has yet to expire and has not been revoked. The owner
+must still be active and have the required permissions. The secret is never shown again.
+
+When an action is audited, the **Audit log** names the owner and marks the entry
+*Taken with the API token* followed by the token's name. Issuing and revoking
+tokens are recorded too. Audit entries are written asynchronously and may take
+a moment to appear.
+
+## Good practice
+
+- Give each tool its own token, with only the permissions it needs and a short expiry.
+- Keep tokens in a secret store, never in a repository or a shell history.
+- Rotate a token by creating the new one first, switching the tool, and then revoking the
+  old one.
